@@ -104,3 +104,5 @@ fi
 date '+%F %T' >/var/lib/unbrick-prepared 2>/dev/null; date '+%F %T' >"$P/prepared-on.txt" 2>/dev/null
 say_ ""; say_ "This computer is prepared. Stored on the stick: $(du -sh "$P" 2>/dev/null | cut -f1)"
 exit 0
+# extra fingerprints on top of ClamAV's own (Apple XProtect rules on a Mac; MalwareBazaar with a free abuse.ch key)
+python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" 2>/dev/null || true

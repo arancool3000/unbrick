@@ -488,6 +488,7 @@ for c in "$(command -v clamscan 2>/dev/null)" /usr/local/bin/clamscan /opt/local
   if { "$c" --version; } >/dev/null 2>&1; then CLAM="$c"; CLAMDIR=$(dirname "$(dirname "$c")"); break; fi
 done
 DB="$STICK/Tools/clamav-db"
+python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" --offline >/dev/null 2>&1 || true   # Apple's own malware rules (XProtect)
 [ -n "$CLAM" ] && [ -d "$CLAMDIR/etc/certs" ] && export CVD_CERTS_DIR="$CLAMDIR/etc/certs"
 if [ -z "$CLAM" ] && [ -n "$HAVE" ]; then
   say_ "  NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS than this Mac has ($(sw_vers -productVersion 2>/dev/null))."

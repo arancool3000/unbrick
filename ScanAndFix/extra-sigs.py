@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Unbrick: extra virus fingerprints for the stick's scanner (ClamAV), on top of ClamAV's own.
+
+  python3 extra-sigs.py [--stick DIR] [--offline]
+
+1. Apple's XProtect rules (on a Mac): Apple's own malware rules, already on every Mac, in YARA form, which ClamAV
+   reads directly. Copied as unbrick-xprotect.yara (no internet needed).
+2. MalwareBazaar recent malware (abuse.ch, free): SHA-256 fingerprints of malware seen in the last 48 hours,
+   written as a ClamAV hash list (unbrick-bazaar.hsb). Needs internet; skipped quietly without it.
+Files go into Tools/clamav-db/, which every Unbrick scan already uses. Plain English only.
+"""
+import os, re, sys, time, urllib.request, shutil
+
+def say(s): print(s, flush=True)
+
+def main(argv):
+    stick = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if "--stick" in argv: stick = argv[argv.index("--stick") + 1]
+    db = os.path.join(stick, "Tools", "clamav-db")
+    try: os.makedirs(db, exist_ok=True)
+    except OSError: say("  extra virus fingerprints: the stick can't be written to, so they were skipped"); return 1
+    added = 0
+    # 1. Apple XProtect (YARA)
+    for p in ("/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XProtect.yara",
+              "/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XProtect.yara"):
+        if os.path.isfile(p):
+            try:
+                shutil.copyfile(p, os.path.join(db, "unbrick-xprotect.yara")); added += 1
+                say("  added Apple's own malware rules (XProtect)")
+            except OSError: pass
+            break
+    # 2. MalwareBazaar: recent malware hashes
+    if "--offline" not in argv:
+        key = os.environ.get("ABUSECH_AUTH_KEY") or ""
+        kf = os.path.join(stick, "abusech-key.txt")
+        if not key and os.path.isfile(kf): key = open(kf).read().strip()
+        url = "https://bazaar.abuse.ch/export/txt/sha256/recent/"
+        try:
+            if not key: raise RuntimeError("no key")
+            req = urllib.request.Request(url, headers={"User-Agent": "Unbrick", "Auth-Key": key})
+            text = urllib.request.urlopen(req, timeout=30).read(8_000_000).decode("ascii", "ignore")
+            hashes = sorted(set(h.lower() for h in re.findall(r"\b[0-9a-fA-F]{64}\b", text)))
+            if hashes:
+                tmp = os.path.join(db, ".unbrick-bazaar.tmp")
+                with open(tmp, "w") as f:
+                    for h in hashes: f.write(f"{h}:*:Unbrick.MalwareBazaar.{h[:12]}:73\n")
+                os.replace(tmp, os.path.join(db, "unbrick-bazaar.hsb")); added += 1
+                say(f"  added {len(hashes)} fingerprints of malware first seen in the last two days (MalwareBazaar)")
+        except Exception:
+            say("  recent-malware fingerprints: skipped (needs internet and a free abuse.ch key in abusech-key.txt on the stick)")
+    return 0 if added else 1
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Exception: say("  extra virus fingerprints: skipped (something unexpected happened)"); sys.exit(1)

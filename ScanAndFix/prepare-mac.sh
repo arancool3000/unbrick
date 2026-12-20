@@ -162,3 +162,5 @@ date '+%F %T' >"$P/prepared-on.txt" 2>>"$LOG"
 size=$(du -sh "$P" 2>/dev/null | cut -f1)
 say_ ""; say_ "This Mac is prepared. Stored on the stick: $(printf "%s" "${size:-?}" | tr -d " ")B in Prepared/$PHOST"
 exit 0
+# extra fingerprints on top of ClamAV's own (Apple XProtect rules on a Mac; MalwareBazaar with a free abuse.ch key)
+python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" 2>/dev/null || true
