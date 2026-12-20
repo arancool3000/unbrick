@@ -74,4 +74,4 @@ status() {
   command -v vcgencmd >/dev/null && echo "  power: $(vcgencmd get_throttled)  (0x0 = healthy)"
 }
 
-case $ACT in on) on;; off) off;; check) check;; status) status;; *) echo "usage: activerepair on [user@host:/backup/path] | off | status";; esac
+case $ACT in on) on;; off) off;; check) check; exit 0;; status) status;; *) echo "usage: activerepair on [user@host:/backup/path] | off | status";; esac
