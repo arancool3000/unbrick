@@ -40,12 +40,14 @@ say_ "  For a full hardware test: shut down, then hold the power button (Apple s
 
 say_ ""; say_ "[6/6] Virus scan (ClamAV)"
 CLAM=$(command -v clamscan || ls "$STICK"/Tools/Mac/clamav/bin/clamscan 2>/dev/null)
+[ -d "$STICK/Tools/Mac/clamav/etc/certs" ] && export CVD_CERTS_DIR="$STICK/Tools/Mac/clamav/etc/certs"
 if [ -n "$CLAM" ]; then
-  "$CLAM" --database="$STICK/Tools/clamav-db" -r -i --no-summary ~ /Applications /Library 2>/dev/null | while IFS= read -r line; do
+  "$CLAM" --database="$STICK/Tools/clamav-db" -r -i --no-summary --exclude-dir=Quarantine ~ /Applications /Library  2>"$QDIR/scan-errors.txt" | while IFS= read -r line; do
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
     say_ "  FOUND: $sig in $f"; if [ -t 0 ] || [ -r /dev/tty -a "${MODE:-ask}" = ask ]; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty; else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
   done
-  grep -q "FOUND:" "$REPORT" || say_ "  nothing found"
+  if grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then say_ "  WARNING: the virus scan could not run: $(grep -m1 -E 'Error|ERROR|Broken' "$QDIR/scan-errors.txt")"
+  elif ! grep -q "FOUND:" "$REPORT"; then say_ "  nothing found"; fi
 else say_ "  ClamAV not found on the stick"; fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"

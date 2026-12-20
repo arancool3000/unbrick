@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run: bash "Start Here (Linux and Pi).sh"   Opens the Repair Stick in the browser (text menu if there's no screen).
+# Opens Unbrick in its own window. Asks for the admin password with the desktop's normal prompt.
+# With no screen (SSH, a server), the text menu opens instead.
 cd "$(dirname "$0")"
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then exec bash menu.sh; fi
-sudo -v && python3 gui.py
+exec python3 gui.py

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Unbrick
+Comment=Check and repair this computer
+Exec=sh -c 'cd "$(dirname "%k")/ScanAndFix" && python3 gui.py'
+Icon=unbrick
+Terminal=false
+Categories=System;Utility;

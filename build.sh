@@ -29,6 +29,7 @@ get https://memtest.org/download/v$MEMTEST/mt86plus_${MEMTEST}_x86_64.iso.zip   
 get https://github.com/rescuezilla/rescuezilla/releases/download/$RZ/rescuezilla-$RZ-64bit.noble.iso  # disk imaging (~1.6 GB)
 get https://github.com/Cisco-Talos/clamav/releases/download/clamav-$CLAM/clamav-$CLAM.win.x64.zip
 get https://github.com/Cisco-Talos/clamav/releases/download/clamav-$CLAM/clamav-$CLAM.macos.universal.pkg
+for a in x86_64 aarch64; do get https://github.com/Cisco-Talos/clamav/releases/download/clamav-$CLAM/clamav-$CLAM.linux.$a.deb; done
 get https://www.cgsecurity.org/testdisk-7.2.win64.zip
 get https://www.7-zip.org/a/7zr.exe
 for os in windows linux darwin; do get https://dl.google.com/android/repository/platform-tools-latest-$os.zip; done
@@ -62,7 +63,10 @@ cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d 
 T="$MNT/Tools"; mkdir -p "$T"/{Windows,Mac,Linux,Pi,AI,Drivers}
 unzip -q -o "$DL/clamav-$CLAM.win.x64.zip" -d "$T/Windows/clamav-tmp" && mkdir -p "$T/Windows/clamav" && mv "$T"/Windows/clamav-tmp/*/* "$T/Windows/clamav/" && rm -rf "$T/Windows/clamav-tmp"
 unzip -q -o "$DL/testdisk-7.2.win64.zip" -d "$T/Windows/testdisk"; cp "$DL/7zr.exe" "$T/Windows/"
-cp "$DL/clamav-$CLAM.macos.universal.pkg" "$T/Mac/"
+for a in x86_64 aarch64; do   # portable Linux/Pi scanners: unpack the official .deb, keep the scanner and its libraries
+  x=$(mktemp -d); dpkg-deb -x "$DL/clamav-$CLAM.linux.$a.deb" "$x"; mkdir -p "$T/Linux/clamav-$a"
+  cp -a "$x/usr/local/bin" "$x/usr/local/lib" "$x/usr/local/etc" "$T/Linux/clamav-$a/"; rm -rf "$x"; done
+# (the Mac scanner is prepared on a Mac and kept in Tools/Mac/clamav, already slimmed to 62 MB)
 unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -o "$DL/platform-tools-latest-linux.zip" -d "$T/Linux/"; unzip -q -o "$DL/platform-tools-latest-darwin.zip" -d "$T/Mac/"
 unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"
 unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"

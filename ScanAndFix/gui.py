@@ -181,7 +181,6 @@ if __name__ == "__main__":
         srv.serve_forever()
     else:
         import tempfile, time, shlex
-        import webview
         portfile = os.path.join(tempfile.mkdtemp(prefix="unbrick-"), "port")
         me = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
         cmd = me + ["--serve", portfile]
@@ -197,7 +196,7 @@ if __name__ == "__main__":
             helper = None
         else:                 # Linux: the desktop's own admin prompt
             helper = subprocess.Popen(["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
-        for _ in range(150):
+        for _ in range(1200):   # up to 2 minutes: the person may still be typing their password
             if os.path.exists(portfile): break
             time.sleep(0.1)
         port = open(portfile).read().strip()
@@ -205,8 +204,19 @@ if __name__ == "__main__":
         def bye():
             try: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/quit?t={TOKEN}", data=b"{}", method="POST"), timeout=2)
             except Exception: pass
-        class Api:
-            def close(self): bye(); win.destroy()
-        win = webview.create_window("Unbrick", url, js_api=Api(), width=1180, height=780, min_size=(760, 520), background_color="#FFFFFF")
-        win.events.closed += bye
-        webview.start()
+        try:
+            import webview   # the system's own web engine: WebView2 / WebKit / WebKitGTK
+            class Api:
+                def close(self): bye(); win.destroy()
+            win = webview.create_window("Unbrick", url, js_api=Api(), width=1180, height=780, min_size=(760, 520), background_color="#FFFFFF")
+            win.events.closed += bye
+            webview.start()
+        except Exception:
+            # No system web engine for Python (common on Linux and Raspberry Pi OS): an app window from the
+            # installed Chromium/Chrome/Edge, with no tabs or address bar, and its own profile so it stays separate.
+            prof = os.path.join(tempfile.gettempdir(), "unbrick-window")
+            for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser"):
+                if shutil.which(b):
+                    subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"]); bye(); break
+            else:
+                webbrowser.open(url); print(f"Unbrick is open at {url}. Close this window to stop."); input()
