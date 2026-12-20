@@ -46,6 +46,14 @@ Get-CimInstance Win32_StartupCommand | ForEach-Object { Say ("  startup: {0} -> 
 Get-Service | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Running' } |
   ForEach-Object { Say "  stopped automatic service: $($_.Name)"; try { Start-Service $_.Name -ErrorAction Stop; Say "    restarted" } catch { Say "    could not restart" } }
 
+Say "`n[extra] Battery and network"
+powercfg /batteryreport /output "$Stick\Reports\$env:COMPUTERNAME-$Stamp-battery.html" 2>$null | Out-Null
+if (Test-Path "$Stick\Reports\$env:COMPUTERNAME-$Stamp-battery.html") { Say "  battery report saved to Reports" }
+if (-not (Test-Connection 1.1.1.1 -Count 1 -Quiet -ErrorAction SilentlyContinue)) {
+  Say "  no internet connection"
+  if (Ask "  Reset the network settings (Winsock, DNS cache, IP)?") { netsh winsock reset | Out-Null; ipconfig /flushdns | Out-Null; ipconfig /release | Out-Null; ipconfig /renew | Out-Null; Say "  network reset (restart to finish)" } }
+else { Say "  internet OK" }
+
 Say "`n[7/7] Virus scan (ClamAV + Microsoft Defender)"
 $clam = Join-Path $Stick 'Tools\Windows\clamav'
 $db   = Join-Path $Stick 'Tools\clamav-db'

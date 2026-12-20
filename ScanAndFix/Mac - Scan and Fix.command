@@ -32,6 +32,12 @@ df -h / | tail -1 | sed 's/^/  /' | tee -a "$REPORT"
 CACHE=$(du -sh ~/Library/Caches 2>/dev/null | cut -f1); say_ "  app caches: $CACHE"
 if ask "  Clear app caches (safe; apps rebuild them)?"; then rm -rf ~/Library/Caches/* 2>/dev/null; say_ "  caches cleared"; fi
 
+say_ ""; say_ "[extra] Battery, network, hardware test"
+system_profiler SPPowerDataType 2>/dev/null | grep -E "Cycle Count|Condition|Maximum Capacity" | sed 's/^ */  /' | tee -a "$REPORT"
+if ping -c1 -t3 1.1.1.1 >/dev/null 2>&1; then say_ "  internet OK"; else say_ "  no internet connection"
+  if ask "  Flush the DNS cache and renew the network address?"; then sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; sudo ipconfig set en0 DHCP 2>/dev/null; say_ "  network refreshed"; fi; fi
+say_ "  For a full hardware test: shut down, then hold the power button (Apple silicon) or D (Intel) at startup for Apple Diagnostics."
+
 say_ ""; say_ "[6/6] Virus scan (ClamAV)"
 CLAM=$(command -v clamscan || ls "$STICK"/Tools/Mac/clamav/bin/clamscan 2>/dev/null)
 if [ -n "$CLAM" ]; then

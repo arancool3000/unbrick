@@ -34,6 +34,8 @@ while true; do
     4  Ask an AI to fix it            (Claude / ChatGPT)
     5  Recover deleted files
     6  Show the last report
+    7  Protect a folder now / heal it later   (works offline)
+    8  Phones: iPhone and Android
     q  Quit
 EOF
   read -r -p "  Choose: " c </dev/tty
@@ -44,6 +46,9 @@ EOF
     4) bash "$DIR/ai-help.sh";;
     5) bash "$DIR/recover.sh";;
     6) r=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -- '-ai.txt' | head -1); [ -n "$r" ] && less "$r" || echo "  No reports yet.";;
+    7) read -r -p "  p = protect a folder, h = heal it: " ph </dev/tty; read -r -p "  Folder: " fo </dev/tty
+       [ "$ph" = h ] && bash "$DIR/protect-heal.sh" heal "$fo" || bash "$DIR/protect-heal.sh" protect "$fo";;
+    8) bash "$DIR/phones.sh";;
     q|Q) exit 0;;
     *) echo "  Type a number from the list.";;
   esac
