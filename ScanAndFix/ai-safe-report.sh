@@ -1,0 +1,112 @@
+#!/bin/bash
+# Make a privacy-safe copy of a scan report before it is sent to an online AI.
+#   bash ai-safe-report.sh [report.txt]          (default: the newest report on the stick)
+# Prints the path of the cleaned copy on stdout (Reports/ai-safe/report-<date>.txt; the
+# computer's name is left out of the file name). Messages go to stderr.
+# The original report is never changed. User names, computer and Wi-Fi names, addresses,
+# serial numbers, e-mails, keys and personal file names are replaced by redact.py.
+# Without Python 3 a basic clean is done with sed, and it says so.
+# Extra words to hide: one per line in the stick's ai-private-words.txt (optional).
+STICK="$(cd "$(dirname "$0")/.." && pwd)"
+HERE="$STICK/ScanAndFix"
+OUTDIR="$STICK/Reports/ai-safe"
+say() { echo "$*" >&2; }
+
+REPORT="${1:-}"
+if [ -z "$REPORT" ]; then
+  REPORT=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -E -- '-ai\.txt$' | head -1)
+fi
+case "$REPORT" in -*) REPORT="./$REPORT";; esac     # a name starting with "-" is not an option
+[ -n "$REPORT" ] && [ -f "$REPORT" ] || { say "No scan report found. Run the Scan and Fix tool first."; exit 1; }
+
+# already a cleaned copy: nothing to do
+case "$(cd "$(dirname "$REPORT")" 2>/dev/null && pwd)" in
+  "$OUTDIR") echo "$REPORT"; exit 0;;
+esac
+
+mkdir -p "$OUTDIR" 2>/dev/null || { say "Could not write to the stick. Check it isn't full or locked."; exit 1; }
+base=$(basename "$REPORT" .txt)
+stamp=$(echo "$base" | grep -o -E '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4,6}' | tail -1)
+[ -n "$stamp" ] || stamp=$(date +%Y-%m-%d_%H%M%S)
+suffix=""; case "$base" in *-ai) suffix="-ai";; esac
+OUT="$OUTDIR/report-$stamp$suffix.txt"
+
+# a working Python 3 (macOS has a python3 stub that pops up an installer without the developer tools)
+PY=""
+if [ -z "${UNBRICK_NO_PYTHON:-}" ]; then
+  for c in python3 python; do
+    p=$(command -v "$c" 2>/dev/null) || continue
+    if [ "$(uname -s)" = Darwin ] && [ "$p" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then continue; fi
+    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then PY="$p"; break; fi
+  done
+fi
+
+if [ -n "$PY" ]; then
+  set -- "$REPORT" -o "$OUT" --force --summary --stick "$STICK"
+  [ -f "$STICK/ai-private-words.txt" ] && set -- "$@" --terms-file "$STICK/ai-private-words.txt"
+  if ! "$PY" "$HERE/redact.py" "$@"; then
+    rm -f "$OUT" "$OUT.part" 2>/dev/null
+    say "The report was not sent, to keep your details private."
+    exit 1
+  fi
+else
+  # Basic clean (no Python). Cruder than redact.py: it hides whole paths under home folders.
+  esc() { printf '%s' "$1" | sed -e 's/[]\/$*.^[|+?(){}]/\\&/g'; }      # literal text in an -E pattern
+  hosts=$( { hostname 2>/dev/null; hostname -s 2>/dev/null; scutil --get ComputerName 2>/dev/null
+             scutil --get LocalHostName 2>/dev/null; echo "$base" | sed -n -E 's/^(.+)-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4,6}(-ai)?$/\1/p'
+             sed -n -E 's/^=== Scan & Fix: (.*), .* ===.*$/\1/p' "$REPORT"; } 2>/dev/null | sort -u)
+  words=$( { id -un 2>/dev/null; echo "${USER:-}"
+             grep -o -E '(/Users|/home|/media)/[^/ :]+' "$REPORT" | sed -E 's#^/(Users|home|media)/##'
+             sed -n -E 's/^(.+):802-11-wireless$/\1/p; s/.*wifi[ ]+connected[ ]+(.+)$/\1/p
+                        s/^[[:space:]]*(SSID|Profile|Current Wi-Fi Network)[ ]*:[ ]*(.+)$/\2/p' "$REPORT"
+             sed -n -E 's/^[[:space:]]*(Host Name|Computer Name|ComputerName|Device name|Registered Owner|Full Name|Real Name)[ .]*[:=][[:space:]]*(.+)$/\2/p
+                        s/.*ESSID:"([^"]+)".*/\1/p' "$REPORT"
+             echo "$hosts"
+             echo "$hosts" | sed -n -E 's/^([A-Za-z]{3,})-(MacBook|iMac|Mac|MBP|MBA|PC|Laptop|Desktop).*/\1/p'   # Jane-PC -> Jane
+             echo "$hosts" | sed -E "s/('|’)//g; s/ /-/g"                     # Jane's MacBook Pro -> Janes-MacBook-Pro
+             echo "$hosts" | sed -n -E "s/^([^ ]+)('|’)s .*/\1/p"              # -> Jane
+             [ -f "$STICK/ai-private-words.txt" ] && grep -v '^#' "$STICK/ai-private-words.txt"
+           } 2>/dev/null | tr -d '\r' | sed -E 's/[[:space:]]+$//' | grep -v -x -i -E 'root|admin|pi|shared|public|guest|localhost|raspberrypi|ubuntu|imac|macbook-pro|macbook-air' \
+             | awk 'length($0) >= 3' | sort -u | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-)
+  script=$(mktemp "${TMPDIR:-/tmp}/unbrick-redact.XXXXXX") || { say "Could not make a private copy. Nothing was sent."; exit 1; }
+  {
+    echo 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[EMAIL]/g'
+    echo 's/(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]+)/[SECRET]/g'
+    echo 's/([A-Za-z_]*(api_?key|API_?KEY|token|TOKEN|secret|SECRET|password|Password|PASSWORD|passwd)[A-Za-z_]*[ ]*[:=][ ]*).*/\1[SECRET]/'
+    echo 's/(Key Content[ ]*:[ ]*).*/\1[SECRET]/'
+    echo 's#(/Users|/home|/run/media|/media)/[^/ :"]+/[^:"<>|]*#\1/[USER]/[path]#g'
+    echo 's#(/Users|/home|/run/media|/media)/[^/ :"]+#\1/[USER]#g'
+    echo 's#([A-Za-z]:\\Users\\)[^:"<>|]*#\1[USER]\\[path]#g'
+    echo 's#~/[^:"<>|]*#~/[path]#g'
+    echo 's#(Vault|Prepared|Protected|Recovered)([/\\])[^:"<>|]*#\1\2[PRIVATE]#g'
+    echo 's/([0-9A-Fa-f]{1,2}[:-]){5}[0-9A-Fa-f]{1,2}/[MAC]/g'
+    echo 's/[0-9A-Fa-f]{0,4}::[0-9A-Fa-f:]*[0-9A-Fa-f](%[A-Za-z0-9]+)?/[IPv6]/g'
+    echo 's/([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}/[IPv6]/g'
+    echo 's/([0-9]{1,3}\.){3}[0-9]{1,3}/[IP]/g'
+    echo 's/(Serial Number[^:]*|SerialNumber|Hardware UUID|Provisioning UDID|UDID|UniqueDeviceID|Machine ID|Product ID)([ ]*[:=][ ]*).*/\1\2[SERIAL]/'
+    echo 's/(SSID|Current Wi-Fi Network|Profile|ESSID|ssid|Host Name|Registered Owner|Registered Organization|DeviceName|PhoneNumber)([ ]*[:=][ ]*).*/\1\2[PRIVATE]/'
+    echo 's/^[^:]+:802-11-wireless/[WIFI]:802-11-wireless/'
+    echo 's/(wifi[ ]+connected[ ]+).*/\1[WIFI]/'
+    echo "s/(connected to )'[^']*'/\\1'[WIFI]'/"
+    echo 's/^([ *]*\[MAC\][ ]+)[^ ].*[^ ]([ ]+Infra )/\1[WIFI]\2/'
+    echo "$words" | while IFS= read -r w; do [ -n "$w" ] && echo "s/$(esc "$w")/[PRIVATE]/gI"; done   # I: any case
+  } > "$script"
+  # Wi-Fi names listed under a heading (system_profiler, networksetup -listpreferredwirelessnetworks)
+  wifi_blocks='{ line = $0; ind = match(line, /[^ \t]/) - 1 }
+    inb && ind >= 0 && ind <= hind { inb = 0 }
+    inb && ind >= 0 { if (child < 0) child = ind
+      if (ind == child) { if (pref) line = substr(line, 1, ind) "[WIFI]"
+                          else if (line ~ /:[ \t]*$/ && line !~ /: /) line = substr(line, 1, ind) "[WIFI]:" } }
+    after_serial { line = substr(line, 1, ind) "[SERIAL]" } { after_serial = (line ~ /^[ \t]*(SerialNumber|IdentifyingNumber)[ \t]*$/) }
+    line ~ /^[ \t]*(Current Network Information|Other Local Wi-Fi Networks|Preferred networks on [^ ]+):[ \t]*$/ {
+      inb = 1; hind = ind; child = -1; pref = (line ~ /Preferred networks/) }
+    { print line }'
+  if ! LC_ALL=C sed -E -f "$script" "$REPORT" 2>/dev/null | awk "$wifi_blocks" > "$OUT" 2>/dev/null || [ ! -s "$OUT" ]; then
+    rm -f "$script" "$OUT"; say "Could not make a private copy. Nothing was sent."; exit 1
+  fi
+  rm -f "$script"
+  say "Python 3 was not found, so only a basic privacy clean was done. Check the copy before sharing it."
+fi
+
+say "Private copy for the AI: Reports/ai-safe/$(basename "$OUT")"
+echo "$OUT"
