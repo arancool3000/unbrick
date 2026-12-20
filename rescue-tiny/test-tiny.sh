@@ -59,7 +59,7 @@ if [ -n "${UEFI:-}" ]; then
 else
   BOOT=(-kernel "$TINY/vmlinuz-$ARCH" -initrd "$TINY/initrd-$ARCH.img" -append "console=$CON quiet loglevel=3 unbrick.wait=30")
 fi
-feed | timeout 420 "${Q[@]}" -nographic -no-reboot "${BOOT[@]}" \
+feed | timeout 420 "${Q[@]}" -nographic -no-reboot -nic none "${BOOT[@]}" \
   -drive file="$T/stick.img",if=virtio,format=raw -drive file="$T/disk.img",if=virtio,format=raw > "$T/serial.log" 2>&1
 echo "   it ran for $(( $(date +%s) - START )) s; serial log: $T/serial.log"
 L=$T/serial.log
