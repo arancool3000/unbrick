@@ -196,6 +196,6 @@ async function loadReports(){ const fs=await (await fetch('/reports?t='+T)).json
     r.onclick=async()=>{ q('#feed').innerHTML=''; q('#ftitle').textContent=host; q('#fstate').textContent='Report';
       const p=document.createElement('pre'); p.style.maxHeight='none'; p.textContent=await (await fetch('/report?t='+T+'&f='+encodeURIComponent(f))).text(); q('#feed').append(p); };
     box.append(r);});}
-async function quit(){ await fetch('/quit?t='+T,{method:'POST',body:'{}'}); document.body.innerHTML='<p style="padding:40px;color:#888">Unbrick closed.</p>'; }
+async function quit(){ if(window.pywebview){ window.pywebview.api.close(); return; } await fetch('/quit?t='+T,{method:'POST',body:'{}'}); document.body.innerHTML='<p style="padding:40px;color:#888">Unbrick closed.</p>'; }
 loadFacts(); loadReports();
 </script></body></html>

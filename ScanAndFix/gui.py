@@ -7,10 +7,18 @@ Works on Windows (bundled Python), Mac, Linux and Raspberry Pi with only the Pyt
 Security: listens on 127.0.0.1 only, on a random port, and every request must carry a random token that
 only the page opened by this program knows, so no website can trigger repairs on this computer.
 """
-import http.server, json, os, platform, queue, secrets, shutil, socketserver, subprocess, sys, threading, urllib.parse, webbrowser
+import http.server, urllib.request, json, os, platform, queue, secrets, shutil, socketserver, subprocess, sys, threading, urllib.parse, webbrowser
 
-HERE = os.path.dirname(os.path.abspath(__file__)); STICK = os.path.dirname(HERE)
-TOKEN = secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
+def _find_stick():
+    """The folder holding ScanAndFix/. In the packaged app that's wherever the app sits on the stick."""
+    if os.environ.get("UNBRICK_STICK"): return os.environ["UNBRICK_STICK"]
+    p = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    for _ in range(8):
+        if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
+        p = os.path.dirname(p)
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")
+TOKEN = os.environ.get("UNBRICK_TOKEN") or secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
 JOBS = {}   # job id -> {"q": Queue, "proc": Popen, "done": bool, "rc": int}
 
 def sh(script, *args, env=None, stdin=None):
@@ -157,9 +165,48 @@ def keep_sudo():
         subprocess.run(["sudo", "-n", "-v"], capture_output=True); time.sleep(60)
 
 if __name__ == "__main__":
-    if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
-    srv = S(("127.0.0.1", 0), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
-    print(f"Unbrick is open in your browser. If it didn't open, go to:\n  {url}\nClose this window to stop.")
-    if "--no-browser" not in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-    else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
-    srv.serve_forever()
+    # --serve PORTFILE : the admin helper. Runs the repair engine with admin rights, no window.
+    # (default, packaged app): the window. Asks for admin rights the native way, starts the helper, shows the UI.
+    # --no-browser / --browser : the old dev modes.
+    if "--serve" in sys.argv:
+        portfile = sys.argv[sys.argv.index("--serve") + 1]
+        srv = S(("127.0.0.1", 0), H)
+        tmp = portfile + ".tmp"; open(tmp, "w").write(str(srv.server_address[1])); os.chmod(tmp, 0o644); os.replace(tmp, portfile)
+        srv.serve_forever()
+    elif "--no-browser" in sys.argv or "--browser" in sys.argv:
+        if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
+        srv = S(("127.0.0.1", 0), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
+        if "--browser" in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
+        srv.serve_forever()
+    else:
+        import tempfile, time, shlex
+        import webview
+        portfile = os.path.join(tempfile.mkdtemp(prefix="unbrick-"), "port")
+        me = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+        cmd = me + ["--serve", portfile]
+        env = {"UNBRICK_TOKEN": TOKEN, "UNBRICK_STICK": STICK}
+        if OS == "Windows":   # the packaged exe already asked for admin (UAC) when it opened
+            helper = subprocess.Popen(cmd, env=dict(os.environ, **env), creationflags=0x08000000)
+        elif os.geteuid() == 0 or os.environ.get("UNBRICK_PREVIEW"):   # preview: no admin, countdown frozen
+            helper = subprocess.Popen(cmd, env=dict(os.environ, **env))
+        elif OS == "Darwin":  # the Mac's own password dialog; the helper keeps running in the background
+            line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + " ".join(shlex.quote(c) for c in cmd) + " >/dev/null 2>&1 &"
+            script = f'do shell script {json.dumps(line)} with prompt "Unbrick needs your password to check and repair this Mac." with administrator privileges'
+            if subprocess.run(["osascript", "-e", script]).returncode != 0: sys.exit(0)   # cancelled
+            helper = None
+        else:                 # Linux: the desktop's own admin prompt
+            helper = subprocess.Popen(["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
+        for _ in range(150):
+            if os.path.exists(portfile): break
+            time.sleep(0.1)
+        port = open(portfile).read().strip()
+        url = f"http://127.0.0.1:{port}/?t={TOKEN}" + ("&preview=1" if os.environ.get("UNBRICK_PREVIEW") else "")
+        def bye():
+            try: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/quit?t={TOKEN}", data=b"{}", method="POST"), timeout=2)
+            except Exception: pass
+        class Api:
+            def close(self): bye(); win.destroy()
+        win = webview.create_window("Unbrick", url, js_api=Api(), width=1180, height=780, min_size=(760, 520), background_color="#FFFFFF")
+        win.events.closed += bye
+        webview.start()
