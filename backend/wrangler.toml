@@ -23,5 +23,7 @@ RETENTION_DAYS = "180"    # reports older than this are deleted
 MAX_ENTRIES = "8000"      # newest entries kept in the signed list (D1 row size)
 REPORTS_PER_HOUR = "20"   # per network address, per data centre
 READS_PER_HOUR = "120"
+AUTO_LIST = "0"           # "0": a hash also needs MalwareBazaar (MB_API_KEY) or a maintainer 'block'.
+                          # "1": community votes alone list it (easy to fake with made-up stick numbers).
 
 # Secrets (never in this file):  wrangler secret put NET_SALT | SIGNING_KEY | MB_API_KEY (optional)

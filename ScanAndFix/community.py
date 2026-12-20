@@ -6,15 +6,20 @@
                                                  quarantined. Only if settings.json has "share": true.
                                                  --show prints exactly what would be sent and sends nothing.
   python3 community.py pull                      download the community blocklist, check its Ed25519
-                                                 signature, write Tools/clamav-db/unbrick-community.hsb
+                                                 signature, write Tools/community-db/unbrick-community.hsb
+                                                 (a folder of its own: the normal scans, which may remove
+                                                 what they find, don't load it; see COMMUNITY_DB)
   python3 community.py fixes  <report>           print fixes that worked on other sticks for the same
                                                  problems (suggestions only, never run automatically).
                                                  Only if settings.json has "share": true.
 
 What is sent: a random stick number (made once, kept in Learned/community.json, not linked to you),
 the platform ("linux-aarch64"), counts of problems found and fixed, short problem words from the
-report (after redact.py has removed names, paths, addresses and keys), the steps of fixes this stick
-learned and whether they worked, and SHA-256 + size + virus name of quarantined files.
+report (after redact.py has removed names, paths, addresses and keys, and only words known to be
+technical: program, package and service names on this computer or a built-in list), the steps of
+fixes this stick learned and whether they worked (only steps made entirely of such words, options and
+system paths, and never steps that download, run hidden code or erase), and SHA-256 + size + virus
+name of quarantined files.
 Never sent: files, file names, paths, user or computer names, IP or MAC addresses.
 
 Settings (<stick>/settings.json): "share": true|false (default false),
@@ -57,6 +62,12 @@ UA = "Unbrick-community/1"
 MAX_DOWNLOAD = 8 * 1024 * 1024
 MAX_REPORT = 60 * 1024
 TIMEOUT = 15
+# The community list lives apart from Tools/clamav-db on purpose: the scans and Live protection load
+# every file in Tools/clamav-db and Live protection removes what it finds without asking. A list that
+# other people's reports can influence must only ever be used in "ask first" mode:
+#   clamscan --database=<stick>/Tools/community-db ...  ->  quarantine.sh with MODE=ask (never auto)
+COMMUNITY_DB = os.path.join("Tools", "community-db")
+STALE_DAYS = 21
 
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{3,31}$")
@@ -82,7 +93,136 @@ PERSONAL = [re.compile(x, f) for x, f in (
     (r"\+?\d[\d ().-]{8,}\d", 0),
     (r"\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{12,}\b", 0),
     (r"https?://\S*[?@#]", re.I),
+    (r"/media/|/run/media/|/Volumes/|/mnt/[^\s/]|/var/mobile/|\\\\[A-Za-z0-9]", re.I),
+    (r"\bpass(word|wd|phrase)?\s+\S|\bpsk\b|\bwpa-?psk\b|\buser(name)?=|\bnet\s+user\b|\bpasswd\s+\S|\bchpasswd\b", re.I),
+    (r"\bwifi\s+connect\b|setairportnetwork|\bssid\b|\bwlan\s+connect\b|netsh\s+wlan", re.I),
+    (r"ComputerName|LocalHostName|HostName\s|hostnamectl\s+set|\.local\b|\.lan\b|\.home\b", re.I),
 )]
+
+# Same as backend/core.js DANGER: steps that download and run code, hide a command, or erase or open up
+# the system are never sent and never shown, however many sticks say they worked.
+DANGER = re.compile(
+    r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|invoke-expression|iex|eval|downloadstring|"
+    r"downloadfile|bitsadmin|certutil|mshta|regsvr32|rundll32|nc|ncat|netcat|start-bitstransfer)\b|base64|"
+    r"frombase64|\|\s*(sudo\s+)?(ba|z|da|k|c|tc|fi)?sh\b|\b(ba|z|da)?sh\s+-c\b|"
+    r"\b(python[0-9.]*|perl|ruby|node|php|osascript)\s+-[ce]\b|\s-e(nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{8,}|"
+    r"\bdd\b[^|;&]*\bof=|\b(mkfs|wipefs|shred|fdisk|sfdisk|parted|sgdisk|gdisk|diskpart|blkdiscard|srm)\b|"
+    r"\bformat\s+[a-z]:|diskutil\s+(erase|zero|secureErase|partition|reformat|apfs\s+delete)|"
+    r"\brm\s+(-\S+\s+)*(/|/\*|\*|~|\.\.?)(\s|$)|--no-preserve-root|\bchmod\s+(-\S+\s+)*[0-7]*7[0-7]{2}\b|"
+    r"\bchown\s+-R\b|>\s*/dev/(sd|nvme|disk|mmcblk|hd)|\bcrontab\b|/etc/(sudoers|passwd|shadow|hosts)|"
+    r"\bvisudo\b|setenforce\s+0|csrutil\s+disable|spctl\s+--master-disable|(Set|Add)-MpPreference|"
+    r"DisableAntiSpyware|\bufw\s+disable|iptables\s+-F|\bbcdedit\b|\bvssadmin\b|\bcipher\s+/w|"
+    r"\breg\s+(add|delete)|Remove-Item\s+.*-Recurse", re.I)
+
+# Words that are technical, never personal. Problem words and fix steps are only shared when they are
+# made of these, of program/package/service names found on this computer, of options and of system paths.
+# (A blocklist of personal patterns can't know "Smith Family" is a Wi-Fi name; an allowlist can.)
+TECH_WORDS = set("""
+abort aborted access acpi adapter address alert apfs apparmor append apt apt-get audio auth authentication
+backup bad battery bios blocked bluetooth boot bootloader broken btrfs buffer cache can't certificate
+check checksum chkdsk chown clamav clamscan clock codec config configure connect connection controller
+coreutils corrupt corrupted cpu crash crashed crashes cron daemon damaged database dbus decrypt default
+defender denied dependency dependencies device dhcp disable disabled disk diskutil display dns dpkg
+driver drivers drive efi enable enabled encrypted encryption entry error errors ext2 ext3 ext4 exfat
+expired failed failing failure fan fat32 fault filesystem firewall firmware flash fsck full gatekeeper getty
+gpu graphics grub halt hang hardware headers heat held hfs hibernate i/o image infected init initramfs
+install installed installer interface invalid io kernel kext keychain keyboard launchd launch
+libc library link locked log login loop malware memory missing module modules mount mounted ntfs
+network not-found nvme nvram offline oom out-of-memory overheating package packages panic partition
+permission permissions power printer process processor profile protection quarantine quarantined
+ransomware read-only reboot recovery refused reinstall reload remove repair repaired reset resolver
+restart restore root route safe sector sectors secure segfault segmentation sensor service services
+shutdown signature sleep smart sound space spotlight ssd stack start started startup stopped storage
+suspend swap sync system systemd systemd-resolved temperature thermal throttled throttling timeout
+timed touchpad trackpad trojan tty unable undervoltage under-voltage unmount unknown update updates
+upgrade usb verify virus volume vpn wake warning wi-fi wifi wireless worm write xhci zram
+add all apply check clean del disable enable get info list purge query refresh reinstall remove
+repair repairdisk repairvolume reset reset-failed restart restore scan set start status stop sync
+unload unmount update upgrade verify verifydisk verifyvolume yes
+""".split())
+_VOCAB = None
+
+
+def _private_names():
+    """This computer's user and host names: never treated as technical words."""
+    names = set()
+    try:
+        host = socket.gethostname().lower()
+        names.update(x for x in re.split(r"[^a-z0-9]+", host) if x)
+        names.add(host)
+    except OSError:
+        pass
+    for base in ("/home", "/Users", "C:\\Users"):
+        try:
+            names.update(n.lower() for n in os.listdir(base))
+        except OSError:
+            pass
+    for v in ("USER", "USERNAME", "LOGNAME", "SUDO_USER"):
+        if os.environ.get(v):
+            names.add(os.environ[v].lower())
+    return names
+
+
+def vocabulary():
+    """TECH_WORDS + names of programs, packages and services installed on this computer."""
+    global _VOCAB
+    if _VOCAB is not None:
+        return _VOCAB
+    words = set(TECH_WORDS)
+    dirs = os.environ.get("PATH", "").split(os.pathsep) + ["/usr/sbin", "/sbin", "/usr/libexec",
+                                                           os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")]
+    for d in dirs:
+        try:
+            for n in os.listdir(d)[:20000]:
+                words.add(re.sub(r"\.(exe|com|bat|cmd|msc|cpl)$", "", n.lower()))
+        except OSError:
+            pass
+    try:
+        for n in os.listdir("/var/lib/dpkg/info"):
+            if n.endswith(".list"):
+                words.add(n[:-5].split(":")[0].lower())
+    except OSError:
+        pass
+    for d in ("/lib/systemd/system", "/usr/lib/systemd/system", "/etc/systemd/system"):
+        try:
+            for n in os.listdir(d):
+                m = re.match(r"^([a-z0-9_.-]+?)@?\.(service|socket|timer|mount|target|path|slice)$", n.lower())
+                if m:
+                    words.add(m.group(1))
+        except OSError:
+            pass
+    _VOCAB = {w for w in words if KEY_RE.match(w) or re.match(r"^[a-z][a-z0-9_.+-]{1,31}$", w)} - _private_names()
+    return _VOCAB
+
+
+SYSTEM_PATH = re.compile(r"^/(usr|etc|bin|sbin|lib|lib32|lib64|libexec|boot|dev|proc|sys|System|Library|"
+                         r"private/var/log|var/(lib|log|cache|spool|run|db))(/[A-Za-z0-9._@+-]+)*/?$")
+TOKEN_OK = re.compile(r"^(&&|\|\||\||;|>|>>|<|2>&1|2>/dev/null|>/dev/null|/dev/null|-+[A-Za-z0-9][A-Za-z0-9_-]*|"
+                      r"\d+[A-Za-z]{0,2}|/dev/(sd[a-z]\d*|nvme\d+n\d+(p\d+)?|disk\d+(s\d+)*|mmcblk\d+(p\d+)?|"
+                      r"loop\d+)|(sd[a-z]\d*|nvme\d+n\d+(p\d+)?|disk\d+(s\d+)*|mmcblk\d+(p\d+)?|en\d+|eth\d+|"
+                      r"wlan\d+|tty\d+)|/|/tmp|/mnt|/media)$")
+
+
+def technical_word(w):
+    w = w.lower()
+    if w in vocabulary():
+        return True
+    m = re.match(r"^([a-z0-9_.-]+?)(@[a-z0-9_.-]*)?\.(service|socket|timer|mount|target|path|slice)$", w)
+    return bool(m and m.group(1) in vocabulary())
+
+
+def safe_steps(steps):
+    """True only if every piece of the command is technical (nothing a person typed about themselves)."""
+    if re.search(r"[\"'`$\\\[\]{}]", steps) or DANGER.search(steps) or personal(steps):
+        return False
+    for tok in steps.split():
+        if TOKEN_OK.match(tok) or SYSTEM_PATH.match(tok) or technical_word(tok):
+            continue
+        m = re.match(r"^(-{1,2}[A-Za-z][A-Za-z0-9_-]*|[A-Z_]{2,32})=([A-Za-z0-9._/-]+)$", tok)
+        if m and (technical_word(m.group(2)) or TOKEN_OK.match(m.group(2)) or SYSTEM_PATH.match(m.group(2))):
+            continue
+        return False
+    return True
 
 
 def personal(text):
@@ -219,7 +359,8 @@ def problem_keys(text, redact):
         for w in re.split(r"[^a-z0-9_.-]+", line.lower()):
             w = w.strip(".-_")
             if (KEY_RE.match(w) and w not in STOP and not PLACEHOLDER.match(w) and not DOC_EXT.search(w)
-                    and not re.search(r"[0-9a-f]{12,}|\d{5,}", w) and w.count(".") < 2 and not personal(w)):
+                    and not re.search(r"[0-9a-f]{12,}|\d{5,}", w) and w.count(".") < 2 and not personal(w)
+                    and technical_word(w)):
                 words.add(w)
     return sorted(words)[:40]
 
@@ -292,7 +433,7 @@ def learned_fixes(stick, keys, redact):
             continue
         steps = redact(" && ".join(cmds))
         steps = re.sub(r"\s+", " ", "".join(ch for ch in steps if 32 <= ord(ch) < 127)).strip()[:300]
-        if len(steps) < 3 or personal(steps):
+        if len(steps) < 3 or not safe_steps(steps):
             continue
         out.append({"keys": sorted(ck)[:20], "steps": steps, "result": c["fixed"]})
         if len(out) >= 10:
@@ -465,7 +606,7 @@ def cmd_pull(stick):
     if best["serial"] < last:
         say("ALERT the community list offered is older than the one this stick already has, so it was ignored.")
         return 1
-    db = os.path.join(stick, "Tools", "clamav-db")
+    db = os.path.join(stick, COMMUNITY_DB)
     try:
         os.makedirs(db, exist_ok=True)
         write_atomic(os.path.join(db, "unbrick-community.hsb"), best["_hsb"].encode())
@@ -482,6 +623,10 @@ def cmd_pull(stick):
     gen = gen if re.match(r"^\d{4}-\d{2}-\d{2}$", gen) else "recently"
     say("FIXED community blocklist up to date: %d known-bad file(s) other sticks caught (signed %s)."
         % (len(best["entries"]), gen))
+    age = (time.time() * 1000 - best["serial"]) / 86400000.0
+    if best["serial"] > 1.5e12 and age > STALE_DAYS:
+        say("WARNING the newest community list anyone offered is %d days old, so new threats may be missing. "
+            "It will update when the community server is reachable again." % age)
     return 0
 
 
@@ -508,7 +653,7 @@ def cmd_fixes(stick, report):
         assert isinstance(fixes, list)
     except (ValueError, AttributeError, AssertionError, UnicodeDecodeError):
         raise Stop("the community server sent something unreadable. Try again later.")
-    shown = 0
+    shown = hidden = 0
     for f in fixes[:6]:
         if not isinstance(f, dict):
             continue
@@ -516,11 +661,17 @@ def cmd_fixes(stick, report):
         if not (isinstance(steps, str) and isinstance(ok, int) and isinstance(n, int) and n > 0):
             continue
         steps = "".join(ch for ch in steps if 32 <= ord(ch) < 127)[:300]
+        if DANGER.search(steps) or personal(steps):
+            hidden += 1                       # downloads, hidden commands, erasing: never suggested
+            continue
         if not shown:
             say("Fixes that worked on other sticks for these problems (suggestions only; check each one fits this computer):")
         print("- community: tried on %d stick(s), fixed it on %d\n  ran: %s" % (n, ok, steps), flush=True)
         shown += 1
-    if not shown:
+    if hidden:
+        say("WARNING %d community suggestion(s) were hidden because they download and run code or erase "
+            "things. Don't run commands like that from anyone you don't know." % hidden)
+    if not shown and not hidden:
         say("No community fixes for these problems yet.")
     return 0
 

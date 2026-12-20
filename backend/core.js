@@ -22,7 +22,20 @@ const PERSONAL = [
   [/\+?\d[\d ().-]{8,}\d/, "a phone or long ID number"],
   [/\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{12,}\b/, "a serial number"],
   [/https?:\/\/\S*[?@#]/i, "a web address with private parts"],
+  // owner-named places and secrets given as plain words (found by adversarial testing)
+  [/\/media\/|\/run\/media\/|\/Volumes\/|\/mnt\/[^\s\/]|\/var\/mobile\/|\\\\[A-Za-z0-9]/i, "a removable drive, network share or user path"],
+  [/\bpass(word|wd|phrase)?\s+\S|\bpsk\b|\bwpa-?psk\b|\buser(name)?=|\bnet\s+user\b|\bpasswd\s+\S|\bchpasswd\b/i, "a password or account name"],
+  [/\bwifi\s+connect\b|setairportnetwork|\bssid\b|\bwlan\s+connect\b|netsh\s+wlan/i, "a Wi-Fi network name"],
+  [/ComputerName|LocalHostName|HostName\s|hostnamectl\s+set|\.local\b|\.lan\b|\.home\b/i, "a computer name"],
 ];
+
+// Fix steps are shown to people on other computers. Anything that downloads and runs code, hides a
+// command, or erases or opens up a disk or the system is refused, whoever says it worked.
+const DANGER = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|invoke-expression|iex|eval|downloadstring|downloadfile|bitsadmin|certutil|mshta|regsvr32|rundll32|nc|ncat|netcat|start-bitstransfer)\b|base64|frombase64|\|\s*(sudo\s+)?(ba|z|da|k|c|tc|fi)?sh\b|\b(ba|z|da)?sh\s+-c\b|\b(python[0-9.]*|perl|ruby|node|php|osascript)\s+-[ce]\b|\s-e(nc|ncodedcommand)?\s+[A-Za-z0-9+\/=]{8,}|\bdd\b[^|;&]*\bof=|\b(mkfs|wipefs|shred|fdisk|sfdisk|parted|sgdisk|gdisk|diskpart|blkdiscard|srm)\b|\bformat\s+[a-z]:|diskutil\s+(erase|zero|secureErase|partition|reformat|apfs\s+delete)|\brm\s+(-\S+\s+)*(\/|\/\*|\*|~|\.\.?)(\s|$)|--no-preserve-root|\bchmod\s+(-\S+\s+)*[0-7]*7[0-7]{2}\b|\bchown\s+-R\b|>\s*\/dev\/(sd|nvme|disk|mmcblk|hd)|\bcrontab\b|\/etc\/(sudoers|passwd|shadow|hosts)|\bvisudo\b|setenforce\s+0|csrutil\s+disable|spctl\s+--master-disable|(Set|Add)-MpPreference|DisableAntiSpyware|\bufw\s+disable|iptables\s+-F|\bbcdedit\b|\bvssadmin\b|\bcipher\s+\/w|\breg\s+(add|delete)|Remove-Item\s+.*-Recurse/i;
+
+export function dangerous(steps) {
+  return DANGER.test(steps);
+}
 
 export function personal(s) {
   for (const [re, what] of PERSONAL) if (re.test(s)) return what;
@@ -65,10 +78,20 @@ export function networkPrefix(ip) {
   return `v6:${parseInt(groups[0], 16)}:${parseInt(groups[1], 16)}`;   // the /32
 }
 
+// An IPv6 user normally holds a whole /64, so limits count the /64, not the single address.
+export function rateKey(ip) {
+  if (!ip.includes(":") || /^::ffff:\d/i.test(ip)) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const g = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return g.length === 8 ? "v6:" + g.slice(0, 4).map((x) => parseInt(x, 16) || 0).join(":") : ip;
+}
+
 async function rateLimited(request, env, bucket, limit) {
   if (typeof caches === "undefined" || !caches.default) return false;   // no cache: no limit (workers.dev)
   try {
-    const ip = request.headers.get("CF-Connecting-IP") || "none";
+    const ip = rateKey(request.headers.get("CF-Connecting-IP") || "none");
     const hour = Math.floor(Date.now() / 3600000);
     const id = await sha256hex(`${env.NET_SALT}|rl|${bucket}|${hour}|${ip}`);
     const key = new Request(`https://rate-limit.invalid/${id}`);
@@ -131,6 +154,7 @@ export function validateReport(r) {
         !f.keys.every((k) => typeof k === "string" && KEY_RE.test(k))) return "bad fix keys";
     if (typeof f.steps !== "string" || f.steps.length < 3 || f.steps.length > 300) return "bad fix steps";
     if (!RESULTS.has(f.result)) return "bad fix result";
+    if (dangerous(f.steps)) return "refused: a fix step downloads and runs code, or erases or opens up the system";
   }
   const files = r.files === undefined ? [] : r.files;
   if (!Array.isArray(files) || files.length > 50) return "bad files";
@@ -281,9 +305,14 @@ export async function publish(env) {
      HAVING sticks >= ?1 AND nets >= ?2 AND first <= ?3
       ORDER BY sticks DESC LIMIT 200`)
     .bind(int(env.MIN_STICKS, 3), int(env.MIN_NETS, 2), now - int(env.MIN_AGE_HOURS, 12) * 3600000).all();
-  let added = 0, checks = 0;
+  // Community votes alone can be faked (stick numbers are free, two networks are easy) and honest
+  // behaviour false alarms would be copied to every stick. So by default a hash also needs MalwareBazaar
+  // (MB_API_KEY) or a maintainer 'block'. AUTO_LIST = "1" restores the community-only rule.
+  const auto = String(env.AUTO_LIST || "0") === "1";
+  let added = 0, checks = 0, pending = 0;
   for (const c of cands || []) {
     let source = "community";
+    if (!env.MB_API_KEY && !auto) { pending++; continue; }   // waits for a maintainer decision
     if (env.MB_API_KEY) {
       if (checks++ >= 25) break;                       // stay well inside the free API allowance
       if (!(await malwareBazaar(env, c.sha256))) continue;
@@ -309,6 +338,6 @@ export async function publish(env) {
   await db.prepare(`INSERT INTO published (id, serial, payload, signature, hsb, updated) VALUES (1, ?1, ?2, ?3, ?4, ?1)
                     ON CONFLICT(id) DO UPDATE SET serial = ?1, payload = ?2, signature = ?3, hsb = ?4, updated = ?1`)
     .bind(now, payload, b64(sig), hsb).run();
-  return { added, entries: entries.length, serial: now };
+  return { added, pending, entries: entries.length, serial: now };
 }
 

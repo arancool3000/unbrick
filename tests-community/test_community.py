@@ -230,7 +230,7 @@ class ClientTests(unittest.TestCase):
 
     # ---------------------------------------------------------- pull
     def hsb(self):
-        p = os.path.join(self.stick, "Tools", "clamav-db", "unbrick-community.hsb")
+        p = os.path.join(self.stick, "Tools", "community-db", "unbrick-community.hsb")
         if not os.path.exists(p):
             return None
         with open(p) as f:

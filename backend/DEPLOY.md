@@ -67,7 +67,9 @@ Get a free Auth-Key at https://auth.abuse.ch/, then:
 npx wrangler@4 secret put MB_API_KEY
 ```
 
-With this key set, a hash goes on the list only if abuse.ch MalwareBazaar also knows it as malware (at most 25 look-ups per run, and each hash is checked at most once a day). Without it, the community rule alone decides.
+With this key set, a hash that passes the community rule goes on the list only if abuse.ch MalwareBazaar also knows it as malware (at most 25 look-ups per run, and each hash is checked at most once a day).
+
+Without it, nothing goes on the list by community votes alone: candidates wait for you (see "Reviewing waiting hashes" below). Stick numbers are free to make up and two networks are easy to get (home line plus phone), so one person could otherwise list any file, and honest "behaviour" false alarms on a popular program (a backup tool, a game) would be copied to every stick. `AUTO_LIST = "1"` in `wrangler.toml` turns the old community-only rule back on; don't, unless the list is only ever used in ask-first mode.
 
 ## 6. Deploy and add the domain
 
@@ -120,10 +122,24 @@ A hash is listed only when **all** of these are true:
 - at least `MIN_STICKS` (3) different sticks reported it,
 - from at least `MIN_NETS` (2) different /16 networks (IPv6: /32),
 - the first report is at least `MIN_AGE_HOURS` (12) old,
-- MalwareBazaar knows it, if `MB_API_KEY` is set,
+- MalwareBazaar knows it (`MB_API_KEY`), or you marked it `block`, or `AUTO_LIST` is `"1"`,
 - you haven't marked it `allow`.
 
-Reports of the list's own detections (`Unbrick.Community.*`) never count, so the list can't feed itself. Learned fixes need the same quorum (3 sticks, 2 networks) before `/v1/fixes` shows them.
+Reports of the list's own detections (`Unbrick.Community.*`) never count, so the list can't feed itself. Learned fixes need the same quorum (3 sticks, 2 networks) before `/v1/fixes` shows them, and a fix step that downloads and runs code, hides a command (base64, `-enc`) or erases or opens up the system is refused outright, by the server and again by the stick.
+
+On the stick the list is written to `Tools/community-db/`, not `Tools/clamav-db/`. The scans and Live protection load everything in `Tools/clamav-db/`, and Live protection removes what it finds without asking. Use the community list only in a separate, ask-first pass:
+`clamscan --database=<stick>/Tools/community-db ...`, then `quarantine.sh` with `MODE=ask`, never `MODE=auto`.
+
+## Reviewing waiting hashes
+
+```bash
+npx wrangler@4 d1 execute unbrick-community --remote --command \
+  "SELECT sha256, size, COUNT(*) AS sticks, COUNT(DISTINCT net) AS nets, GROUP_CONCAT(DISTINCT label) AS labels
+     FROM file_reports WHERE sha256 NOT IN (SELECT sha256 FROM blocklist) AND sha256 NOT IN (SELECT sha256 FROM overrides)
+    GROUP BY sha256, size HAVING sticks >= 3 AND nets >= 2 ORDER BY sticks DESC LIMIT 50"
+```
+
+Look each one up (for example on VirusTotal) before marking it `block`. Labels that are only `behaviour` or `quarantined` are the likeliest false alarms.
 
 ## Fixing a mistake (false positive)
 
@@ -149,13 +165,16 @@ Run `node keygen.mjs` again. Add the new public key to `PUBLIC_KEYS` **next to**
 | platform, e.g. `linux-aarch64` | anything per person; there are no accounts |
 | redacted fix steps and their problem words, one result per stick | the reports themselves (only daily totals per platform) |
 
-Reports older than `RETENTION_DAYS` (180) are deleted on every run. The server refuses any report containing something that looks like an email or IP address, a MAC address, a home-folder path, a long ID, a token or key, a phone number, a serial number, or non-text data.
+Reports older than `RETENTION_DAYS` (180) are deleted on every run. The server refuses any report containing something that looks like an email or IP address, a MAC address, a home-folder, removable-drive or network-share path, a long ID, a token, key or password, a Wi-Fi network name or computer name command, a phone number, a serial number, or non-text data. The stick goes further: it only sends problem words and fix steps made of technical words (a built-in list plus program, package and service names installed on that computer), options and system paths.
+
+Rate limits count an IPv6 sender's whole /64, since one home usually holds a /64.
 
 ## Testing locally (no Cloudflare)
 
 From the repository root:
 
 ```bash
-python3 -m unittest discover -s tests-community -p 'test_*.py' -v   # verifier (RFC 8032 vectors) + client
+python3 -m unittest discover -s tests-community -p 'test_*.py' -v   # verifier (RFC 8032 vectors) + client + adversarial
 node --test tests-community/worker_harness.test.mjs                # Worker logic with a fake D1 and cache
+node --test tests-community/adversarial.test.mjs                   # poisoning, fix poisoning, limits, rate-limit evasion
 ```

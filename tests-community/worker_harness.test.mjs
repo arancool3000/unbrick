@@ -67,7 +67,7 @@ const PUBLIC_HEX = Buffer.from(await crypto.subtle.exportKey("raw", publicKey)).
 function makeEnv(extra = {}) {
   store.clear();
   return { DB: new D1(), NET_SALT: "test-salt", SIGNING_KEY, MIN_STICKS: "3", MIN_NETS: "2", MIN_AGE_HOURS: "0",
-           REPORTS_PER_HOUR: "1000", READS_PER_HOUR: "1000", ...extra };
+           REPORTS_PER_HOUR: "1000", READS_PER_HOUR: "1000", AUTO_LIST: "1", ...extra };
 }
 const hex = (n, c) => c.repeat(n);
 const SHA_A = hex(64, "a"), SHA_B = hex(64, "b");

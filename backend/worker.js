@@ -12,7 +12,7 @@
 // Secrets (wrangler secret put):  NET_SALT (required), SIGNING_KEY (required for publishing, base64 PKCS#8
 // Ed25519), MB_API_KEY (optional: abuse.ch MalwareBazaar Auth-Key; when set, a hash must also be known
 // there before it is listed). Vars (wrangler.toml): MIN_STICKS, MIN_NETS, MIN_AGE_HOURS, RETENTION_DAYS,
-// MAX_ENTRIES, REPORTS_PER_HOUR, READS_PER_HOUR.
+// MAX_ENTRIES, REPORTS_PER_HOUR, READS_PER_HOUR, AUTO_LIST ("1" = list on community votes alone; default off).
 
 import { report, blocklist, fixes, publish, json, fail } from "./core.js";
 
@@ -33,7 +33,7 @@ export default {
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(publish(env).then(
-      (r) => console.log(`published ${r.entries} entries (${r.added} new)`),
+      (r) => console.log(`published ${r.entries} entries (${r.added} new, ${r.pending} waiting for review)`),
       (e) => console.error("publish failed:", e && e.message)));
   },
 };
