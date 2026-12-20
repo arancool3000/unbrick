@@ -57,7 +57,31 @@ Three sizes. Every size covers the everyday problems; bigger sticks add what's n
 | **32 GB** | ~11 GB + your Windows image | Stronger offline AI (Qwen 2.5 3B), room for a Windows 11 install image (offline DISM repair and reinstall) and the essential driver packs |
 | **64 GB** | | Room for the full offline driver library and iPhone firmware |
 
-You need a Linux computer (a Raspberry Pi works) for the last step, because Ventoy has no Mac version.
+Build it from whatever computer you have. Each builder downloads the same pinned files (listed with their SHA-256 in `build-downloads.txt`; a file that doesn't match is set aside in `downloads/rejected/`, never used), then installs the Ventoy boot menu and copies everything on. Downloading needs no stick; building **erases the stick**, so each builder shows the drive and asks you to type its name and size first. The disk your computer runs from and internal drives are always refused.
+
+**Windows** (PowerShell 5.1, built in to Windows 10 and 11; asks for administrator rights when it writes the stick):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -List         # which sticks can be used
+powershell -ExecutionPolicy Bypass -File build.ps1 16            # download only
+powershell -ExecutionPolicy Bypass -File build.ps1 16 E          # build on the stick E:. E: is WIPED.
+powershell -ExecutionPolicy Bypass -File build.ps1 32 E -WindowsIso C:\Users\you\Downloads\Win11.iso
+```
+
+It uses Ventoy's own Windows installer in its command-line mode. A stick with no drive letter: `-Disk 3` (number from `-List`).
+
+**Mac** (macOS 12 or later; asks for your password when it writes the stick):
+
+```bash
+./build-mac.sh list                # which drives can be used
+./build-mac.sh 16                  # download only
+./build-mac.sh 16 disk4            # build on disk4. disk4 is WIPED.
+WIN_ISO=~/Downloads/Win11.iso ./build-mac.sh 32 disk4
+```
+
+Ventoy has no Mac installer, so `build-mac.sh` makes the same writes Ventoy's Linux installer makes (its boot code, partition table and boot partition, taken from Ventoy's official package), formats the stick with the Mac's own exFAT formatter, and reads the boot menu back to check the stick kept every byte.
+
+**Linux or Raspberry Pi**:
 
 ```bash
 git clone https://github.com/arancool3000/unbrick.git
@@ -88,7 +112,7 @@ If the repair scripts themselves were changed, the stick says so and refuses to 
 
 ## Third-party tools
 
-Downloaded by `build.sh`, not stored in this repository: [Ventoy](https://github.com/ventoy/Ventoy), [Hiren's BootCD PE](https://www.hirensbootcd.org), [SystemRescue](https://www.system-rescue.org), [ClamAV](https://www.clamav.net), [TestDisk & PhotoRec](https://www.cgsecurity.org), [7-Zip](https://www.7-zip.org). Each keeps its own licence.
+Downloaded by the builders (`build.sh`, `build.ps1`, `build-mac.sh`), not stored in this repository: [Ventoy](https://github.com/ventoy/Ventoy), [Hiren's BootCD PE](https://www.hirensbootcd.org), [SystemRescue](https://www.system-rescue.org), [ClamAV](https://www.clamav.net), [TestDisk & PhotoRec](https://www.cgsecurity.org), [7-Zip](https://www.7-zip.org). Each keeps its own licence.
 
 ## Licence
 
