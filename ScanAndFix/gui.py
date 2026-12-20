@@ -124,9 +124,9 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "fixers/gadgets/gadgets.py": "Gadget memory cards", "fixers/selfhosted/selfhosted.py": "Home server fixes",
                    "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
+TOOL_NAMES["hwdetective.py"] = "Hardware detective"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
-TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover",
-         "kindle", "phones", "explain", "report", "usbguard", "phonereviver")
+TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -173,6 +173,7 @@ def tool_cmd(t, what, p):
     if t == "explain": return py("explain.py", "--stick", STICK, env=env)
     if t == "report": return py("report_html.py", env=env)
     if t == "usbguard": return py("badusb_guard.py", env=env)
+    if t == "hwdetective": return py("hwdetective.py", env=env)
     if t == "phonereviver": return py("phonereviver.py", "undo" if what == "undo" else "doctor", env=env)
     raise Nope("That button doesn't do anything on this computer.")
 
