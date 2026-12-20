@@ -134,7 +134,7 @@ jobs:
       - name: Version and fingerprints (MANIFEST.sha256 lets the stick check itself and update only what changed)
         run: |
           set -e; S=Unbrick-USB
-          git describe --tags --always > $S/VERSION
+          echo "v0.2.${{ github.run_number }}" > $S/VERSION   # the release tag the update service compares with
           python3 $S/ScanAndFix/selfcheck.py manifest --stick $S
           (cd $S && sha256sum --check --quiet MANIFEST.sha256)
           python3 $S/ScanAndFix/selfcheck.py verify --stick $S
@@ -195,3 +195,27 @@ jobs:
           [ $mb -lt 1024 ] || echo "::warning::Unbrick-USB.zip is $mb MB (target: under 1 GB)"
       - uses: actions/upload-artifact@v4
         with: { name: Unbrick-USB, path: Unbrick-USB.zip, compression-level: 0 }
+
+  release:
+    # Every push to main publishes a signed stick update. Sticks install it only if the signature matches.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [usb-zip, build]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Unbrick-USB, path: rel }
+      - uses: actions/download-artifact@v4
+        with: { path: apps, pattern: "Unbrick-*", merge-multiple: true }
+      - name: Sign and publish
+        env: { UPDATE_SIGNING_KEY: "${{ secrets.UPDATE_SIGNING_KEY }}", GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -e; cd rel
+          unzip -p Unbrick-USB.zip 'Unbrick-USB/MANIFEST.sha256' > MANIFEST.sha256
+          node ../.github/scripts/sign-manifest.mjs MANIFEST.sha256 > MANIFEST.sha256.sig
+          TAG="v0.2.${{ github.run_number }}"
+          cp ../apps/Unbrick.exe ../apps/Unbrick-Mac.zip . 2>/dev/null || true
+          [ -f ../apps/Unbrick-mac-intel.zip ] && cp ../apps/Unbrick-mac-intel.zip . || true
+          gh release create "$TAG" Unbrick-USB.zip MANIFEST.sha256 MANIFEST.sha256.sig Unbrick.exe Unbrick-Mac.zip $( [ -f Unbrick-mac-intel.zip ] && echo Unbrick-mac-intel.zip ) \
+            -R "$GITHUB_REPOSITORY" --title "Unbrick $TAG" --notes "Signed stick update. Sticks update with: Settings > Check the stick > Update." --latest

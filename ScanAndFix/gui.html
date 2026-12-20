@@ -606,5 +606,10 @@ async function loadReports(){ const fs=await api('/reports'), box=q('#reports');
     box.append(r);});}
 async function quit(){ if(window.pywebview){ try{ window.pywebview.api.close(); return; }catch(e){} } await api('/quit',{}); document.body.innerHTML='<p style="padding:40px;color:#888">Unbrick closed.</p>'; }
 loadFacts(); loadReports();
+// stick update service: quietly ask once per start whether a newer signed version exists
+setTimeout(async()=>{ const r=await api('/update-check'); if(r&&r.available){
+  const b=el('div','ev'); b.innerHTML=`<span class="ok">A newer Unbrick (${esc(r.available)}) is ready.</span> `;
+  const x=el('button','pill dark','Update the stick'); x.onclick=()=>go('selfcheck',{what:'update'}); b.append(x); q('#feed').prepend(b);
+  voice("There's a newer version of me. One click and I'm upgraded."); } }, 4000);
 loadSettings().then(()=>{ if(SET.live_at_startup && CAN.live && !PREVIEW){ pendingLive=true; q('#countp').textContent+=' Then Live protection starts.'; } });
 </script></body></html>

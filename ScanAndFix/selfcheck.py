@@ -23,6 +23,8 @@ import hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time,
 
 API = "https://api.github.com/repos/arancool3000/unbrick/releases/latest"
 MANIFEST = "MANIFEST.sha256"
+# Updates are only installed if the release's fingerprint list is signed by one of these keys (Ed25519, hex).
+UPDATE_PUBLIC_KEYS = ["ecb26bb0cf2e11ca9c5b7161da8623c108b38d6ba72eb84ad6a131a87283485d"]
 SCOPE_DIRS = ("ScanAndFix", "Tools", "brand", "Unbrick.app")
 ROOT_FILES = ("Unbrick.exe", "Unbrick.desktop", "Unbrick-Mac.zip")   # the phone edition ships the Mac app zipped
 SKIP_DIRS = {"Tools/clamav-db"}                       # virus definitions change every day
@@ -359,6 +361,9 @@ def cmd_update(stick, args):
     except OSError: here = ""
     say(f"  This stick: {here or 'unknown version'}. Latest release: {tag or 'unnamed'}.")
     newer = vtuple(tag) and vtuple(here) and vtuple(tag) < vtuple(here)
+    if args.get("check"):
+        if tag and tag != here and not newer: say(f"UPDATE AVAILABLE {tag}"); return 10
+        say("  This stick is up to date."); return EXIT_OK
     if newer:
         say("  This stick is newer than the latest release, so nothing was replaced.")
         return finish_definitions(stick, args, steps)
@@ -414,6 +419,18 @@ def update_from(stick, args, steps, assets, work, tag, here):
     except Stop: raise
     except UnicodeDecodeError: raise Stop("the release's fingerprint list is damaged, so nothing was changed")
     except Exception as e: raise Stop(net_reason(e))
+    # the fingerprint list must be signed by Unbrick's update key: a hacked GitHub account can't push a fake update
+    sig = assets.get(norm_asset(MANIFEST + ".sig"))
+    if UPDATE_PUBLIC_KEYS:
+        if not sig: raise Stop("this release isn't signed, so it can't be trusted and nothing was changed")
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import ed25519verify
+            sbytes = bytes.fromhex(fetch(sig["url"]).decode("ascii").strip())
+            ok = any(ed25519verify.verify(bytes.fromhex(k), text.encode("utf-8"), sbytes) for k in UPDATE_PUBLIC_KEYS)
+        except Stop: raise
+        except Exception: ok = False
+        if not ok: raise Stop("this release's signature doesn't match Unbrick's key, so nothing was changed")
+        say("  Signature checked: this update really comes from Unbrick.")
     say(f"  {len(new)} files listed.")
 
     say(f"[3/{steps}] Comparing with this stick")
@@ -616,7 +633,7 @@ USAGE = "Use: selfcheck.py manifest | verify [--force] | guard [--force] -- COMM
 
 
 def parse(argv):
-    a = {"cmd": None, "stick": None, "api": None, "force": False, "yes": False, "no_definitions": False, "rest": []}
+    a = {"cmd": None, "stick": None, "api": None, "force": False, "yes": False, "no_definitions": False, "check": False, "rest": []}
     i = 0
     while i < len(argv):
         x = argv[i]
@@ -627,6 +644,7 @@ def parse(argv):
         if x == "--force": a["force"] = True
         elif x == "--yes": a["yes"] = True
         elif x == "--no-definitions": a["no_definitions"] = True
+        elif x == "--check": a["check"] = True
         elif x in ("-h", "--help", "help"): a["cmd"] = "help"
         elif x in COMMANDS and not a["cmd"]: a["cmd"] = x
         else: raise Stop(f"'{x}' isn't something selfcheck understands. {USAGE}")

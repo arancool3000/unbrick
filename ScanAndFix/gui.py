@@ -574,6 +574,14 @@ class H(http.server.BaseHTTPRequestHandler):
             self.js({"settings": load_settings(), "can": capabilities()})
         elif u.path == "/info":
             self.js(facts())
+        elif u.path == "/update-check":
+            # the stick update service: is there a newer signed release? (never installs anything by itself)
+            try:
+                r = subprocess.run([PY, os.path.join(HERE, "selfcheck.py"), "update", "--check", "--stick", STICK],
+                                   capture_output=True, text=True, timeout=20)
+                m = re.search(r"UPDATE AVAILABLE (\S+)", r.stdout or "")
+                self.js({"available": m.group(1) if m else None})
+            except Exception: self.js({"available": None})
         elif u.path in ("/logo.svg", "/logo.png"):
             f = os.path.join(STICK, "brand", "unbrick-icon-1024.png")
             if os.path.isfile(f): self.ok(open(f, "rb").read(), "image/png")
