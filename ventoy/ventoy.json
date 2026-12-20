@@ -4,16 +4,20 @@
             "VTOY_MENU_TIMEOUT": "8"
         },
         {
-            "VTOY_DEFAULT_IMAGE": "/systemrescue-13.04-amd64.iso"
+            "VTOY_SECONDARY_BOOT_MENU": "0"
         },
         {
-            "VTOY_SECONDARY_BOOT_MENU": "0"
+            "VTOY_DEFAULT_IMAGE": "/Unbrick Recover.iso"
         }
     ],
     "menu_alias": [
         {
-            "image": "/systemrescue-13.04-amd64.iso",
+            "image": "/Unbrick Recover.iso",
             "alias": "Recover this computer (automatic: Windows, macOS, Linux)"
+        },
+        {
+            "image": "/systemrescue-13.04-amd64.iso",
+            "alias": "Older repair system (SystemRescue)"
         },
         {
             "image": "/HBCD_PE_x64.iso",
@@ -22,6 +26,10 @@
         {
             "image": "/rescuezilla-2.6.2-64bit.noble.iso",
             "alias": "Copy or Restore a Whole Disk"
+        },
+        {
+            "image": "/memtest.iso",
+            "alias": "Test this computer's memory (RAM)"
         }
     ],
     "menu_tip": {
@@ -30,7 +38,7 @@
         "color": "#ffffff",
         "tips": [
             {
-                "image": "/systemrescue-13.04-amd64.iso",
+                "image": "/Unbrick Recover.iso",
                 "tip": "Starts by itself in 8 seconds and repairs whatever this computer runs. Arrow keys choose something else."
             },
             {

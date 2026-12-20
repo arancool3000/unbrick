@@ -279,10 +279,11 @@ def run(job, cmd, env, stdin, action=""):
             rc, still, last = run_once(job, vcmd, venv, None)
             q.put(f"[[verify-result {still}]]")
             if still == 0: break
-        # healthy now? use the moment to store what a future disaster would need (Linux/Pi for now)
-        if not JOBS[job].get("stopped") and OS == "Linux" and (found == 0 or still == 0) and os.path.isfile(os.path.join(HERE, "prepare.sh")):
+        # healthy now? use the moment to store what a future disaster would need (Linux/Pi and Mac)
+        prep = os.path.join(HERE, {"Linux": "prepare.sh", "Darwin": "prepare-mac.sh"}.get(OS, "-"))
+        if not JOBS[job].get("stopped") and (found == 0 or still == 0) and os.path.isfile(prep):
             q.put("[[prepare]]")
-            run_once(job, ["bash", os.path.join(HERE, "prepare.sh")], env, None)
+            run_once(job, ["bash", prep], env, None)
         if rc != 0 and not JOBS[job].get("stopped"): q.put(f"[[fail {last or FAIL}]]")
         q.put("[[finished]]")
     except Nope as ex:
