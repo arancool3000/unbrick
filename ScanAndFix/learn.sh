@@ -11,6 +11,15 @@
 # and long ID strings are stripped before saving. Stored in <stick>/Learned/cases.jsonl.
 STICK="$(cd "$(dirname "$0")/.." && pwd)"; DB="$STICK/Learned/cases.jsonl"; mkdir -p "$STICK/Learned"
 
+# With python3 the same job is done by learnhw.py, which also tags each case with the kind of computer
+# (model, CPU/graphics maker, disk type, system build; never serial numbers) and its exact error signature,
+# and recalls same-hardware + same-error cases first. The jq code below stays as the fallback.
+case "$1" in recall|record)
+  if command -v python3 >/dev/null 2>&1 && [ -f "$STICK/ScanAndFix/learnhw.py" ]; then
+    UNBRICK_STICK="$STICK" python3 "$STICK/ScanAndFix/learnhw.py" "$@" 2>/dev/null && exit 0
+  fi;;
+esac
+
 # the lines of a report that describe a problem (not the "OK" lines)
 problems() { grep -i -E "error|fail|warn|found|corrupt|throttl|crash|stopped|not match|could not|problem|bsod|under-voltage|unable" "$1" \
   | grep -v -i -E "no problems|nothing found|found no" | sort -u | head -40; }
