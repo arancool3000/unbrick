@@ -125,15 +125,20 @@ function Ram-Fence($addrs) {
     $v = [Convert]::ToUInt64($s.Substring(2), 16)
     $first = [math]::Floor($v / 1MB) * 256          # fence the 1 MB around it: 256 pages of 4 KB
     for ($i = 0; $i -lt 256; $i++) { $pfns += ('0x{0:x}' -f ([uint64]$first + $i)) } }
-  $pfns = @($pfns | Select-Object -Unique)
-  if ($pfns.Count -gt 4096) { Warn "too many bad areas: the memory module needs replacing"; return }
-  if (-not (Ask "Tell Windows to avoid $([math]::Floor($pfns.Count / 256)) bad memory area(s) of 1 MB from the next start? (undo puts it back)" $true)) { return }
-  if (-not (Session)) { return }
   $old = ''; try { $m = [regex]::Match((& bcdedit /enum '{badmemory}' 2>$null | Out-String), '(?ms)badmemorylist\s+(.+?)(\r?\n\S|\z)'); if ($m.Success) { $old = ($m.Groups[1].Value -replace '\s+', ' ').Trim() } } catch {}
+  # areas fenced off by an earlier run stay fenced: the new list is the old one plus the new pages
+  $oldp = @(); if ($old) { $oldp = @($old.Split(' ') | Where-Object { $_ } | ForEach-Object { '0x{0:x}' -f [Convert]::ToUInt64(($_ -replace '^0x', ''), 16) }) }
+  $all = @(@($oldp) + @($pfns) | Select-Object -Unique)
+  $new = @($pfns | Where-Object { $oldp -notcontains $_ })
+  if ($new.Count -eq 0) { Note "those memory areas are already fenced off"; return }
+  # bcdedit takes the list on its command line (32 KB at most): about 12 areas of 1 MB
+  if ($all.Count -gt 3072) { Warn "too many bad areas: the memory module needs replacing, fencing won't be reliable"; return }
+  if (-not (Ask "Tell Windows to avoid $([math]::Ceiling($new.Count / 256)) more bad memory area(s) of 1 MB from the next start? (undo puts it back)" $true)) { return }
+  if (-not (Session)) { return }
   try { & bcdedit /export (Join-Path (Join-Path (QBase) $script:Run) 'bcd-backup') | Out-Null } catch {}
   LogUndo @{ t = 'bcd'; old = $old }
-  & bcdedit /set '{badmemory}' badmemorylist $pfns | Out-Null
-  if ((& bcdedit /enum '{badmemory}' 2>$null | Out-String) -match 'badmemorylist') { Fixed "Windows will avoid the bad memory from the next restart" } else { Warn "Windows did not accept the bad-memory list" } }
+  & bcdedit /set '{badmemory}' badmemorylist $all | Out-Null
+  if ($LASTEXITCODE -eq 0 -and (& bcdedit /enum '{badmemory}' 2>$null | Out-String) -match 'badmemorylist') { Fixed "Windows will avoid the bad memory from the next restart" } else { Warn "Windows did not accept the bad-memory list" } }
 
 # ------------------------------------------------------------------ disks
 function Disk-Check {

@@ -76,8 +76,9 @@ do_undo() {
     IFS="$IFS_OLD"
     t=$(printf '%s' "$l" | cut -f1); p=$(printf '%s' "$l" | cut -f2); v=$(printf '%s' "$l" | cut -f3)
     case "$t" in
-      file)   if cp -p "$v" "$p" 2>/dev/null; then note "put back $(basename "$p")"; case "$p" in *grub*|*cmdline.txt) regen=1;; esac; else bad=$((bad+1)); fi;;
-      sysfs)  if echo "$v" > "$p" 2>/dev/null; then note "put back a battery setting"; else bad=$((bad+1)); fi;;
+      file)   cp -p "$p" "$QBASE/$r/files/before-undo-$(date +%H%M%S)-$(basename "$p")" 2>/dev/null   # whatever is there now is kept too
+              if { cp -p "$v" "$p"; } 2>/dev/null; then note "put back $(basename "$p")"; case "$p" in *grub*|*cmdline.txt) regen=1;; esac; else bad=$((bad+1)); fi;;
+      sysfs)  if { echo "$v" > "$p"; } 2>/dev/null; then note "put back a battery setting"; else bad=$((bad+1)); fi;;
       pmset)  if pmset -a gpuswitch "$v" >/dev/null 2>&1; then note "put back the graphics switching setting"; else bad=$((bad+1)); fi;;
       grubby) if grubby --update-kernel=ALL --remove-args="$v" >/dev/null 2>&1; then note "removed the start-up option again"; else bad=$((bad+1)); fi;;
     esac
@@ -118,7 +119,7 @@ kernel_add() {   # kernel_add "param" "why" [keep]   keep: leave other values of
   local f="$GRUBDEF"; [ -n "$PICMD" ] && f="$PICMD"
   [ -f "$f" ] || { warn "no start-up configuration found (not GRUB or Raspberry Pi); add $p by hand"; return 1; }
   backup_file "$f" >/dev/null || { warn "could not back up the start-up configuration, so nothing was changed"; return 1; }
-  local k="${p%%=*}" tmp="$f.unbrick-new"
+  local k="${p%%=*}" tmp="$QBASE/$RUN/files/new-$(basename "$f")"   # built on the stick: /etc may be read-only
   if [ -n "$PICMD" ]; then
     # one line; drop any older value of the same option, add ours
     if [ -n "$keep" ]; then tr -d '\n' < "$f" | sed 's/ *$//' > "$tmp"
@@ -137,8 +138,8 @@ kernel_add() {   # kernel_add "param" "why" [keep]   keep: leave other values of
       { print }
       END { if (!done) print "GRUB_CMDLINE_LINUX_DEFAULT=\"" add "\"" }' "$f" > "$tmp"
   fi
-  if [ ! -s "$tmp" ]; then rm -f "$tmp"; warn "the start-up configuration could not be edited; nothing was changed"; return 1; fi
-  cat "$tmp" > "$f"; rm -f "$tmp"
+  if [ ! -s "$tmp" ]; then warn "the start-up configuration could not be edited; nothing was changed"; return 1; fi
+  if ! { cat "$tmp" > "$f"; } 2>/dev/null; then warn "the start-up configuration could not be written (read-only?); nothing was changed"; return 1; fi
   if [ -z "$PICMD" ] && ! regen_boot; then warn "the boot menu could not be rebuilt; run: bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN"; return 1; fi
   if kernel_has "$p"; then fixed "added start-up option $p ($2); it takes effect after a restart"; else warn "start-up option $p did not stick"; return 1; fi
   tip "If the screen or computer behaves worse after restarting: bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN (or pick 'Advanced options' in the boot menu)."; }
@@ -325,7 +326,7 @@ clone() {
   if [ -b "$dst" ] || [ -c "$dst" ]; then
     case " $* " in *" --yes-overwrite-target "*) ;; *) warn "the copy target is a whole disk; everything on it would be replaced. Add --yes-overwrite-target if that is really what you want."; return 1;; esac
   fi
-  [ -e "$dst" ] && [ ! -b "$dst" ] && [ ! -c "$dst" ] && [ ! -f "$dst.map" ] && { warn "$dst already exists; choose a new file name"; return 1; }
+  [ -e "$dst" ] && [ ! -b "$dst" ] && [ ! -c "$dst" ] && [ ! -f "$dst.map" ] && [ ! -f "$dst.unfinished" ] && { warn "$dst already exists; choose a new file name"; return 1; }
   local ddir; ddir=$(dirname "$dst"); [ -d "$ddir" ] || { warn "the folder for the copy doesn't exist"; return 1; }
   # never copy a disk onto itself
   if [ "$OSN" = Linux ] && [ -b "$src" ]; then
@@ -347,9 +348,13 @@ clone() {
     [ "${bad:-0}" -gt 0 ] && warn "$((bad/1024)) KB could not be read even after 3 tries (they are blank in the copy)"
   else
     note "ddrescue isn't here, so a simpler copy is used (unreadable 64 KB blocks become blank)"
+    # marks the copy as ours and unfinished: if it is stopped, the same command starts it again instead of refusing
+    [ -f "$dst.unfinished" ] && note "starting the earlier unfinished copy again"
+    : > "$dst.unfinished"
     dd if="$src" of="$dst" bs=65536 conv=noerror,sync 2>"$dst.log"; rc=$?
-    local e; e=$(grep -c -i "error" "$dst.log" 2>/dev/null || echo 0); rm -f "$dst.log"
+    local e; e=$(grep -c -i "error" "$dst.log" 2>/dev/null); e=${e:-0}; rm -f "$dst.log"
     [ "$e" -gt 0 ] && warn "$e block(s) could not be read (blank in the copy)"
+    [ "$rc" = 0 ] && rm -f "$dst.unfinished"
   fi
   if [ "$rc" = 0 ] && [ -s "$dst" ]; then
     [ -n "$SUDO_UID" ] && chown "$SUDO_UID:${SUDO_GID:-0}" "$dst" "$dst.map" 2>/dev/null
@@ -445,7 +450,7 @@ charge_limit() {
   case "$v" in 5[0-9]|[6-9][0-9]|100) ;; *) say "  Use: charge-limit 60..100 | off"; return 1;; esac
   isroot || [ -n "$ROOT" ] || { warn "needs administrator rights"; return 1; }
   session || return 1; log_undo sysfs "$t" "$(cat "$t")"
-  if echo "$v" > "$t" 2>/dev/null && [ "$(cat "$t")" = "$v" ]; then fixed "the battery now stops charging at ${v}% (until the next restart on most laptops)"
+  if { echo "$v" > "$t"; } 2>/dev/null && [ "$(cat "$t")" = "$v" ]; then fixed "the battery now stops charging at ${v}% (until the next restart on most laptops)"
   else warn "the laptop refused the charge limit"; fi; }
 
 # ------------------------------------------------------------------ heat

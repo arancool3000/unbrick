@@ -177,11 +177,13 @@ def _switch_junk(c, s):
         note("no Mac helper files (._ files) on the card"); return
     found(f"{len(hits)} hidden Mac helper file(s) on the card (made by copying with a Mac; they can confuse the Switch)")
     if ask(f"Move the {len(hits)} Mac helper file(s) off the card into the stick's Quarantine?", auto_ok=True):
-        n = 0
+        n, why = 0, None
         for p in hits:
+            if not os.path.lexists(p): continue          # inside a helper folder moved a moment ago
             try: s.move(p, "Mac helper file on a Switch card"); n += 1
-            except Stop: pass
+            except Stop as e: why = why or str(e)
         if n: fixed(f"moved {n} Mac helper file(s) off the Switch card (undo puts them back)")
+        if why: warn(f"{len(hits) - n} Mac helper file(s) stayed on the card: {why}")
 
 
 def _switch_scan_raw(vol):
@@ -199,9 +201,9 @@ def _switch_scan_raw(vol):
 
 
 def _switch_archive_raw(c, s):
-    if not C.is_admin() and not c.image and not (c.raw_path and os.access(c.raw_path, os.R_OK | os.W_OK)):
+    if not C.is_admin() and not c.image and not (c.raw_path and os.access(c.raw_path, os.R_OK)):
         warn("checking the Switch archive flags needs administrator rights"); return
-    state = None
+    state, act = None, None
     try:
         raw = fatfs.Raw(c.raw_path)
         vol = fatfs.Volume(raw, c.voloff)
@@ -214,20 +216,27 @@ def _switch_archive_raw(c, s):
         if not ask(f"Set the archive flag on those {len(need)} folder(s)? (the changed parts of the card are backed up first)", auto_ok=True):
             return
         if not c.image: state = C.Mount.release(c.dev)
+        act = act or {}                      # from here on the step is setting the flags, not looking
         raw = fatfs.Raw(c.raw_path, write=True)
         vol = fatfs.Volume(raw, c.voloff)
         need = _switch_scan_raw(vol)
-        patches = [vol.attr_patch(k, k.attr | fatfs.ATTR_ARCHIVE) for k in need]
+        patches, odd = [], 0
+        for k in need:
+            try: patches.append(vol.attr_patch(k, k.attr | fatfs.ATTR_ARCHIVE))
+            except fatfs.FsError: odd += 1        # an exFAT entry split over two clusters: left for the Switch's own repair
+        if odd: warn(f"{odd} folder(s) are stored in a way Unbrick doesn't edit; the Switch's own repair can fix those")
+        if not patches: raw.close(); return
         act = s.backup_sectors(raw, vol, fatfs.coalesce([(o - o % 512, ((o + len(b) + 511) // 512) * 512 - (o - o % 512))
                                                          for o, b in patches]))
         for o, b in patches: raw.write(o, b)
         s.seal_sectors(act, raw)
-        left = len(_switch_scan_raw(fatfs.Volume(raw, c.voloff)))
+        left = len(_switch_scan_raw(fatfs.Volume(raw, c.voloff))) - odd
         raw.close()
-        if left == 0: fixed(f"set the archive flag on {len(need)} Switch folder(s); verified")
+        if left == 0: fixed(f"set the archive flag on {len(patches)} Switch folder(s); verified")
         else: warn(f"{left} folder(s) still have no archive flag")
     except fatfs.FsError as e:
-        warn(f"the Switch archive flags could not be checked: {e}")
+        if act and act.get("rows") is not None: s.drop_if_unchanged(act, c.raw_path)
+        warn(f"the Switch archive flags could not be {'set' if act is not None else 'checked'}: {e}")
     finally:
         C.Mount.restore(state)
 
@@ -313,30 +322,71 @@ def _jpeg_ok(p):
 
 def _rescue_broken(c, s, broken, args):
     """Copy damaged videos off the card (the originals stay untouched) and hand them to the broken-files fixer."""
-    dest = args.get("to") or os.path.join(C.user_home(), "Unbrick-Recovered", f"{c.kind}-{time.strftime('%Y%m%d-%H%M')}")
-    need = sum(os.path.getsize(p) for p, _, _ in broken if os.path.exists(p))
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    free = C.free_space(os.path.dirname(dest)) or 0
-    if need + 100 * C.MB > free:
+    top = os.path.join(C.user_home(), "Unbrick-Recovered")
+    dest = args.get("to") or os.path.join(top, f"{c.kind}-{time.strftime('%Y%m%d-%H%M%S')}")
+    # copies an earlier run already made (same place on the card, same size, date and contents) are not made again
+    done = {p: q for p, _, _ in broken for q in [_earlier_copy(p, c, top if not args.get("to") else dest)] if q}
+    todo = [(p, st, w) for p, st, w in broken if p not in done]
+    need = sum(os.path.getsize(p) for p, _, _ in todo if os.path.exists(p))
+    probe = dest
+    while probe and not os.path.isdir(probe) and os.path.dirname(probe) != probe: probe = os.path.dirname(probe)
+    free = C.free_space(probe) or 0
+    if todo and need + 100 * C.MB > free:
         warn(f"not enough space to copy the damaged videos ({hsize(need)} needed); choose a folder with --to"); return
-    if not ask(f"Copy the {len(broken)} damaged video(s) ({hsize(need)}) to the computer for repair? (the card is not changed)", auto_ok=True):
+    if done: note(f"{len(done)} of them were already copied off by an earlier run")
+    if todo and not ask(f"Copy the {len(todo)} damaged video(s) ({hsize(need)}) to the computer for repair? (the card is not changed)", auto_ok=True):
         return
-    lst = []
+    lst = list(done.values())
     unread = 0
-    for p, st, _ in broken:
+    for p, st, _ in todo:
         out = os.path.join(dest, os.path.relpath(p, c.mount))
         try:
             unread += media.copy_tolerant(p, out); lst.append(out)
             comp = media.companion(p)
             if comp: media.copy_tolerant(comp, os.path.join(dest, os.path.relpath(comp, c.mount)))
         except OSError:
-            warn("one video could not be copied")
-    C.chown_like_user(dest)
-    listfile = os.path.join(dest, "broken-videos.txt")
-    with open(listfile, "w", encoding="utf-8") as f: f.write("\n".join(lst) + "\n")
-    fixed(f"copied {len(lst)} damaged video(s) to the Unbrick-Recovered folder in your home folder" +
-          (f" ({hsize(unread)} could not be read and was filled with blanks)" if unread else ""))
+            warn("one video could not be copied (the computer's disk may be full or read-only)")
+    if not lst: return
+    if todo and os.path.isdir(dest): listdir = dest
+    else:          # everything was copied by an earlier run: the list goes into that run's folder
+        p0, q0 = next(iter(done.items()))
+        listdir = q0[:len(q0) - len(os.path.relpath(p0, c.mount))].rstrip(os.sep) or dest
+    listfile = os.path.join(listdir, "broken-videos.txt")
+    if not todo and C.MODE == "scan":
+        if os.path.isfile(listfile): say(f"HANDOFF: brokenfiles {listfile}")
+        return
+    try:
+        with open(listfile, "w", encoding="utf-8", errors="surrogateescape") as f: f.write("\n".join(lst) + "\n")
+    except OSError:
+        warn("the list of copied videos could not be written"); return
+    C.chown_like_user(dest if os.path.isdir(dest) else listdir)
+    if todo:
+        fixed(f"copied {len(lst) - len(done)} damaged video(s) to the Unbrick-Recovered folder in your home folder" +
+              (f" ({hsize(unread)} could not be read and was filled with blanks)" if unread else ""))
     say(f"HANDOFF: brokenfiles {listfile}")
+
+
+def _earlier_copy(p, c, top):
+    """Where an earlier run already copied this damaged video, or None. Same relative path, size and date, and the same
+    first and last 1 MB (copies keep the card's date)."""
+    try:
+        st = os.stat(p); rel = os.path.relpath(p, c.mount)
+        cands = [os.path.join(top, d, rel) for d in os.listdir(top)] + [os.path.join(top, rel)]
+    except OSError:
+        return None
+    for q in cands:
+        try:
+            qs = os.stat(q)
+            if qs.st_size != st.st_size or int(qs.st_mtime) != int(st.st_mtime): continue
+            with open(p, "rb") as a, open(q, "rb") as b:
+                if a.read(C.MB) != b.read(C.MB): continue
+                if st.st_size > C.MB:
+                    a.seek(-C.MB, 2); b.seek(-C.MB, 2)
+                    if a.read() != b.read(): continue
+            return q
+        except OSError:
+            continue
+    return None
 
 
 # ------------------------------------------------------------------ 3D printers (Creality and other Marlin boards)
@@ -368,7 +418,8 @@ def printer_step(c, s, args):
             if v.kind != "FAT32":
                 warn(f"the card is {v.kind}; printers work best with FAT32")
             elif v.csize != 4096:
-                warn(f"the card uses {v.csize // 1024} KB clusters; Creality recommends FAT32 with 4 KB (4096-byte) clusters. "
+                cs = f"{v.csize // 1024} KB" if v.csize >= 1024 else f"{v.csize}-byte"
+                warn(f"the card uses {cs} clusters; Creality recommends FAT32 with 4 KB (4096-byte) clusters. "
                      "If the printer doesn't see files or won't flash firmware: gadgets printer format --yes-format")
             else:
                 note("format: FAT32 with 4 KB clusters (what printers want)")
@@ -385,8 +436,9 @@ def printer_step(c, s, args):
         (note if ok else warn)(f"{n}: {why}")
     if len(bins) > 1:
         found(f"{len(bins)} firmware files at the top of the card; the printer may flash the wrong one")
-        keep = max(bins, key=lambda n: os.path.getmtime(os.path.join(c.mount, n)))
-        if ask(f"Keep only the newest ({keep}) and move the others to the stick's Quarantine?", auto_ok=True):
+        # the newest file that really is firmware (a newer broken download must not win over a good one)
+        keep = max(bins, key=lambda n: (check_firmware_bin(os.path.join(c.mount, n))[0], os.path.getmtime(os.path.join(c.mount, n))))
+        if ask(f"Keep only {keep} (the newest one that is real firmware) and move the others to the stick's Quarantine?", auto_ok=True):
             for n in bins:
                 if n != keep: s.move(os.path.join(c.mount, n), "extra firmware file on printer card")
             fixed(f"left one firmware file ({keep}) on the printer card")
@@ -421,6 +473,12 @@ def printer_firmware(c, s, fw, want_sha=None):
     if not c or not (c.mount and os.path.isdir(c.mount)): raise Stop("Plug in and open the printer's card (or USB stick for K1), then run this again.")
     if not c.is_fat() or c.fs == "exfat": raise Stop("The card must be FAT32 first: gadgets printer format --yes-format")
     old = [n for n in os.listdir(c.mount) if n.lower().endswith((".bin", ".img")) and not n.startswith(".")]
+    if len(old) == 1 and C.sha256_file(os.path.join(c.mount, old[0])) == h:
+        note(f"this firmware is already on the card as {old[0]}, and it is the only one: nothing to do")
+        tip("If the printer didn't flash it, the board may be skipping that file name: rename it on the card (any new name ending in .bin) and try again.")
+        return
+    if (C.free_space(c.mount) or 0) < os.path.getsize(fw) + C.MB:
+        raise Stop("There isn't enough free space on the card for the firmware file. Nothing was changed.")
     if old and ask(f"Move the {len(old)} older firmware file(s) on the card to the stick's Quarantine first?", auto_ok=True):
         for n in old: s.move(os.path.join(c.mount, n), "old firmware file on printer card")
     ext = os.path.splitext(fw)[1].lower()
@@ -428,7 +486,11 @@ def printer_firmware(c, s, fw, want_sha=None):
     dst = os.path.join(c.mount, name)
     s.created(dst)
     import shutil
-    shutil.copyfile(fw, dst)
+    try:
+        shutil.copyfile(fw, dst)
+    except OSError:
+        raise Stop("The firmware could not be copied to the card (is its lock switch on, or is it failing?). "
+                   f"Anything already changed can be put back with: {C.UNDO_CMD} undo")
     try: os.sync()
     except AttributeError: pass
     if C.sha256_file(dst) != h: raise Stop("The copy on the card doesn't match the download: the card may be failing. Try another card.")
@@ -443,14 +505,33 @@ def printer_format(c, s, args):
     if "--yes-format" not in C.FLAGS: raise Stop("Formatting erases the card's layout. Add --yes-format to go ahead (files are copied off and back).")
     if c.size and c.size > 34 * 10 ** 9 and C.OS == "windows":
         raise Stop("Windows can't make FAT32 on cards over 32 GB. Use an 8-32 GB card (best for printers anyway).")
+    plugged = any((x.dev and x.dev == c.dev) or (C.OS == "windows" and x.mount and c.mount and x.mount[:2].lower() == c.mount[:2].lower())
+                  for x in C.find_cards()) or (os.environ.get("UNBRICK_TEST_LOOP") == "1" and C.OS == "mac")   # tests: disk images
+    if not plugged or C._is_stick(c.mount):
+        raise Stop("That isn't a memory card or USB stick plugged into this computer, so it was not formatted.")
+    if c.is_fat() and c.fs != "exfat" and "--yes-format-again" not in C.FLAGS:
+        try:
+            raw = fatfs.Raw(c.raw_path); v = fatfs.Volume(raw, c.voloff); raw.close()
+            if v.kind == "FAT32" and v.csize == 4096:
+                note("the card is already FAT32 with 4 KB clusters: nothing to do (add --yes-format-again to format it anyway)")
+                return
+        except (fatfs.FsError, TypeError):
+            pass
     keep = None
     if c.mount and os.path.isdir(c.mount):
-        total = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(c.mount) for n in fs)
+        total = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(c.mount) for n in fs
+                    if os.path.isfile(os.path.join(r, n)))
         base = s.dir if total < 500 * C.MB else os.path.join(C.user_home(), "Unbrick-Recovered")
-        keep = os.path.join(base, "printer-card-files-" + time.strftime("%Y%m%d-%H%M"))
+        keep = os.path.join(base, "printer-card-files-" + time.strftime("%Y%m%d-%H%M%S"))
+        if (C.free_space(os.path.dirname(base) if not os.path.isdir(base) else base) or 0) < total + 50 * C.MB:
+            raise Stop(f"There isn't room to keep a copy of the card's {hsize(total)} of files first, so it was not formatted.")
         note(f"copying the card's {hsize(total)} of files off first")
-        shutil.copytree(c.mount, keep, ignore=shutil.ignore_patterns(".Spotlight-V100", ".fseventsd", ".Trashes"))
-        s.add({"t": "note", "what": "printer card files copied before format", "where": keep})
+        try:
+            shutil.copytree(c.mount, keep, ignore=shutil.ignore_patterns(".Spotlight-V100", ".fseventsd", ".Trashes"))
+        except (OSError, shutil.Error):
+            raise Stop("Some of the card's files could not be read, so it was not formatted. Copy what you need off it first "
+                       f"(what was copied so far is in {keep}).")
+        C.chown_like_user(keep)
     state = None
     if C.OS == "linux":
         state = C.Mount.release(c.dev)
@@ -464,7 +545,12 @@ def printer_format(c, s, args):
     C.Mount.restore(state)
     if C.OS == "linux" and not state:
         pass
-    if rc != 0: raise Stop("The card could not be formatted (is its lock switch on?). Its files are kept in " + (keep or "-"))
+    if rc != 0: raise Stop("The card could not be formatted (its lock switch may be on, or it is too small for FAT32). "
+                           "Nothing on it was changed; a copy of its files is in " + (keep or "-"))
+    # formatting can't be undone; the record says so, and where the copy of the card's files is
+    s.announced = True
+    s.add({"t": "note", "format": True, "what": "printer card formatted (FAT32, 4 KB clusters)", "where": keep or "-"})
+    say("UNDO: formatting can't be undone" + (f"; a copy of the card's files is kept in {keep}" if keep else ""))
     fixed("the card is now FAT32 with 4 KB clusters")
     mp = c.mount or C.Mount.where(c.dev)
     if keep and mp and os.path.isdir(mp):
@@ -496,7 +582,8 @@ def klipper_step(roots, s):
                 v, why, _p = klipper.validate(path)
                 if v: good = (label, path, None); break
             else:
-                tmp = os.path.join(s.dir, "klippy-log-config.cfg")
+                import tempfile
+                tmp = os.path.join(s.dir if s else tempfile.mkdtemp(prefix="unbrick-klipper-"), "klippy-log-config.cfg")
                 with open(tmp, "w", encoding="utf-8") as f: f.write(text)
                 v, why, _p = klipper.validate(tmp)
                 if v: good = (label, tmp, " (all included files are merged into it)"); break
@@ -506,10 +593,13 @@ def klipper_step(roots, s):
         note(f"last good copy: {good[0]}{good[2] or ''}")
         if ask("Put the last good printer.cfg back? (the broken one is kept for undo)", auto_ok=True):
             with open(good[1], "rb") as f: data = f.read()
-            if os.path.exists(cfg): s.replace(cfg, data)
-            else:
-                s.created(cfg)
-                with open(cfg, "wb") as f: f.write(data)
+            try:
+                if os.path.exists(cfg): s.replace(cfg, data)
+                else:
+                    s.created(cfg)
+                    with open(cfg, "wb") as f: f.write(data)
+            except OSError:
+                warn(f"{short} could not be written (is the card read-only?); nothing was changed"); continue
             v, why, _p = klipper.validate(cfg)
             if v: fixed(f"{short} put back from {good[0]} and checked; restart Klipper (FIRMWARE_RESTART) or the printer")
             else: warn(f"{short} still doesn't check out: {why[0] if why else ''}")
@@ -624,13 +714,25 @@ def main(argv):
          .get(cmd, f"Gadgets: {cmd}"))
     if cmd == "klipper":
         cards = [] if args.get("root") else detect_all(args)
-        klipper_step(klipper_roots(args, cards), C.Session()); return 0
+        try: s = C.Session()
+        except Stop:
+            if C.MODE != "scan": raise
+            s = None
+        klipper_step(klipper_roots(args, cards), s)
+        if s and not s.data["actions"]: _forget(s)
+        return 0
     cards = detect_all(args)
     if cmd == "printer" and len(pos) > 1:
         c = next((x for x in cards if x.kind == "printer"), cards[0] if len(cards) == 1 else None)
-        if pos[1] == "firmware": printer_firmware(c, C.Session(), pos[2] if len(pos) > 2 else None, args.get("sha256"))
-        elif pos[1] == "format": printer_format(c, C.Session(), args)
-        else: raise Stop("Use: gadgets printer firmware <file>   or   gadgets printer format --yes-format")
+        if pos[1] not in ("firmware", "format"): raise Stop("Use: gadgets printer firmware <file>   or   gadgets printer format --yes-format")
+        s = C.Session()
+        try:
+            if pos[1] == "firmware": printer_firmware(c, s, pos[2] if len(pos) > 2 else None, args.get("sha256"))
+            else: printer_format(c, s, args)
+        finally:
+            if not s.data["actions"] and not os.path.isdir(os.path.join(s.dir, "files")) and \
+               not any(n.startswith("printer-card-files") for n in os.listdir(s.dir)):
+                _forget(s)
         return 0
     if not cards:
         note("no memory card from a gadget is plugged in")
@@ -654,13 +756,23 @@ def main(argv):
     except Stop:
         if C.MODE != "scan": raise
         s = None                      # looking only: nothing will be written, so no undo record is needed
+    if cmd not in ("scan", "card", "switch", "camera", "printer", "deck"):
+        raise Stop(f"Unknown command '{clean(cmd)}'. Try: gadgets help")
     for c in cards:
-        if cmd in ("scan", "card"): handle(c, s, args, "card" if cmd == "card" else None)
-        elif cmd == "switch": handle(c, s, args, "switch")
-        elif cmd == "camera": handle(c, s, args, c.kind if c.kind in ("gopro", "dji", "dashcam") else "camera")
-        elif cmd == "printer": handle(c, s, args, "printer")
-        elif cmd == "deck": handle(c, s, args, "steamdeck")
-        else: raise Stop(f"Unknown command '{clean(cmd)}'. Try: gadgets help")
+        try:
+            if cmd in ("scan", "card"): handle(c, s, args, "card" if cmd == "card" else None)
+            elif cmd == "switch": handle(c, s, args, "switch")
+            elif cmd == "camera": handle(c, s, args, c.kind if c.kind in ("gopro", "dji", "dashcam") else "camera")
+            elif cmd == "printer": handle(c, s, args, "printer")
+            elif cmd == "deck": handle(c, s, args, "steamdeck")
+        except Stop as e:
+            warn(f"{c.name()}: {e}")
+        except KeyboardInterrupt:
+            raise
+        except Exception:
+            if os.environ.get("UNBRICK_DEBUG") == "1": raise
+            warn(f"{c.name()}: the check stopped unexpectedly; nothing more was changed on it"
+                 + (f" (anything already changed can be put back with: {C.UNDO_CMD} undo)" if s and s.data["actions"] else ""))
     if s and not s.data["actions"]:
         _forget(s)
     return 0
@@ -673,7 +785,18 @@ def _forget(s):
     except OSError: pass
 
 
+def _stop_signal(signum, frame):
+    """Closing the window or a stop button sends TERM/HUP: stop like Ctrl+C, so the card is opened again and the
+    undo record is complete."""
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    import signal
+    for _sig in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, _sig):
+            try: signal.signal(getattr(signal, _sig), _stop_signal)
+            except (OSError, ValueError): pass
     try:
         sys.exit(main(sys.argv[1:]))
     except Stop as e:

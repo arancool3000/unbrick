@@ -28,8 +28,11 @@ class Raw:
         try:
             self.f = open(path, "r+b" if write else "rb", buffering=0)
         except PermissionError:
-            raise FsError("the card can only be read with administrator rights")
-        except OSError:
+            raise FsError("the card can't be written to: slide its lock switch to unlocked, or run Unbrick as administrator"
+                          if write else "the card can only be read with administrator rights")
+        except OSError as e:
+            if write and e.errno == 30:      # EROFS: the card (or its reader) is write-protected
+                raise FsError("the card is write-protected: slide its lock switch to unlocked and try again")
             raise FsError("the card could not be opened (is it still plugged in?)")
 
     def read(self, off, n):

@@ -132,7 +132,7 @@ def candidates(cfg):
 
 def find_configs(roots):
     """printer.cfg files under the given folders (a Pi system card, a home folder, a K1's /usr/data)."""
-    found = []
+    found, seen = [], set()
     for r in roots:
         if not r or not os.path.isdir(r): continue
         pats = [os.path.join(r, "printer.cfg")]
@@ -141,6 +141,8 @@ def find_configs(roots):
                      os.path.join(r, "*", cd, "printer.cfg")]
         for p in pats:
             for h in glob.glob(p):
+                # the path as found, not where a link points: Klipper keeps its backups next to the printer.cfg it was
+                # started with, even when that is a link to a file somewhere else
                 rp = os.path.realpath(h)
-                if rp not in found: found.append(rp)
+                if rp not in seen: seen.add(rp); found.append(os.path.abspath(h))
     return found

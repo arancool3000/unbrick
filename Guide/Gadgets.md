@@ -9,6 +9,12 @@ Before any change, everything it can touch is copied to `Quarantine/gadgets/` on
 FATs and folders before a file system repair (byte for byte), a Linux card's `e2fsck` undo file, any file it replaces.
 Nothing is deleted: removed files are moved to quarantine. Every run prints one line such as
 `UNDO: ... gadgets.sh undo 2026-12-20_154255516-0caf`, and `gadgets undo` (latest run) puts it all back.
+Undo first checks it is writing to the same card (volume serial, or the backed-up areas themselves), and a file
+edited again after the fix is kept next to the backup instead of being overwritten. Stopping a run (Ctrl+C, closing
+the window) opens the card again; running it again finishes the job, and running a fix twice changes nothing more.
+A locked card, a full stick or a full card stops the step in plain words with the card untouched.
+The one change undo can't reverse is `printer format`: it needs `--yes-format`, is skipped when the card is
+already FAT32 with 4 KB clusters, and keeps a copy of the card's files.
 
 ## Memory cards (`gadgets`, or `gadgets detect` to only look)
 
@@ -48,7 +54,7 @@ complete (the bz2 checks itself) and is a real disk image. Get it only from Valv
 | `hw` | Looks at everything below; changes nothing unless `MODE=auto` |
 | `hw display` | Black screen / flicker. Mac: panics in graphics code, WindowServer crashes, graphics switching, NVRAM/SMC steps (Intel). Linux: Intel/AMD/nouveau/NVIDIA errors in the kernel log; with Intel panel-self-refresh errors, `auto` adds `i915.enable_psr=0`. Windows: driver-reset events (4101), hang reports, older driver to roll back, TDR delay. |
 | `hw display-fix X` | Linux: `psr`, `dc`, `amd-psr`, `amd-sg`, `nomodeset` (never automatic). Mac with two graphics chips: `integrated`, `auto`. Windows: `tdr`. Linux edits GRUB (or the Pi's `cmdline.txt`, or `grubby` on Fedora), backed up first, rebuilt, checked. |
-| `hw ram` / `hw ram-fence 0x...` | Memory errors the hardware reported; MemTest86+ is on the stick's boot menu. Fence off failing 1 MB areas: Linux `memmap=` (escaped for GRUB), Windows `bcdedit {badmemory}`. |
+| `hw ram` / `hw ram-fence 0x...` | Memory errors the hardware reported; MemTest86+ is on the stick's boot menu. Fence off failing 1 MB areas: Linux `memmap=` (escaped for GRUB), Windows `bcdedit {badmemory}` (added to areas fenced earlier, up to 12). |
 | `hw disk` / `hw clone SRC DEST` / `hw repair-copy DEST` | Signs of a failing disk; copy it first (ddrescue with a map file, rerun to continue; plain `dd` if ddrescue is missing), never writing to the original; then repair the copy. Windows: boot the stick's SystemRescue for this. |
 | `hw battery`, `hw charge-limit 80`, `hw power-check` | Capacity, cycles, charger. Charge limit on Linux laptops that support it. `power-check` exits 1 when a long repair shouldn't start on battery. |
 | `hw heat [SECONDS]` | Logs temperatures to `Reports/heat-*.csv`, throttling, stopped fans, busiest programs (names only). |
@@ -64,3 +70,7 @@ complete (the bz2 checks itself) and is a real disk image. Get it only from Valv
 - Firmware is never downloaded automatically: Creality, GoPro, DJI and Valve publish no stable checksums, so
   Unbrick checks the file you downloaded from the official page instead.
 - Windows parts (`hwfix.ps1`, card checks through `chkdsk`) are parse-checked but were not run on a real Windows PC.
+- exFAT folder entries that happen to straddle two clusters are not edited (the Switch's own repair handles those);
+  the warning says how many.
+- Tests: `tests/vm-test.sh` (cards), `tests/vm-hw-test.sh` (hardware) and `tests/vm-adversarial.sh` (locked cards,
+  full stick and card, interruptions, undo on the wrong card, odd names, unreadable sectors, every fix twice).

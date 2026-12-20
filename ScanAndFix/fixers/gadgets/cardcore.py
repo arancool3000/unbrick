@@ -143,9 +143,13 @@ def jload(path, default=None):
 def jsave(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".new"
+    # ensure_ascii: file names that aren't valid text (a card mounted with another character set) are kept exactly
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False); f.flush(); os.fsync(f.fileno())
+        json.dump(data, f, indent=1); f.flush(); os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+FULL = "The stick (where backups are kept) is full or read-only, so nothing more was changed. Free some space and run it again."
 
 def free_space(path):
     try: return shutil.disk_usage(path).free
@@ -214,10 +218,15 @@ class Session:
         self.id = sid
         self.announced = False
 
-    def _save(self): jsave(os.path.join(self.dir, "undo.json"), self.data)
+    def _save(self):
+        try: jsave(os.path.join(self.dir, "undo.json"), self.data)
+        except OSError: raise Stop(FULL)
 
     def add(self, action):
-        self.data["actions"].append(action); self._save()
+        self.data["actions"].append(action)
+        try: self._save()
+        except Stop:
+            self.data["actions"].remove(action); raise
         if not self.announced:
             self.announced = True
             say(f"UNDO: everything this run changes can be put back with:  {UNDO_CMD} undo {self.id}")
@@ -231,31 +240,47 @@ class Session:
         """Move a file or folder into this session's quarantine (never deleted) and log it."""
         rel = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(path))[:80] or "item"
         dst = os.path.join(self.dir, "files", f"{len(self.data['actions']):04d}-{rel}")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try: os.makedirs(os.path.dirname(dst), exist_ok=True)
+        except OSError: raise Stop(FULL)
         act = self.add({"t": "move", "src": os.path.abspath(path), "dst": dst, "why": reason, "done": False})
         try:
             shutil.move(path, dst)
         except (OSError, shutil.Error):
-            if os.path.exists(path):     # nothing moved: forget it
+            if os.path.isdir(path) and os.path.lexists(dst):
+                # a folder copied across only partly before the error: undo merges back whatever left the card
+                self.update(act, partial=True)
+                raise Stop("A folder on the card could not be moved completely; undo puts back anything that left it.")
+            if os.path.lexists(path):     # nothing moved (the copy on the stick is extra): forget it
+                _discard_copy(dst, self.dir)
                 self.data["actions"].remove(act); self._save()
-                raise Stop("A file on the card could not be moved (the card may be locked or read-only).")
+                raise Stop("A file on the card could not be moved (the card may be locked or read-only, or the stick is full).")
         self.update(act, done=True)
         return dst
 
     def backup_file(self, path):
         dst = os.path.join(self.dir, "files", f"{len(self.data['actions']):04d}-before-{os.path.basename(path)}")
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(path, dst)
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(path, dst)
+        except OSError:
+            raise Stop(FULL)
         if sha256_file(dst) != sha256_file(path): raise Stop("The backup copy didn't match, so nothing was changed.")
         return dst
 
     def replace(self, path, new_bytes):
-        """Overwrite a file with new contents, keeping the old one for undo."""
+        """Overwrite a file with new contents, keeping the old one for undo. A link (printer.cfg -> elsewhere)
+        stays a link: the file it points to is the one changed."""
+        path = os.path.realpath(path)
         bak = self.backup_file(path)
         act = self.add({"t": "replace", "path": os.path.abspath(path), "backup": bak, "done": False})
         st = os.stat(path)
         tmp = path + ".unbrick-new"
-        with open(tmp, "wb") as f: f.write(new_bytes); f.flush(); os.fsync(f.fileno())
+        try:
+            with open(tmp, "wb") as f: f.write(new_bytes); f.flush(); os.fsync(f.fileno())
+        except OSError:
+            try: os.remove(tmp)          # only this tool's own half-written temporary file
+            except OSError: pass
+            raise
         try:
             os.chmod(tmp, stat.S_IMODE(st.st_mode))
             if OS != "windows": os.chown(tmp, st.st_uid, st.st_gid)
@@ -272,14 +297,19 @@ class Session:
         """Copy every byte range a repair may change to this session, with fingerprints, before the repair."""
         blob = os.path.join(self.dir, f"sectors-{len(self.data['actions']):04d}.bin")
         rows, pos = [], 0
-        with open(blob, "wb") as f:
-            for off, ln in extents:
-                for o in range(off, off + ln, 4 * MB):
-                    n = min(4 * MB, off + ln - o)
-                    b = raw.read(o, n)
-                    if len(b) != n: raise Stop("The card could not be read completely, so it was not repaired. Copy it first (see the guide).")
-                    f.write(b); rows.append([o, n, pos, sha(b), None]); pos += n
-            f.flush(); os.fsync(f.fileno())
+        need = sum(l for _, l in extents)
+        if (free_space(self.dir) or 0) < need + 8 * MB: raise Stop(FULL)
+        try:
+            with open(blob, "wb") as f:
+                for off, ln in extents:
+                    for o in range(off, off + ln, 4 * MB):
+                        n = min(4 * MB, off + ln - o)
+                        b = raw.read(o, n)
+                        if len(b) != n: raise Stop("The card could not be read completely, so it was not repaired. Copy it first (see the guide).")
+                        f.write(b); rows.append([o, n, pos, sha(b), None]); pos += n
+                f.flush(); os.fsync(f.fileno())
+        except OSError:
+            raise Stop(FULL)
         return self.add({"t": "sectors", "dev": raw.path, "fs": vol.kind, "serial": vol.serial, "size": vol.size,
                          "voloff": vol.off, "blob": blob, "rows": rows, "done": False})
 
@@ -292,11 +322,38 @@ class Session:
         self.update(act, done=True)
         return changed
 
+    def drop_if_unchanged(self, act, raw_path):
+        """After a repair that failed before it changed anything (a locked card): forget its backup, so the run
+        leaves no record of a change that never happened. Kept if any backed-up area reads differently now."""
+        try:
+            raw = fatfs.Raw(raw_path)
+            try:
+                for off, n, pos, before, after in act["rows"]:
+                    if sha(raw.read(off, n)) != before: return False
+            finally:
+                raw.close()
+        except fatfs.FsError:
+            return False
+        try: os.rename(act["blob"], act["blob"] + ".unused")     # a copy of bytes the card still holds
+        except OSError: pass
+        if act in self.data["actions"]:
+            self.data["actions"].remove(act); self._save()
+        return True
+
     def attr(self, path, old, new, how):
         return self.add({"t": "attr", "path": path, "old": old, "new": new, "how": how})
 
     def e2undo(self, dev, undo_file):
         return self.add({"t": "e2undo", "dev": dev, "file": undo_file})
+
+
+def _discard_copy(dst, sdir):
+    """An extra copy made on the stick by a move that then failed: the original is still on the card, so the copy
+    is set aside inside the run's own folder (never deleted)."""
+    try:
+        if os.path.lexists(dst): os.rename(dst, os.path.join(sdir, "files", "unused-" + os.path.basename(dst)))
+    except OSError:
+        pass
 
 
 def sessions():
@@ -314,25 +371,28 @@ def undo(sid=None, device=None):
     if not ids: say("  Nothing to undo: no gadget repairs have been recorded on this stick."); return 0
     if sid is None:      # the newest run that still has something to put back
         sid = next((i for i in reversed(ids) if any(not a.get("undone") for a in
-                    (jload(os.path.join(quarantine_base(), i, "undo.json"), {}) or {}).get("actions", []))), ids[-1])
+                    (jload(os.path.join(quarantine_base(), i, "undo.json"), {}) or {}).get("actions", []))), None)
+        if sid is None: say("  Nothing left to undo: every recorded gadget repair has already been put back."); return 0
     if sid not in ids: raise Stop(f"There's no undo record called {clean(sid)}. Records here: {', '.join(ids[-5:])}")
     s = Session(sid)
     acts = list(reversed(s.data["actions"]))
     say(f"  Undoing run {sid}: {len(acts)} recorded change(s).")
     bad = 0
+    final = any(a.get("t") == "note" and a.get("format") for a in acts)
     for a in acts:
         if a.get("undone"): continue
         try:
             ok = _undo_one(a, device)
         except Stop as e:
             warn(str(e)); ok = False
-        except (OSError, fatfs.FsError):
+        except (OSError, fatfs.FsError, ValueError, KeyError, TypeError):
             warn("one change could not be put back (the card may be missing or read-only)"); ok = False
         if ok:
             a["undone"] = True; s._save()
         else:
             bad += 1
     if bad: warn(f"{bad} change(s) could not be put back. Plug the same card in and run undo again.")
+    elif final: fixed(f"everything from run {sid} that can be put back was put back (formatting a card can't be reversed)")
     else: fixed(f"every change from run {sid} was put back")
     return 1 if bad else 0
 
@@ -340,8 +400,9 @@ def undo(sid=None, device=None):
 def _undo_one(a, device):
     t = a["t"]
     if t == "move":
-        if not a.get("done"): return True
-        if not os.path.exists(a["dst"]): raise Stop("a quarantined file is missing from the stick")
+        if not a.get("done"):
+            return _undo_partial_move(a)
+        if not os.path.lexists(a["dst"]): raise Stop("a quarantined file is missing from the stick")
         dst = a["src"]
         if not os.path.isdir(os.path.dirname(dst)):
             raise Stop("a file's original folder isn't there (is the card plugged in and open?)")
@@ -352,6 +413,11 @@ def _undo_one(a, device):
     if t == "replace":
         if not a.get("done"): return True
         if not os.path.isfile(a["path"]): raise Stop("a changed file isn't there to put back (is the card open?)")
+        if a.get("sha_after") and sha256_file(a["path"]) not in (a["sha_after"], sha256_file(a["backup"])):
+            # edited again after the fix: that newer version is kept next to the backup, never lost
+            keep = a["backup"] + ".changed-later"
+            shutil.copy2(a["path"], keep)
+            note(f"{os.path.basename(a['path'])} was edited after the fix; that version is kept in {keep}")
         shutil.copy2(a["backup"], a["path"])
         note("put back one file's earlier version"); return True
     if t == "created":
@@ -363,7 +429,12 @@ def _undo_one(a, device):
         return True
     if t == "attr":
         return set_attr_api(a["path"], a["old"], a["how"])
+    if t == "note":
+        if a.get("format"):
+            note(f"the card was formatted on request, which can't be reversed; its files were copied back, and a copy stays in {a.get('where')}")
+        return True
     if t == "e2undo":
+        if not os.path.isfile(a["file"]): return True      # that pass never started, so it changed nothing
         dev = device or a["dev"]
         if not which("e2undo"): raise Stop("e2undo isn't available here; undo this on Linux")
         state = Mount.release(dev)
@@ -380,11 +451,19 @@ def _undo_one(a, device):
         try:
             raw = fatfs.Raw(dev, write=True)
             try:
-                v = fatfs.Volume(raw, a.get("voloff", 0))
-                if a["serial"] and (v.serial != a["serial"] or v.kind != a["fs"]):
-                    raise Stop("this isn't the same card that was repaired, so nothing was written to it")
-            except fatfs.FsError:
-                pass   # the repair may have damaged the start: the boot area is part of what gets put back
+                same = None
+                try:
+                    v = fatfs.Volume(raw, a.get("voloff", 0))
+                    if a["serial"]: same = v.serial == a["serial"] and v.kind == a["fs"]
+                except fatfs.FsError:
+                    pass   # the repair may have damaged the start: the boot area is part of what gets put back
+                if same is None:
+                    # no volume serial to compare: some backed-up area must still be exactly as recorded
+                    same = _rows_match(raw, a["rows"])
+                if not same:
+                    raise Stop("this isn't the same card that was repaired (or it was changed since), so nothing was written to it")
+            except Stop:
+                raw.close(); raise
             skipped = 0
             with open(a["blob"], "rb") as f:
                 for off, n, pos, before, after in a["rows"]:
@@ -402,6 +481,36 @@ def _undo_one(a, device):
 
 
 # ------------------------------------------------------------------ archive flag through the computer's own API
+
+def _rows_match(raw, rows):
+    """True if at least one backed-up area (not an all-blank one) still reads exactly as before or after the repair."""
+    blank = {}
+    for off, n, pos, before, after in rows:
+        z = blank.setdefault(n, sha(b"\0" * n))
+        if before == z and after in (None, z): continue
+        try: cur = sha(raw.read(off, n))
+        except fatfs.FsError: return False
+        if cur in (before, after) and cur != z: return True
+    return False
+
+
+def _undo_partial_move(a):
+    """A move that was interrupted: put back whatever reached the stick and is missing from the card."""
+    src, dst = a["src"], a["dst"]
+    if not os.path.lexists(dst): return True                # nothing left the card
+    if not os.path.lexists(src):
+        if not os.path.isdir(os.path.dirname(src)): raise Stop("a file's original folder isn't there (is the card plugged in and open?)")
+        shutil.move(dst, src); note("put back one moved file"); return True
+    if os.path.isdir(dst) and os.path.isdir(src):
+        for r, ds, fs in os.walk(dst):
+            rel = os.path.relpath(r, dst)
+            for n in fs:
+                to = os.path.normpath(os.path.join(src, rel, n))
+                if not os.path.lexists(to):
+                    os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copy2(os.path.join(r, n), to)
+        note("put back the parts of a folder that had already been moved"); return True
+    return True                                                # the copy finished but the original stayed: nothing to do
+
 
 def get_attr_api(path):
     """(archive_set, how) using the operating system, or (None, None) if it can't tell."""
@@ -746,7 +855,7 @@ def repair_fs(card, session, backup_cap=1024 * MB):
     if not card.is_fat(): return "skipped"
     if not is_admin() and not card.image and not (card.raw_path and os.access(card.raw_path, os.R_OK | os.W_OK)):
         warn(f"repairing the {card.name()} needs administrator rights; run Unbrick as admin"); return "skipped"
-    state = None
+    state, act = None, None
     try:
         if not card.image and OS != "windows": state = Mount.release(card.dev)
         raw = fatfs.Raw(card.raw_path)
@@ -779,6 +888,7 @@ def repair_fs(card, session, backup_cap=1024 * MB):
         note(f"the repair changed {changed} of {len(act['rows'])} backed-up area(s)")
         st, issues = check_fs(card)          # checked before the card is opened again
     except fatfs.FsError as e:
+        if act: session.drop_if_unchanged(act, card.raw_path)
         warn(f"the {card.name()} could not be repaired: {e}"); return "failed"
     finally:
         Mount.restore(state)
