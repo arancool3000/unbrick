@@ -69,6 +69,30 @@ Volume E: [USB]
 $p = ConvertFrom-UbManageBde $plain
 Check (-not $p.Encrypted -and $p.Protection -eq 'off' -and $p.HasRecovery -eq $false) 'manage-bde: not encrypted'
 
+# ---------- volume names: only a drive letter or a volume path reach WMI; anything else is "couldn't check" ----------
+Check ((Get-UbVolumeFilter 'c') -eq "DriveLetter='c:'" -and (Get-UbVolumeFilter 'D:\') -eq "DriveLetter='D:'") 'filter: drive letters'
+Check ((Get-UbVolumeFilter '\\?\Volume{0a1b2c3d-1111-2222-3333-444455556666}\') -eq "DeviceID='\\\\?\\Volume{0a1b2c3d-1111-2222-3333-444455556666}\\'") 'filter: volume path, escaped for WQL'
+Check (-not (Get-UbVolumeFilter "C:' OR DriveLetter LIKE '%") -and -not (Get-UbVolumeFilter 'D:\Mount\Data') -and -not (Get-UbVolumeFilter '')) 'filter: anything else (incl. a WQL injection) gives no filter'
+$st = Get-UbBitLockerState 'D:\Mount\Data'
+Check ($st.Error -eq 'not-a-volume' -and $st.Source -eq 'none') 'a folder path is "couldn''t check", not "not encrypted"'
+$g = Invoke-EncryptionGate -Volume 'D:\Mount\Data' -RepairKind boot -Mode auto -Quiet
+Check ($g.Verdict -eq 'skip') 'boot repair on a volume that can''t be looked up: skip'
+Check ((Suspend-UbBitLocker "C:' OR '1'='1") -eq $false) 'pausing BitLocker never runs with a bad volume name'
+
+# ---------- WMI answers only half (access denied part-way, or no conversion status): never "not encrypted" ----------
+$savedRoot = $env:SystemRoot; $env:SystemRoot = Join-Path ([IO.Path]::GetTempPath()) "ub-nowin-$PID"
+function Get-CimInstance { [pscustomobject]@{ VolumeType = 0; ProtectionStatus = 1 } }
+function Invoke-CimMethod { throw 'Access denied' }
+$st = Get-UbBitLockerState 'C:'
+Check ($st.Source -eq 'none' -and -not $st.Found) 'WMI fails part-way and manage-bde is missing: "couldn''t check"'
+Check ((Invoke-EncryptionGate -Volume 'C:' -RepairKind boot -Mode auto -Quiet).Verdict -eq 'skip') 'that same case before a boot repair: skip, not proceed'
+function Invoke-CimMethod { param($InputObject, $MethodName, $Arguments)
+  switch ($MethodName) { 'GetLockStatus' { [pscustomobject]@{ LockStatus = 0 } } 'GetConversionStatus' { $null }
+                         'GetKeyProtectors' { if ($Arguments.KeyProtectorType -eq 1) { [pscustomobject]@{ VolumeKeyProtectorID = '{TPM}' } } } } }
+$st = Get-UbBitLockerState 'C:'
+Check ($st.Encrypted -and $st.HasTpm -and $st.Protection -eq 'on') 'no conversion status, but protection on + TPM protector: encrypted'
+Remove-Item Function:\Get-CimInstance, Function:\Invoke-CimMethod; $env:SystemRoot = $savedRoot
+
 $suspended = $osOn -replace 'Protection On', 'Protection Off'
 Check ((ConvertFrom-UbManageBde $suspended).Protection -eq 'off') 'manage-bde: suspended'
 

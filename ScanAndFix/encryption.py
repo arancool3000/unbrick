@@ -98,9 +98,12 @@ SECRET_SHAPES = [re.compile(r"\d{6}(?:[\s-]?\d{6}){7}"), re.compile(r"\b[A-Z0-9]
 
 
 def scrub(text, *secrets):
+    """A message that contains a key is dropped whole: replacing just the key would show where it was, and for a short
+    key ("ss" in "pa***phra***e") that gives it away."""
     text = str(text)
     for s in secrets:
-        if s: text = text.replace(s, "***")
+        if s and (s in text or (len(s) >= 4 and s.strip() and s.strip() in text)):
+            return "(message hidden: it contained the key)"
     for r in SECRET_SHAPES: text = r.sub("***", text)
     return text
 
@@ -120,18 +123,33 @@ def _log(msg, *secrets):
         pass
 
 
+def _exec(cmd, data=None, timeout=120):
+    """(rc, stdout bytes, stderr text). On a timeout the program is killed and, if it is stuck inside the system on a
+    failing disk (where even a kill waits for the disk), left behind instead of waited for: the check never hangs."""
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        return 127, b"", "not installed"
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return 126, b"", str(e)
+    try:
+        out, err = p.communicate(data, timeout=timeout)
+        return p.returncode, out, err.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        try: p.kill()
+        except OSError: pass
+        try: p.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError): pass
+        return 124, b"", "timed out"
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return 126, b"", str(e)
+
+
 def run(cmd, data=None, timeout=120, secret=None, shown=None):
     """Run a command; never raises. Returns (rc, stdout, stderr). `data` (bytes) goes to its stdin."""
-    try:
-        p = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-                           stdin=None if data is not None else subprocess.DEVNULL)
-        rc, out, err = p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
-    except FileNotFoundError:
-        rc, out, err = 127, "", "not installed"
-    except subprocess.TimeoutExpired:
-        rc, out, err = 124, "", "timed out"
-    except (OSError, subprocess.SubprocessError) as e:
-        rc, out, err = 126, "", str(e)
+    rc, out, err = _exec(cmd, data, timeout)
+    out = out.decode("utf-8", "replace")
     if rc != 0:
         _log(f"{shown or ' '.join(cmd)} -> {rc}: {err.strip()}", secret)
     return rc, out, err
@@ -148,6 +166,8 @@ def bitlocker_key_shape(s):
     d = re.sub(r"[\s-]", "", s)
     if not re.fullmatch(r"[\d\s-]+", s.strip() or "x"):
         return s, ""                              # not digits: a BitLocker password, passed as it is
+    if re.fullmatch(r"\d{8,35}", s.strip()):
+        return s, ""                              # 8+ digits in one run, far from 48: a password made of digits
     if len(d) != 48:
         return None, f"A BitLocker recovery key has 48 digits; that was {len(d)}. Check it and try again."
     blocks = [d[i:i + 6] for i in range(0, 48, 6)]
@@ -167,6 +187,37 @@ def filevault_key_shape(s):
 
 
 # ---------------------------------------------------------------- talking to the person
+def read_stdin_line():
+    """One line from standard input, as bytes decoded without loss (any language, any encoding: the unlock tool gets
+    exactly the bytes that were sent). If standard input is a terminal, typing is hidden."""
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        return ""
+    old = None
+    try:
+        if os.isatty(fd):
+            import termios
+            old = termios.tcgetattr(fd); new = termios.tcgetattr(fd); new[3] &= ~termios.ECHO
+            termios.tcsetattr(fd, termios.TCSADRAIN, new)
+    except (ImportError, OSError, ValueError, Exception):
+        old = None
+    try:
+        buf = b""
+        while not buf.endswith(b"\n"):
+            c = os.read(fd, 1)
+            if not c: break
+            buf += c
+        return buf.rstrip(b"\r\n").decode("utf-8", "surrogateescape")
+    except (OSError, ValueError):
+        return ""
+    finally:
+        if old is not None:
+            try:
+                import termios; termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            except Exception: pass
+
+
 class Talk:
     """Questions go to the screen (/dev/tty). In auto mode a question waits a short while, then the safe answer."""
 
@@ -181,7 +232,7 @@ class Talk:
             fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
         except (OSError, AttributeError):
             return None
-        try: return io.TextIOWrapper(io.FileIO(fd, "w+"), line_buffering=True)
+        try: return io.TextIOWrapper(io.FileIO(fd, "w+"), encoding="utf-8", errors="surrogateescape", line_buffering=True)
         except (OSError, ValueError):
             os.close(fd); return None
 
@@ -212,8 +263,7 @@ class Talk:
         if self.mode == "scan": return None
         if self.key_stdin:
             if self._stdin_key is None:
-                try: self._stdin_key = sys.stdin.readline().rstrip("\r\n")
-                except (OSError, ValueError): self._stdin_key = ""
+                self._stdin_key = read_stdin_line()
                 return self._stdin_key or None
             return None                            # one key per run from the app; it asks again if it was wrong
         t = self._tty()
@@ -274,10 +324,15 @@ def luks_header_backup(dev, uuid, run=run):
     d = backup_dir()
     if not d:
         return None, "the stick can't be written to (full or read-only), so the safety copy of the encryption header couldn't be made"
-    tag = re.sub(r"[^A-Za-z0-9-]", "", uuid or "")[:36] or re.sub(r"[^A-Za-z0-9]", "", os.path.basename(dev))
-    for f in os.listdir(d):                      # one fresh copy per disk per day is enough
-        if f.startswith(f"luks-header-{tag}-{time.strftime('%Y-%m-%d')}") and f.endswith(".img"):
+    if not uuid:                                 # the copy is named after the disk's own ID, never just "sdb2"
+        rc, out, _ = run(["cryptsetup", "luksUUID", dev], timeout=15)
+        uuid = out.strip() if rc == 0 else ""
+    tag = re.sub(r"[^A-Za-z0-9-]", "", uuid or "")[:36]
+    for f in os.listdir(d) if tag else []:       # one fresh copy per disk per day is enough
+        if (f.startswith(f"luks-header-{tag}-{time.strftime('%Y-%m-%d')}") and f.endswith(".img")
+                and os.path.getsize(os.path.join(d, f)) > 0):
             return os.path.join(d, f), ""
+    tag = tag or "nouuid-" + re.sub(r"[^A-Za-z0-9]", "", os.path.basename(dev))
     path = os.path.join(d, f"luks-header-{tag}-{_stamp()}.img"); n = 2
     while os.path.exists(path):
         path = os.path.join(d, f"luks-header-{tag}-{_stamp()}-{n}.img"); n += 1
@@ -307,11 +362,13 @@ def entropy(b):
     return -sum(c / n * math.log2(c / n) for c in Counter(b).values())
 
 
-def read_raw(dev, n=65536):
-    try:
-        with open(dev, "rb") as f: return f.read(n)
-    except (OSError, ValueError):
-        return None
+def read_raw(dev, n=65536, timeout=20):
+    """The first bytes of a device, read by a separate program so that a failing disk that never answers can't hang
+    the check (it is given up on after `timeout` seconds). None if unreadable."""
+    rc, out, _ = _exec([sys.executable or "python3", "-I", "-S", "-c",
+                        "import sys\nwith open(sys.argv[1],'rb') as f: sys.stdout.buffer.write(f.read(int(sys.argv[2])))",
+                        dev, str(n)], timeout=timeout)
+    return out if rc == 0 else None
 
 
 def raw_signature(head):
@@ -326,7 +383,7 @@ def raw_signature(head):
 
 def vol(scheme="none", device="", locked=None, **kw):
     v = {"scheme": scheme, "device": device, "locked": locked, "open_as": "", "uuid": "", "tpm": False,
-         "recovery_key": None, "os_volume": False, "notes": [], "error": ""}
+         "recovery_key": None, "os_volume": False, "notes": [], "error": "", "children": []}
     v.update(kw)
     return v
 
@@ -352,21 +409,36 @@ def linux_resolve(volume, run=run):
     return re.sub(r"\[.*\]$", "", src) or volume
 
 
+def _luks_tpm(dev, run=run):
+    rc, dump, _ = run(["cryptsetup", "luksDump", dev], timeout=30)
+    return bool(re.search(r"systemd-tpm2|clevis|tpm2", dump, re.I)) if rc == 0 else False
+
+
 def detect_linux(volume, run=run, read=read_raw):
     dev = linux_resolve(volume, run)
     if not os.path.exists(dev) and not dev.startswith("/dev/"):
         return vol("unknown", dev, error="not found")
-    # an already-open mapping (/dev/mapper/x, /dev/dm-N): look at what it sits on
+    # an already-open mapping (/dev/mapper/x, /dev/dm-N), maybe with LVM or RAID on top: look at what it sits on
     rc, out, _ = run(["lsblk", "-s", "-n", "-r", "-o", "NAME,TYPE,FSTYPE", dev], timeout=15)
     rows = [l.split(" ") + ["", "", ""] for l in out.splitlines() if l.strip()] if rc == 0 else []
-    if rows and rows[0][1] == "crypt":
-        for r in rows[1:]:
+    crypt = [i for i, r in enumerate(rows) if r[1] == "crypt"]
+    if crypt:
+        for r in rows[crypt[0] + 1:]:
             fst = r[2].lower()
             if fst in ("crypto_luks", "bitlocker"):
-                return vol("luks" if fst == "crypto_luks" else "bitlocker", "/dev/" + _unescape(r[0]),
-                           locked=False, open_as=dev)
-        return vol("luks", dev, locked=False, open_as=dev, notes=["an open encrypted mapping"])
+                under = "/dev/" + _unescape(r[0])
+                v = vol("luks" if fst == "crypto_luks" else "bitlocker", under, locked=False, open_as=dev)
+                if fst == "crypto_luks":
+                    v["tpm"] = _luks_tpm(under, run)
+                    rc2, u, _ = run(["cryptsetup", "luksUUID", under], timeout=15)
+                    v["uuid"] = u.strip() if rc2 == 0 else ""
+                else:
+                    v["recovery_key"] = bitlocker_has_recovery(under, run)
+                return v
+        return vol("luks", dev, locked=False, open_as=dev, notes=["an open encrypted mapping"], plain=True)
     rc, out, _ = run(["blkid", "-p", "-o", "export", dev], timeout=30)
+    if rc == 124:                                # the disk doesn't answer: don't keep reading it
+        return vol("unknown", dev, error="not responding")
     info = _kv(out) if rc in (0, 2) else {}
     typ = info.get("TYPE", "").lower()
     head = read(dev)
@@ -374,8 +446,7 @@ def detect_linux(volume, run=run, read=read_raw):
     if typ == "crypto_luks" or sig == "luks" or (typ == "" and have("cryptsetup") and run(["cryptsetup", "isLuks", dev], timeout=15)[0] == 0):
         v = vol("luks", dev, uuid=info.get("UUID", ""))
         v["locked"], v["open_as"] = _linux_open_child(dev, run)
-        rc, dump, _ = run(["cryptsetup", "luksDump", dev], timeout=30)
-        v["tpm"] = bool(re.search(r"systemd-tpm2|clevis|tpm2", dump, re.I))
+        v["tpm"] = _luks_tpm(dev, run)
         return v
     if typ == "bitlocker" or sig == "bitlocker":
         v = vol("bitlocker", dev, uuid=info.get("UUID", ""))
@@ -386,13 +457,24 @@ def detect_linux(volume, run=run, read=read_raw):
         return v
     if typ:
         return vol("none", dev)
+    if info.get("PTTYPE"):                       # a whole disk: boot and layout changes also concern its partitions
+        return vol("none", dev, children=linux_children(dev, run))
     if head is None:
         return vol("unknown", dev, error="unreadable")
-    if info.get("PTTYPE"):
-        return vol("none", dev)                  # a whole disk with a partition table: its parts are checked one by one
     if sig == "random":
         return vol("veracrypt", dev, locked=None, notes=["no file system, and the start looks like random data"])
     return vol("none", dev, notes=["no file system recognised"])
+
+
+def linux_children(dev, run=run):
+    """The encrypted partitions on a whole disk (by what blkid's database says; no disk reads)."""
+    rc, out, _ = run(["lsblk", "-n", "-r", "-o", "NAME,TYPE,FSTYPE", dev], timeout=15)
+    kids = []
+    for line in out.splitlines()[1:] if rc == 0 else []:
+        p = line.split(" ") + ["", ""]
+        if p[1] == "part" and p[2].lower() in ("crypto_luks", "bitlocker"):
+            kids.append("/dev/" + _unescape(p[0]))
+    return kids
 
 
 def _linux_open_child(dev, run=run):
@@ -405,8 +487,12 @@ def _linux_open_child(dev, run=run):
     return True, ""
 
 
+def _dislocker_dir(dev):
+    return os.path.join("/run/unbrick", "bitlocker-" + (re.sub(r"[^A-Za-z0-9_-]", "", os.path.basename(dev)) or "disk"))
+
+
 def _dislocker_mount(dev, run=run):
-    m = os.path.join("/run/unbrick", "bitlocker-" + os.path.basename(dev))
+    m = _dislocker_dir(dev)
     return m if os.path.isfile(os.path.join(m, "dislocker-file")) else ""
 
 
@@ -438,13 +524,29 @@ def detect_mac(volume, run=run, read=read_raw):
         return vol("none", dev)
     if info.get("CoreStorageEncrypted") or info.get("CoreStorageLVFRole"):
         return vol("filevault", dev, locked=not info.get("MountPoint"), notes=["older FileVault (Core Storage)"])
+    if info.get("WholeDisk") and info.get("Content", "") in ("GUID_partition_scheme", "FDisk_partition_scheme",
+                                                             "Apple_partition_scheme"):
+        return vol("none", dev, children=mac_children(dev, run))
     # a Windows or Linux disk plugged into the Mac: only its first bytes can tell
     sig = raw_signature(read("/dev/r" + dev[5:]) if dev.startswith("/dev/disk") else read(dev))
+    if sig is None and not info.get("FilesystemType"):
+        return vol("unknown", dev, error="unreadable")
     if sig in ("luks", "bitlocker"):
         return vol(sig, dev, locked=True, notes=["this Mac can't unlock it"])
     if sig == "random" and not info.get("FilesystemType") and not info.get("WholeDisk"):
         return vol("veracrypt", dev, locked=None, notes=["no file system, and the start looks like random data"])
     return vol("none", dev)
+
+
+def mac_children(dev, run=run):
+    rc, out, _ = run(["diskutil", "list", "-plist", dev], timeout=30)
+    try: pl = plistlib.loads(out.encode()) if rc == 0 and out.strip() else {}
+    except Exception: pl = {}
+    kids = []
+    for d in pl.get("AllDisksAndPartitions", []):
+        for p in d.get("Partitions", []) + d.get("APFSVolumes", []):
+            if p.get("DeviceIdentifier"): kids.append("/dev/" + p["DeviceIdentifier"])
+    return kids
 
 
 def mac_crypto_users(dev, run=run):
@@ -472,7 +574,7 @@ def _map_name(dev):
 def unlock(v, key, run=run, os_name=None):
     """Try to unlock with this key. Returns (device to repair, "") or ("", plain-English problem)."""
     s, dev = v["scheme"], v["device"]
-    data = key.encode("utf-8")
+    data = key.encode("utf-8", "surrogateescape")
     if s == "luks":
         if not have("cryptsetup"): return "", "the unlock tool (cryptsetup) isn't on this system"
         name = _map_name(dev)
@@ -490,8 +592,8 @@ def unlock(v, key, run=run, os_name=None):
                 undo_note(f"{dev} (BitLocker) unlocked as /dev/mapper/{name} for a repair", f"sudo cryptsetup close {name}")
                 return "/dev/mapper/" + name, ""
         if have("dislocker"):                    # older rescue systems: dislocker takes the key on its command line
-            m = os.path.join("/run/unbrick", "bitlocker-" + os.path.basename(dev))
-            try: os.makedirs(m, exist_ok=True)
+            m = _dislocker_dir(dev)
+            try: os.makedirs(m, mode=0o700, exist_ok=True)
             except OSError: return "", "It couldn't be unlocked right now."
             flag = "-p" + key if re.fullmatch(r"[\d-]{48,55}", key) else "-u" + key
             rc, _, _ = run(["dislocker", "-V", dev, flag, "--", m], secret=key, timeout=180,
@@ -510,23 +612,46 @@ def unlock(v, key, run=run, os_name=None):
                 if rc == 0: break
         if rc == 0:
             undo_note(f"{dev} unlocked for a repair", f"diskutil apfs lockVolume {dev}")
+            _remember(dev)
             return dev, ""
         return "", "That password or key didn't unlock it."
     return "", "Unbrick can't unlock this kind of encryption"
 
 
-def lock(device, run=run):
-    """Close only what Unbrick opened (mapper names starting unbrick-, or our dislocker mounts)."""
-    if device.startswith("/dev/mapper/unbrick-"):
+STATE = "/var/run/unbrick-unlocked"              # Mac: volumes the gate unlocked (device names only, no secrets)
+
+
+def _remember(dev, forget=False):
+    try:
+        have_ = set(open(STATE).read().split()) if os.path.isfile(STATE) else set()
+        have_ = (have_ - {dev}) if forget else (have_ | {dev})
+        fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f: f.write("\n".join(sorted(have_)) + "\n")
+    except OSError:
+        pass
+
+
+def _remembered(dev):
+    try: return os.path.isfile(STATE) and os.stat(STATE).st_uid == 0 and dev in open(STATE).read().split()
+    except OSError: return False
+
+
+def lock(device, run=run, os_name=None):
+    """Close only what Unbrick opened: mapper names unbrick-..., our own dislocker mounts, and (Mac) volumes the gate
+    itself unlocked. Names are matched exactly, so a path like /dev/mapper/unbrick-x/../other is refused."""
+    m = re.fullmatch(r"/dev/mapper/(unbrick-[A-Za-z0-9_-]{1,48})", device or "")
+    if m:
         for _ in range(5):                       # just after a repair the system may still be looking at it: retry
             if have("udevadm"): run(["udevadm", "settle", "--timeout=10"], timeout=15)
-            if run(["cryptsetup", "close", device.rsplit("/", 1)[1]])[0] == 0: return True
+            if run(["cryptsetup", "close", m.group(1)])[0] == 0: return True
             time.sleep(1)
         return False
-    if device.startswith("/run/unbrick/bitlocker-"):
-        return run(["umount", os.path.dirname(device) if device.endswith("dislocker-file") else device])[0] == 0
-    if OS == "Darwin" and device.startswith("/dev/disk"):
-        return run(["diskutil", "apfs", "lockVolume", device])[0] == 0
+    m = re.fullmatch(r"(/run/unbrick/bitlocker-[A-Za-z0-9_-]+)(/dislocker-file)?", device or "")
+    if m:
+        return run(["umount", m.group(1)])[0] == 0
+    if (os_name or OS) == "Darwin" and re.fullmatch(r"/dev/disk\d+s\d+", device or "") and _remembered(device):
+        if run(["diskutil", "apfs", "lockVolume", device])[0] == 0:
+            _remember(device, forget=True); return True
     return False
 
 
@@ -542,6 +667,12 @@ def encryption_gate(volume, repair_kind, mode=None, key_stdin=False, json_mode=F
                     read=read_raw, os_name=None, talk=None, tries=3):
     """Call before any repair. Returns a Gate: verdict proceed | skip (with .reason) | unlocked (.device = what to repair).
     Never raises: if anything goes wrong the answer is skip, with a plain reason."""
+    if kind_of(repair_kind) == "read":           # copying or looking: no need to touch (or hammer) the disk at all
+        dev = volume
+        if (os_name or OS) == "Linux" and not volume.startswith("/dev/"):
+            try: dev = linux_resolve(volume, run)
+            except Exception: dev = volume
+        return Gate(PROCEED, "", dev, "unknown")
     try:
         return _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read, os_name, talk, tries)
     except Exception as e:
@@ -550,7 +681,7 @@ def encryption_gate(volume, repair_kind, mode=None, key_stdin=False, json_mode=F
                     volume, "unknown")
 
 
-def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read, os_name, talk, tries):
+def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read, os_name, talk, tries, depth=0):
     mode = (mode or os.environ.get("MODE") or "ask").lower()
     if mode not in ("auto", "ask", "scan"): mode = "ask"
     kind = kind_of(repair_kind)
@@ -565,6 +696,16 @@ def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read,
 
     if kind == "read":
         return G(PROCEED, device=dev)
+    if s == "none" and v["children"] and kind in ("boot", "firmware", "disk") and depth == 0:
+        # a whole disk: a boot or layout change also concerns the encrypted partitions on it
+        for child in v["children"]:
+            if detect(child, run, read, os_name)["scheme"] in ("none", "unknown"):
+                continue                         # only partitions known to be encrypted change the answer
+            g = _gate(child, kind, mode, key_stdin, json_mode, confirmed, run, read, os_name, talk, tries, depth + 1)
+            notes.extend(g.notes)
+            if g.verdict == SKIP:
+                return G(SKIP, f"{dev} holds an encrypted partition ({child}): {g.reason}", device=dev)
+        return G(PROCEED, device=dev)
     if s == "none":
         return G(PROCEED, device=dev)
     if s == "unknown":
@@ -576,12 +717,14 @@ def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read,
         return G(SKIP, f"{dev} has no file system Unbrick recognises and looks like it may be VeraCrypt-encrypted "
                        "(or simply unformatted), so it was left untouched. If it's VeraCrypt: open VeraCrypt, mount it "
                        "with your password, and repair the mounted drive instead.")
-    if mode == "scan":
-        return G(SKIP if v["locked"] and kind == "fs" else PROCEED,
-                 f"{dev} is locked ({name}): it can be checked once it's unlocked" if v["locked"] else "")
+    if mode == "scan":                           # scan only: never a reason to go ahead with a change on encrypted disks
+        if kind == "fs" and not v["locked"]:
+            return G(PROCEED)
+        return G(SKIP, f"{dev} is locked ({name}): it can be checked once it's unlocked" if v["locked"] and kind == "fs"
+                 else f"{dev} is encrypted ({name}); in scan-only mode no {WORDS[kind]} is made.")
 
     # LUKS: a safety copy of the header before any change
-    if s == "luks":
+    if s == "luks" and not v.get("plain"):
         path, why = luks_header_backup(v["device"], v["uuid"], run)
         if not path:
             return G(SKIP, f"{dev} is encrypted (LUKS) and {why}, so nothing was changed.")
@@ -658,8 +801,10 @@ def _windows_gate(volume, kind, mode, key_stdin, confirmed=False, run=run):
     ps1 = os.path.join(HERE, "encryption.ps1")
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "-Gate", "-Volume", volume,
            "-RepairKind", kind, "-Mode", mode, "-Json"] + (["-KeyStdin"] if key_stdin else []) + (["-Confirmed"] if confirmed else [])
-    data = (sys.stdin.readline().encode() if key_stdin else None)
-    rc, out, _ = run(cmd, data=data, timeout=600)
+    key = read_stdin_line() if key_stdin else None
+    data = (key + "\n").encode("utf-8", "surrogateescape") if key is not None else None
+    rc, out, _ = run(cmd, data=data, timeout=600, secret=key)
+    key = data = None
     try:
         j = json.loads(out.strip().splitlines()[-1])
         return Gate(j.get("verdict", SKIP), j.get("reason", ""), j.get("device", volume), j.get("scheme", "unknown"),
@@ -700,12 +845,14 @@ def status(volume=None, run=run, read=read_raw, os_name=None):
 
 
 def main(argv):
-    a = [x for x in argv if not x.startswith("--")]
-    flags = [x for x in argv if x.startswith("--")]
-    mode = None
+    mode, a, flags, skip = None, [], [], False
     for i, x in enumerate(argv):
-        if x == "--mode" and i + 1 < len(argv): mode = argv[i + 1]; a = [y for y in a if y != mode]
+        if skip: skip = False; continue
+        if x == "--mode":
+            mode = argv[i + 1] if i + 1 < len(argv) else None; skip = True
         elif x.startswith("--mode="): mode = x.split("=", 1)[1]
+        elif x.startswith("--"): flags.append(x)
+        else: a.append(x)
     json_mode = "--json" in flags
     if OS == "Windows" and a and a[0] != "gate":
         print("On Windows use encryption.ps1."); return 1

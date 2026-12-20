@@ -22,7 +22,7 @@ _enc_python() {
 }
 
 _enc_plain() {   # no Python: look, never unlock
-  local v=$1 k=$2 t="" child="" stick d u
+  local v=$1 k=$2 t="" child="" stick d u fresh
   case "$k" in read|scan|copy|image|backup) return 0;; esac
   if [ "$(uname -s)" = Darwin ]; then
     local pl; pl=$(diskutil info -plist "$v" 2>/dev/null)
@@ -38,9 +38,11 @@ _enc_plain() {   # no Python: look, never unlock
       child=$(lsblk -n -l -o NAME,TYPE "$v" 2>/dev/null | awk '$2=="crypt"{print $1; exit}')
       if [ "$t" = crypto_LUKS ]; then
         stick="$(cd "$_ENC_DIR/.." && pwd)"; d="$stick/Backups/encryption"
-        u=$(blkid -p -o value -s UUID "$v" 2>/dev/null | tr -cd 'A-Za-z0-9-'); [ -n "$u" ] || u=$(basename "$v")
-        # one fresh copy per disk per day is enough (encryption.py does the same)
-        if ls "$d/luks-header-$u-$(date +%Y-%m-%d)"*.img >/dev/null 2>&1; then :
+        u=$(blkid -p -o value -s UUID "$v" 2>/dev/null | tr -cd 'A-Za-z0-9-')
+        # one fresh copy per disk per day is enough (encryption.py does the same); a disk without an ID always gets
+        # a fresh one, so another disk's copy is never taken for this one's
+        fresh=""; [ -n "$u" ] || { u="nouuid-$(basename "$v" | tr -cd 'A-Za-z0-9')"; fresh=1; }
+        if [ -z "$fresh" ] && ls "$d/luks-header-$u-$(date +%Y-%m-%d)"*.img >/dev/null 2>&1; then :
         elif ! { mkdir -p "$d" && cryptsetup luksHeaderBackup "$v" --header-backup-file "$d/luks-header-$u-$(date +%Y-%m-%d_%H%M%S)-$$.img" \
                  && chmod 600 "$d/luks-header-$u-"*"-$$.img"; } 2>/dev/null; then
           ENC_REASON="$v is encrypted (LUKS) and the safety copy of its encryption header couldn't be made, so nothing was changed."
@@ -49,7 +51,14 @@ _enc_plain() {   # no Python: look, never unlock
         ENC_NOTES="Safety copy of $v's encryption header saved to the stick (Backups/encryption)."
       fi
       if [ -n "$child" ]; then ENC_DEV="/dev/mapper/$child"; return 0; fi
-      if [ "$k" = firmware ] && [ "$t" = crypto_LUKS ]; then return 0; fi
+      if [ "$k" = firmware ] && [ "$t" = crypto_LUKS ]; then
+        # a disk that unlocks with the security chip may ask for its passphrase after a firmware change
+        if cryptsetup luksDump "$v" 2>/dev/null | grep -q -i -E 'systemd-tpm2|clevis|tpm2'; then
+          ENC_REASON="$v unlocks with the security chip (TPM), and after a firmware change it may ask for its passphrase once. The change wasn't made: make sure you know the passphrase, then run this again."
+          return 10
+        fi
+        return 0
+      fi
       ENC_REASON="$v is locked ($t encryption), so the repair was skipped. Your files are untouched. Open the Unbrick app (it asks for the key) or unlock it by hand, then run this again."
       return 10;;
   esac

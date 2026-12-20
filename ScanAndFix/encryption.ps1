@@ -95,14 +95,26 @@ function ConvertFrom-UbManageBde([string[]]$Lines) {
   return $st
 }
 
+function Get-UbVolumeFilter([string]$Volume) {
+  # The WMI filter for a drive letter (C:) or a volume path (\\?\Volume{...}\); '' for anything else.
+  $vol = "$Volume".Trim().TrimEnd('\'); if ($vol -match '^[A-Za-z]$') { $vol += ':' }
+  if ($vol -match '^[A-Za-z]:$') { return "DriveLetter='$vol'" }
+  if ($vol -match '^\\\\\?\\Volume\{[0-9A-Fa-f-]{36}\}$') { return "DeviceID='" + ($vol + '\').Replace('\', '\\') + "'" }
+  return ''
+}
+
 function Get-UbBitLockerState([string]$Volume) {
   # Language-independent first (the BitLocker WMI class), then manage-bde. Never throws.
   $vol = $Volume.TrimEnd('\'); if ($vol -match '^[A-Za-z]$') { $vol += ':' }
   $st = [pscustomobject]@{ Found = $false; Encrypted = $false; Locked = $null; Protection = 'unknown'; OsVolume = $false
                            RecoveryIds = @(); HasRecovery = $null; HasTpm = $false; Source = 'none'; Error = '' }
+  # Only a drive letter (C:) or a volume path (\\?\Volume{...}\) can be looked up. Anything else would match no volume
+  # and so look "not encrypted": it is reported as unknown instead (and the value never reaches the WMI query as text).
+  $filter = Get-UbVolumeFilter $Volume
+  if (-not $filter) { $st.Error = 'not-a-volume'; return $st }
   try {
     $v = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume `
-           -Filter "DriveLetter='$vol'" -ErrorAction Stop | Select-Object -First 1
+           -Filter $filter -ErrorAction Stop | Select-Object -First 1
     $st.Source = 'cim'
     if (-not $v) { return $st }       # BitLocker knows this computer but not this volume: not encrypted
     $st.Found = $true
@@ -118,9 +130,12 @@ function Get-UbBitLockerState([string]$Volume) {
       $tp = Invoke-CimMethod -InputObject $v -MethodName GetKeyProtectors -Arguments @{ KeyProtectorType = [uint32]$t } -ErrorAction SilentlyContinue
       if ($tp -and @($tp.VolumeKeyProtectorID | Where-Object { $_ }).Count) { $st.HasTpm = $true }
     }
+    # if the conversion status couldn't be read, protection or any key protector still means encrypted
+    if ($st.Protection -eq 'on' -or $st.HasRecovery -or $st.HasTpm) { $st.Encrypted = $true }
     return $st
   } catch {
     $msg = "$($_.Exception.Message)"
+    $st.Source = 'none'; $st.Found = $false   # half-read WMI answers count for nothing: fall back, or "couldn't check"
     if ($msg -match 'Invalid namespace|Invalid class|not found|Ung.ltiger') { $st.Error = 'no-wmi' } else { $st.Error = 'wmi-failed'; Write-UbNote "cim $vol : $msg" }
   }
   $mb = Join-Path $env:SystemRoot 'System32\manage-bde.exe'
@@ -183,8 +198,9 @@ function Add-UbRecoveryKey([string]$Volume) {
 function Suspend-UbBitLocker([string]$Volume) {
   # Pause BitLocker for one restart only. It turns itself back on after that restart.
   $ok = $false
+  $f = Get-UbVolumeFilter $Volume; if (-not $f) { return $false }   # never an empty filter: that would match every volume
   try {
-    $v = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter "DriveLetter='$Volume'" -ErrorAction Stop | Select-Object -First 1
+    $v = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter $f -ErrorAction Stop | Select-Object -First 1
     if ($v) { $r = Invoke-CimMethod -InputObject $v -MethodName DisableKeyProtectors -Arguments @{ DisableCount = [uint32]1 } -ErrorAction Stop; $ok = ($r.ReturnValue -eq 0) }
   } catch { Write-UbNote "suspend cim $Volume : $($_.Exception.Message)" }
   if (-not $ok) {
@@ -198,8 +214,9 @@ function Suspend-UbBitLocker([string]$Volume) {
 
 function Unlock-UbBitLocker([string]$Volume, [string]$Key, [bool]$Numeric) {
   # The key is handed to Windows in this process (WMI), not on a command line. Returns '' on success, else a plain problem.
+  $f = Get-UbVolumeFilter $Volume; if (-not $f) { return "Unbrick can't unlock this drive by that name." }   # never an empty filter
   try {
-    $v = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter "DriveLetter='$Volume'" -ErrorAction Stop | Select-Object -First 1
+    $v = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -Filter $f -ErrorAction Stop | Select-Object -First 1
     if ($v) {
       if ($Numeric) { $r = Invoke-CimMethod -InputObject $v -MethodName UnlockWithNumericalPassword -Arguments @{ NumericalPassword = $Key } -ErrorAction Stop }
       else { $r = Invoke-CimMethod -InputObject $v -MethodName UnlockWithPassphrase -Arguments @{ Passphrase = $Key } -ErrorAction Stop }

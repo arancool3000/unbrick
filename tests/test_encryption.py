@@ -301,5 +301,113 @@ class Heuristics(Base):
             E.encryption_gate = orig
 
 
+class Adversarial(Base):
+    """Things that broke (or could have) in the adversarial pass; tests/encryption-adversarial-vm.sh does them for real."""
+
+    def test_lock_refuses_paths_that_escape(self):
+        r = FakeRun([(("cryptsetup", "close"), 0, ""), (("umount",), 0, ""), (("diskutil",), 0, "")])
+        for d in ("/dev/mapper/unbrick-x/../luks-root", "/dev/mapper/unbrick-", "/dev/mapper/unbrick-a b",
+                  "/run/unbrick/bitlocker-x/../../../home", "/run/unbrick/bitlocker-x/other"):
+            self.assertFalse(E.lock(d, r, os_name="Linux"), d)
+        self.assertEqual(r.calls, [])
+        self.assertTrue(E.lock("/dev/mapper/unbrick-sdb2", r, os_name="Linux"))
+        self.assertIn(["cryptsetup", "close", "unbrick-sdb2"], [c for c, _ in r.calls])
+        self.assertTrue(E.lock("/run/unbrick/bitlocker-sda3/dislocker-file", r, os_name="Linux"))
+        self.assertIn(["umount", "/run/unbrick/bitlocker-sda3"], [c for c, _ in r.calls])
+
+    def setUp(self):
+        super().setUp(); self._saved = (E.STATE, E._remembered, E.read_stdin_line)
+
+    def tearDown(self):
+        E.STATE, E._remembered, E.read_stdin_line = self._saved; super().tearDown()
+
+    def test_mac_lock_only_what_the_gate_unlocked(self):
+        E.STATE = os.path.join(self.stick, "state")
+        r = FakeRun([(("diskutil", "apfs", "lockVolume"), 0, "")])
+        self.assertFalse(E.lock("/dev/disk3s5", r, os_name="Darwin")); self.assertEqual(r.calls, [])
+        E._remember("/dev/disk5s1")
+        E._remembered = lambda d: d in open(E.STATE).read().split()   # the real one also wants the file to be root's
+        self.assertTrue(E.lock("/dev/disk5s1", r, os_name="Darwin"))
+        self.assertFalse(E.lock("/dev/disk5s1", r, os_name="Darwin"), "forgotten after locking")
+
+    def test_read_only_work_never_touches_the_disk(self):
+        r = FakeRun([]); touched = []
+        g = E.encryption_gate("/dev/sdb", "ddrescue", run=r, read=lambda d, n=65536: touched.append(d), os_name="Linux", talk=FakeTalk())
+        self.assertEqual((g.verdict, g.device), ("proceed", "/dev/sdb")); self.assertEqual((r.calls, touched), ([], []))
+
+    def test_unresponsive_disk_is_not_read_again(self):
+        touched = []
+        r = FakeRun([(("lsblk", "-s"), 0, "sdd1 part \n"), (("blkid", "-p"), 124, "")])
+        g = E.encryption_gate("/dev/sdd1", "boot", run=r, read=lambda d, n=65536: touched.append(d), os_name="Linux", talk=FakeTalk())
+        self.assertEqual(g.verdict, "skip"); self.assertEqual(touched, [])
+
+    def test_whole_disk_with_encrypted_partitions(self):
+        r = FakeRun([(("lsblk", "-s", "-n", "-r", "-o", "NAME,TYPE,FSTYPE", "/dev/sda"), 0, "sda disk \n"),
+                     (("lsblk", "-s"), 0, "sda3 part BitLocker\nsda disk \n"),
+                     (("blkid", "-p", "-o", "export", "/dev/sda"), 0, "PTTYPE=gpt\n"),
+                     (("blkid", "-p"), 0, "TYPE=BitLocker\n"),
+                     (("lsblk", "-n", "-r", "-o", "NAME,TYPE,FSTYPE", "/dev/sda"), 0, "sda disk \nsda1 part vfat\nsda3 part BitLocker\n"),
+                     (("lsblk", "-n", "-r", "-o", "NAME,TYPE"), 0, "sda3 part\n"),
+                     (("cryptsetup", "bitlkDump"), 0, "Protection: Recovery passphrase\n")])
+        g = E.encryption_gate("/dev/sda", "grub", mode="auto", run=r, read=no_read, os_name="Linux", talk=FakeTalk(mode="auto"))
+        self.assertEqual(g.verdict, "skip"); self.assertIn("/dev/sda3", g.reason); self.assertIn("recovery key", g.reason)
+        g = E.encryption_gate("/dev/sda", "grub", mode="ask", run=r, read=no_read, os_name="Linux", talk=FakeTalk(yes=True))
+        self.assertEqual((g.verdict, g.device), ("proceed", "/dev/sda"))
+
+    def test_lvm_on_tpm_luks(self):
+        r = FakeRun([(("lsblk", "-s"), 0, "vg-root lvm ext4\nluks-1 crypt LVM2_member\nsda3 part crypto_LUKS\nsda disk \n"),
+                     (("cryptsetup", "luksDump"), 0, "Tokens:\n  0: systemd-tpm2\n"),
+                     (("cryptsetup", "luksUUID"), 0, "1111-2222\n")], self.header_backup_hook())
+        g = E.encryption_gate("/dev/mapper/vg-root", "firmware", mode="auto", run=r, read=no_read, os_name="Linux", talk=FakeTalk(mode="auto"))
+        self.assertEqual(g.verdict, "skip"); self.assertIn("TPM", g.reason)
+        g = E.encryption_gate("/dev/mapper/vg-root", "fsck", mode="auto", run=r, read=no_read, os_name="Linux", talk=FakeTalk())
+        self.assertEqual((g.verdict, g.device), ("proceed", "/dev/mapper/vg-root"))
+
+    def test_header_copy_of_another_disk_is_never_reused(self):
+        d = os.path.join(self.stick, "Backups", "encryption"); os.makedirs(d)
+        open(os.path.join(d, f"luks-header-sdb2-{E.time.strftime('%Y-%m-%d')}_0900.img"), "wb").write(b"x")
+        r = FakeRun([(("cryptsetup", "luksUUID"), 1, "")], self.header_backup_hook())
+        path, _ = E.luks_header_backup("/dev/sdb2", "", r)
+        self.assertIn("nouuid-sdb2", path); self.assertTrue(any(c[1] == "luksHeaderBackup" for c, _ in r.calls))
+
+    def test_log_never_shows_where_a_short_key_was(self):
+        self.assertNotIn("***", E.scrub("No key available with this passphrase.", "ss"))
+        self.assertNotIn("ss", E.scrub("No key available with this passphrase.", "ss").replace("message", ""))
+
+    def test_key_bytes_pass_through_exactly(self):
+        r = FakeRun([(("cryptsetup", "open"), 0, "")])
+        key = b"caf\xe9".decode("utf-8", "surrogateescape")
+        self.assertEqual(E.unlock(E.vol("luks", "/dev/sdb2"), key, r)[0], "/dev/mapper/unbrick-sdb2")
+        self.assertEqual(r.calls[0][1], b"caf\xe9")
+
+    def test_numeric_bitlocker_password(self):
+        self.assertEqual(E.bitlocker_key_shape("20240917")[0], "20240917")
+        self.assertIsNone(E.bitlocker_key_shape("123456-234567")[0])
+
+    def test_scan_mode_never_lets_a_change_through(self):
+        r = FakeRun([(("lsblk", "-s"), 0, "sda3 part BitLocker\nsda disk \n"), (("blkid", "-p"), 0, "TYPE=BitLocker\n"),
+                     (("lsblk", "-n", "-r", "-o", "NAME,TYPE"), 0, "sda3 part\nbl crypt\n")])
+        for k in ("boot", "firmware", "disk"):
+            self.assertEqual(E.encryption_gate("/dev/sda3", k, mode="scan", run=r, read=no_read, os_name="Linux", talk=FakeTalk()).verdict, "skip")
+
+    def test_mode_value_that_equals_an_argument(self):
+        seen = {}
+        orig = E.encryption_gate
+        try:
+            E.encryption_gate = lambda v, k, **kw: seen.update(v=v, k=k, mode=kw["mode"]) or E.Gate("proceed", "", v)
+            with redirect_stdout(io.StringIO()): E.main(["gate", "/dev/sdb", "scan", "--mode", "scan"])
+        finally:
+            E.encryption_gate = orig
+        self.assertEqual(seen, {"v": "/dev/sdb", "k": "scan", "mode": "scan"})
+
+    def test_windows_key_goes_to_stdin_and_is_scrubbed(self):
+        E.read_stdin_line = lambda: "hunter22"
+        seen = []
+        def r(cmd, data=None, timeout=120, secret=None, shown=None):
+            seen.append((cmd, data, secret)); return 10, '{"verdict": "skip", "reason": "x"}', ""
+        E.encryption_gate("C:", "chkdsk", key_stdin=True, run=r, os_name="Windows", talk=FakeTalk())
+        cmd, data, secret = seen[0]
+        self.assertNotIn("hunter22", " ".join(cmd)); self.assertEqual((data, secret), (b"hunter22\n", "hunter22"))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
