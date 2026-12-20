@@ -388,7 +388,7 @@ def _codec(trak):
         return "h264", nls
     if fmt in (b"hvc1", b"hev1"):
         k = entry.find(b"hvcC")
-        if k > 0: nls = (entry[k + 4 + 22] & 3) + 1
+        if k > 0: nls = (entry[k + 4 + 21] & 3) + 1
         return "h265", nls
     return None, 4
 
