@@ -79,6 +79,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() }}   # still build the stick when only the Intel Mac job failed (missing Windows/Mac app fails below)
     runs-on: ubuntu-latest
+    permissions: { contents: read, actions: read }   # actions: read fetches the older-Mac scanner from its own workflow
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }   # all tags, so VERSION can name the release
@@ -113,6 +114,19 @@ jobs:
           sudo systemctl stop clamav-freshclam || true
           freshclam --config-file=fc.conf || echo "definitions: try again later"
           touch $S/Reports/.keep $S/Quarantine/.keep $S/Learned/.keep
+      - name: Virus scanner for older Intel Macs (optional; built by clamav-legacy.yml)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          S=Unbrick; mkdir -p dl
+          # the newest successful build on this branch, then on main; else the asset attached to the latest release
+          for b in "$GITHUB_REF_NAME" main; do
+            id=$(gh run list -R "$GITHUB_REPOSITORY" -w clamav-legacy.yml -b "$b" -s success -L 1 --json databaseId -q '.[0].databaseId' 2>/dev/null)
+            [ -n "$id" ] && gh run download "$id" -R "$GITHUB_REPOSITORY" -n clamav-legacy-macos-x86_64 -D dl 2>/dev/null && { echo "from run $id ($b)"; break; }
+          done
+          [ -s dl/clamav-legacy-macos-x86_64.tar.gz ] || gh release download -R "$GITHUB_REPOSITORY" -p 'clamav-legacy-macos-x86_64.tar.gz*' -D dl 2>/dev/null || true
+          # unpacks it into Tools/Mac/clamav-legacy only if it runs on macOS 10.15 from wherever the stick is mounted
+          bash .github/scripts/mac-clamav-legacy.sh "$PWD/$S/Tools/Mac/clamav-legacy" "$PWD/dl" \
+            || echo "::warning::no virus scanner for older Intel Macs on this stick (run clamav-legacy.yml)"
       - name: Version and fingerprints (MANIFEST.sha256 lets the stick check itself and update only what changed)
         run: |
           set -e; S=Unbrick

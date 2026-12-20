@@ -46,7 +46,10 @@ get https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-
 if [ "$SIZE" -ge 32 ]; then
   get https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf     # stronger offline AI (2.1 GB)
 fi
-# the Mac virus scanner in Tools/Mac/clamav needs macOS 14.8+; older Intel Macs (10.15, 11) get a copy that runs there
+# the Mac virus scanner in Tools/Mac/clamav needs macOS 14.8+; older Intel Macs (10.15, 11) get ClamAV built from source
+# for them by .github/workflows/clamav-legacy.yml, checked and unpacked into Tools/Mac/clamav-legacy (copied onto the stick)
+get https://github.com/arancool3000/unbrick/releases/download/$APP/clamav-legacy-macos-x86_64.tar.gz \
+  || echo "  (no virus scanner for older Intel Macs in release $APP yet; it comes from .github/workflows/clamav-legacy.yml)"
 bash .github/scripts/mac-clamav-legacy.sh "$PWD/Tools/Mac/clamav-legacy" "$PWD/$DL" || true
 if command -v freshclam >/dev/null; then
   mkdir -p Tools/clamav-db
@@ -80,7 +83,8 @@ for a in x86_64 aarch64; do   # portable Linux/Pi scanners: unpack the official 
   S=strip; [ "$a" = "$(uname -m)" ] || S="$a-linux-gnu-strip"
   command -v "$S" >/dev/null && for f in "$T/Linux/clamav-$a"/bin/* "$T/Linux/clamav-$a"/lib/*; do "$S" --strip-unneeded "$f" 2>/dev/null; done
   rm -rf "$x"; done
-# (the Mac scanner is prepared on a Mac and kept in Tools/Mac/clamav, already slimmed to 62 MB)
+# (the Mac scanner is prepared on a Mac and kept in Tools/Mac/clamav, already slimmed to 62 MB; Tools/Mac/clamav-legacy,
+#  for macOS 10.15 to 14.7 on Intel, was unpacked above; the rsync below copies both)
 unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -o "$DL/platform-tools-latest-linux.zip" -d "$T/Linux/"; unzip -q -o "$DL/platform-tools-latest-darwin.zip" -d "$T/Mac/"
 unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"
 unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"

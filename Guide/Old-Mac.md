@@ -51,14 +51,30 @@ UNBRICK_STICK=/Volumes/Unbrick ~/Desktop/"Unbrick (Intel Mac).app"/Contents/MacO
 | File system check | "OK". If not, the advice says **Command-R** (Intel), not the power button. |
 | Battery line | A percentage, e.g. "battery: 78% of its original capacity". Older macOS doesn't report it, so Unbrick works it out from the battery itself. A "?" here is a bug. |
 | Hardware test line | "hold D at startup", plus the NVRAM / SMC tip for Intel Macs |
-| Virus scan | Either "nothing found" or FOUND lines (the scanner ran), or exactly: "NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS...". On 10.15 and 11 expect the NOTE unless MacPorts' ClamAV is installed (below). "WARNING: the virus scan stopped before it finished" means the scanner started and then quit: save the report. |
+| Virus scan | "nothing found" or FOUND lines: the scanner ran. On 10.15 and 11 it is the stick's `Tools/Mac/clamav-legacy` copy (below). If the stick has no such copy you get exactly "NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS...". "WARNING: the virus scan stopped before it finished" or "...doesn't work on this Mac" means the scanner started and then quit: save the report. |
 | Report | A new `.txt` file in the stick's `Reports/` folder |
 | Anywhere in the output | No "Traceback", "dyld:", "Abort trap" or "command not found". Any of those is a bug: save the report. |
 
-About the virus scanner: the Mac copy in `Tools/Mac/clamav` is built for macOS 14.8 and newer. No official ClamAV
-Mac release runs on 10.15 (checked December 2026: the oldest ones need 11.3, the current ones 14.5 or newer), so
-the stick has no scanner of its own for these Macs and the scan prints the plain NOTE line above.
-(`.github/scripts/mac-clamav-legacy.sh` would add `Tools/Mac/clamav-legacy` if a release ever qualifies.) To scan:
+About the virus scanner: the Mac copy in `Tools/Mac/clamav` is built for macOS 14.8 and newer, and no official ClamAV
+Mac release runs on 10.15 (checked December 2026: the oldest ones need 11.3 and have known holes in their file
+readers, the current ones need 14.5 or newer). So the stick carries a second copy for Intel Macs,
+`Tools/Mac/clamav-legacy`: the current ClamAV release, built from Cisco Talos' signed source code for macOS 10.15 and
+newer by `.github/workflows/clamav-legacy.yml`, with everything it needs inside. The scan tries the newer copy first
+and uses this one when the Mac is too old for it, so nothing needs installing.
+
+It reaches the stick as `clamav-legacy-macos-x86_64.tar.gz`: `build.sh` downloads it from the Unbrick release and the
+stick zip (`app.yml`) takes it from the newest build. Both check that every file in it runs on 10.15 from wherever
+the stick is mounted before they use it (`.github/scripts/mac-clamav-legacy.sh`). To add it to a stick by hand,
+download that file from the newest run of the "Virus scanner for older Intel Macs" workflow (Actions tab) and unpack
+it into the stick's `Tools/Mac` folder, so that `Tools/Mac/clamav-legacy/bin/clamscan` exists.
+
+Check it on the old Mac from Terminal (it prints the ClamAV version and the date of the stick's virus definitions):
+
+```bash
+/Volumes/Unbrick/Tools/Mac/clamav-legacy/bin/clamscan --database=/Volumes/Unbrick/Tools/clamav-db --version
+```
+
+If the stick has no `clamav-legacy` folder, the scan prints the plain NOTE line above. Other ways to scan:
 
 - Install ClamAV with [MacPorts](https://www.macports.org) (`sudo port install clamav`). MacPorts still supports
   10.15 and 11; Homebrew no longer does. Unbrick uses an installed scanner automatically, but only one that belongs
