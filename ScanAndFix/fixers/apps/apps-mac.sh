@@ -32,8 +32,8 @@ while [ $# -gt 0 ]; do
 done
 
 mkdir -p "$STICK/Reports/details" 2>/dev/null && DLOG="$STICK/Reports/details/apps-mac-$STAMP.log"
-: >>"$DLOG" 2>/dev/null || DLOG=/dev/null
-REPORT=""; [ $REPORT_ON = 1 ] && REPORT="$STICK/Reports/apps-mac-$STAMP.txt" && { : >>"$REPORT" 2>/dev/null || REPORT=""; }
+{ : >>"$DLOG"; } 2>/dev/null || DLOG=/dev/null
+REPORT=""; [ $REPORT_ON = 1 ] && REPORT="$STICK/Reports/apps-mac-$STAMP.txt" && { { : >>"$REPORT"; } 2>/dev/null || REPORT=""; }
 
 if [ "$ACTION" = list ]; then
   ls -1 "$STICK/Quarantine/apps" 2>/dev/null | grep '^mac-' | while read -r r; do
@@ -92,6 +92,7 @@ if [ "$ACTION" = undo ]; then
 fi
 
 _ln "=== Apps and features (Mac), $(date '+%d %b %Y %H:%M'), mode: $MODE ==="
+check_area_names "browsers proxy printers audio bluetooth wifi search shell iconcache startup clock"
 
 MANAGED=no
 profiles status -type enrollment 2>/dev/null | grep -qi "MDM enrollment: Yes" && MANAGED=yes
@@ -109,11 +110,13 @@ check_browsers() {
     fi
     return 0
   fi
-  if [ "$MODE" = auto ] && ensure_run; then act=fix; extra="--run-dir $RUN_DIR"; fi
-  forced browsers && extra="$extra --force"
-  local h homes=""; for h in $(echo "${APPS_HOMES:-}" | tr ':' ' '); do homes="$homes --home $h"; done   # limit to some home folders
-  extra="$extra$homes"
-  out=$(python3 -I "$HERE/browsers.py" $act $extra --managed $MANAGED 2>>"$DLOG")
+  local nowrite=0 args; args=()
+  if [ "$MODE" = auto ]; then
+    if [ -z "$NO_WRITE" ] && ensure_run; then act=fix; args=(--run-dir "$RUN_DIR"); else nowrite=1; fi
+  fi
+  forced browsers && args=("${args[@]}" --force)
+  local h homes oifs=$IFS; homes=(); IFS=:; for h in ${APPS_HOMES:-}; do homes=("${homes[@]}" --home "$h"); done; IFS=$oifs   # limit to some home folders
+  out=$(python3 -I "$HERE/browsers.py" $act "${args[@]}" "${homes[@]}" --managed $MANAGED 2>>"$DLOG")
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     _ln "$line"
@@ -121,9 +124,12 @@ check_browsers() {
   done <<EOF
 $out
 EOF
+  if [ $nowrite = 1 ] && echo "$out" | grep -q " FOUND "; then
+    warn browsers "the stick can't be written to, so the browser problems above were not fixed (there is nowhere to keep the backup)."
+  fi
   if [ "$MODE" = ask ] && echo "$out" | grep -q " FOUND "; then
     if may_fix browsers "Reset the affected browser profiles (bookmarks, passwords and history are kept)?" && ensure_run; then
-      python3 -I "$HERE/browsers.py" fix --run-dir "$RUN_DIR" --managed $MANAGED $homes 2>>"$DLOG" | grep -v " FOUND " | while IFS= read -r line; do _ln "$line"; done
+      python3 -I "$HERE/browsers.py" fix --run-dir "$RUN_DIR" --managed $MANAGED "${homes[@]}" 2>>"$DLOG" | grep -v " FOUND " | while IFS= read -r line; do _ln "$line"; done
     fi
   fi
 }
@@ -163,7 +169,7 @@ EOF
   local item
   for item in $(echo "$bad" | tr '|' '\n' | sed 's/ /%20/g'); do
     svc=$(echo "${item%;*}" | sed 's/%20/ /g'); kind=${item##*;}
-    record PROXY_ON "$svc" "$kind"
+    record PROXY_ON "$svc" "$kind" || break
     q networksetup "-set${kind}state" "$svc" off && n=$((n+1))
   done
   bad2=0
@@ -197,7 +203,7 @@ check_audio() {
   may_fix audio "Repair sound (restart the sound service, unmute)?" || return 0
   need_run audio || return 0
   if [ "$muted" = true ] || [ "$vol" = 0 ]; then
-    record MAC_VOLUME "$CUID" "${vol:-50}" "${muted:-false}"
+    record MAC_VOLUME "$CUID" "${vol:-50}" "${muted:-false}" || return 0
     as_user "$CUID" osascript -e 'set volume without output muted' >/dev/null
     [ "$vol" = 0 ] && as_user "$CUID" osascript -e 'set volume output volume 50' >/dev/null
   fi
@@ -246,7 +252,7 @@ check_wifi() {
     found wifi "Wi-Fi is switched off and this Mac is offline"
     may_fix wifi "Turn Wi-Fi on?" || return 0
     need_run wifi || return 0
-    record MAC_WIFI_OFF "$dev"; q networksetup -setairportpower "$dev" on; sleep 12
+    record MAC_WIFI_OFF "$dev" || return 0; q networksetup -setairportpower "$dev" on; sleep 12
   elif [ -n "$ip" ] && ! forced wifi; then ok wifi "Wi-Fi on and connected"; return 0
   elif [ $online = yes ] && ! forced wifi; then ok wifi "Wi-Fi on; this Mac is online another way"; return 0
   else
@@ -271,7 +277,7 @@ check_search() {
       if forced search; then
         found search "Spotlight indexing is switched off"
         may_fix search "Switch Spotlight indexing on?" || return 0; need_run search || return 0
-        record MDUTIL_OFF /; q mdutil -i on / >/dev/null; fixed search "Spotlight indexing switched on; it builds its index in the background"
+        record MDUTIL_OFF / || return 0; q mdutil -i on / >/dev/null; fixed search "Spotlight indexing switched on; it builds its index in the background"
       else ok search "Spotlight indexing is switched off (on purpose?). Run with --force search to switch it on."; fi
       return 0 ;;
   esac
@@ -281,7 +287,7 @@ check_search() {
   [ "$crashes" -ge 3 ] && found search "Spotlight's indexer crashed $crashes times this week"
   may_fix search "Rebuild the Spotlight index (your files are not touched; searches are slower for a while)?" || return 0
   need_run search || return 0
-  record NOTE "Spotlight index rebuilt; nothing to undo (the index is rebuilt from your files)"
+  record NOTE "Spotlight index rebuilt; nothing to undo (the index is rebuilt from your files)" || return 0
   q mdutil -E / >/dev/null; [ -d /System/Volumes/Data ] && q mdutil -E /System/Volumes/Data >/dev/null
   sleep 5
   if mdutil -s / 2>/dev/null | grep -q "enabled"; then fixed search "Spotlight index is being rebuilt in the background (can take an hour); your files were not touched"
@@ -398,7 +404,7 @@ check_clock() {
   [ "$ntp" = Off ] && found clock "set date and time automatically is switched off"
   may_fix clock "Switch automatic time on and correct the clock?" || return 0
   need_run clock || return 0
-  [ "$ntp" = Off ] && { record MAC_NTP_OFF; q systemsetup -setusingnetworktime on >/dev/null; }
+  [ "$ntp" = Off ] && { record MAC_NTP_OFF && q systemsetup -setusingnetworktime on >/dev/null; }
   tmo 25 sntp -sS time.apple.com >/dev/null 2>&1
   net=$(http_epoch https://www.apple.com); now=$(date -u +%s)
   if [ -z "$net" ] || [ "$(abs $((now-net)))" -lt 120 ]; then

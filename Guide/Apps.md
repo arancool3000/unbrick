@@ -49,6 +49,17 @@ Linux:    sudo bash ScanAndFix/fixers/apps/apps-linux.sh undo last
 
 `list` (Windows: `-List`) shows every run that can be undone.
 
+The safety net holds when things go wrong half way:
+
+- Moving to the stick is copy first, then remove: a full stick or a power cut during a move leaves the original
+  where it was (a half copy is named `.part` and undo never puts it back).
+- Nothing is changed unless its undo line could be written first; a full or read-only stick means the repair is
+  reported but not made.
+- Undo restores permissions inside folders too (the stick's exFAT doesn't keep them), and it can be run again: if a
+  step failed (for example a printer that is gone), running the same undo later retries only what is left, and a
+  saved print job is never printed twice.
+- A stuck print job that can't be saved to the stick first is left in the queue, never cancelled.
+
 ## Good to know
 
 - A browser that is open is never touched: close it and run again. After a reset, extensions are off and you sign in

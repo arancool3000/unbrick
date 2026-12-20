@@ -32,8 +32,8 @@ while [ $# -gt 0 ]; do
 done
 
 mkdir -p "$STICK/Reports/details" 2>/dev/null && DLOG="$STICK/Reports/details/apps-linux-$STAMP.log"
-: >>"$DLOG" 2>/dev/null || DLOG=/dev/null
-REPORT=""; [ $REPORT_ON = 1 ] && REPORT="$STICK/Reports/apps-linux-$STAMP.txt" && { : >>"$REPORT" 2>/dev/null || REPORT=""; }
+{ : >>"$DLOG"; } 2>/dev/null || DLOG=/dev/null
+REPORT=""; [ $REPORT_ON = 1 ] && REPORT="$STICK/Reports/apps-linux-$STAMP.txt" && { { : >>"$REPORT"; } 2>/dev/null || REPORT=""; }
 
 if [ "$ACTION" = list ]; then
   ls -1 "$STICK/Quarantine/apps" 2>/dev/null | grep '^linux-' | while read -r r; do
@@ -89,19 +89,22 @@ if [ "$ACTION" = undo ]; then
 fi
 
 _ln "=== Apps and features (Linux), $(date '+%d %b %Y %H:%M'), mode: $MODE ==="
+check_area_names "browsers proxy printers audio bluetooth wifi search shell iconcache startup clock"
 
 # ---------------------------------------------------------------- browsers
 
 check_browsers() {
   want browsers || return 0
   if ! have python3; then skipped browsers "needs Python 3, which this system doesn't have"; return 0; fi
-  local act=scan extra="" out line
-  if [ "$MODE" != scan ] && ensure_run; then act=fix; extra="--run-dir $RUN_DIR"; fi
-  [ "$MODE" = ask ] && act=scan
-  forced browsers && extra="$extra --force"
-  local h homes=""; for h in $(echo "${APPS_HOMES:-}" | tr ':' ' '); do homes="$homes --home $h"; done   # limit to some home folders
-  extra="$extra$homes"
-  out=$(python3 -I "$HERE/browsers.py" $act $extra 2>>"$DLOG")
+  local act=scan out line nowrite=0
+  local args; args=()
+  if [ "$MODE" != scan ]; then
+    if [ -z "$NO_WRITE" ] && ensure_run; then act=fix; args=(--run-dir "$RUN_DIR"); else nowrite=1; fi
+  fi
+  [ "$MODE" = ask ] && { act=scan; nowrite=0; }
+  forced browsers && args=("${args[@]}" --force)
+  local h homes oifs=$IFS; homes=(); IFS=:; for h in ${APPS_HOMES:-}; do homes=("${homes[@]}" --home "$h"); done; IFS=$oifs   # limit to some home folders
+  out=$(python3 -I "$HERE/browsers.py" $act "${args[@]}" "${homes[@]}" 2>>"$DLOG")
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     _ln "$line"
@@ -109,9 +112,12 @@ check_browsers() {
   done <<EOF
 $out
 EOF
+  if [ $nowrite = 1 ] && echo "$out" | grep -q " FOUND "; then
+    warn browsers "the stick can't be written to, so the browser problems above were not fixed (there is nowhere to keep the backup)."
+  fi
   if [ "$MODE" = ask ] && echo "$out" | grep -q " FOUND "; then
     if may_fix browsers "Reset the affected browser profiles (bookmarks, passwords and history are kept)?" && ensure_run; then
-      python3 -I "$HERE/browsers.py" fix --run-dir "$RUN_DIR" $homes 2>>"$DLOG" | grep -v " FOUND " | while IFS= read -r line; do _ln "$line"; done
+      python3 -I "$HERE/browsers.py" fix --run-dir "$RUN_DIR" "${homes[@]}" 2>>"$DLOG" | grep -v " FOUND " | while IFS= read -r line; do _ln "$line"; done
     fi
   fi
 }
@@ -122,16 +128,18 @@ port_open() { tmo 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1; }
 
 check_proxy() {
   want proxy || return 0
-  local files f line val hp h p dead="" alive="" u mode gh gp
-  files="/etc/environment $(ls /etc/profile.d/*.sh 2>/dev/null) $(ls /etc/apt/apt.conf.d/* 2>/dev/null)"
-  for f in $files; do
+  local f line val hp h p dead="" alive="" u mode gh gp NL='
+'
+  # file names can hold spaces: loop over the globs directly and keep lists one item per line
+  for f in /etc/environment /etc/profile.d/*.sh /etc/apt/apt.conf.d/*; do
     [ -f "$f" ] || continue
+    case "$f" in *"$NL"*|*"	"*) continue;; esac
     while IFS= read -r line; do
       case "$line" in \#*) continue;; esac
       val=$(echo "$line" | grep -oiE '(https?|all|ftp)_proxy=["'\'']?[a-z]+://[^"'\'' ;]+|Acquire::https?::Proxy +"[^"]+"' | grep -oE '[a-z]+://[^"'\'' ;]+' | head -1)
       [ -n "$val" ] || continue
       hp=${val#*://}; hp=${hp#*@}; hp=${hp%%/*}; h=${hp%:*}; p=${hp##*:}; [ "$p" = "$hp" ] && p=80
-      if port_open "$h" "$p"; then alive="$alive $h:$p"; else dead="$dead $f"; fi
+      if port_open "$h" "$p"; then alive="$alive $h:$p"; else dead="$dead$NL$f"; fi
     done <"$f"
   done
   for u in $DESKTOP_UIDS; do
@@ -140,12 +148,16 @@ check_proxy() {
     if [ "$mode" = manual ]; then
       gh=$(as_user "$u" gsettings get org.gnome.system.proxy.http host | tr -d "'"); gp=$(as_user "$u" gsettings get org.gnome.system.proxy.http port)
       [ -z "$gh" ] && { gh=$(as_user "$u" gsettings get org.gnome.system.proxy.https host | tr -d "'"); gp=$(as_user "$u" gsettings get org.gnome.system.proxy.https port); }
-      if [ -n "$gh" ] && ! port_open "$gh" "${gp:-80}"; then dead="$dead gsettings:$u"; elif [ -n "$gh" ]; then alive="$alive $gh:$gp"; fi
-    elif [ "$mode" = auto ] && forced proxy; then dead="$dead gsettings:$u"
+      if [ -n "$gh" ] && ! port_open "$gh" "${gp:-80}"; then dead="$dead${NL}gsettings:$u"; elif [ -n "$gh" ]; then alive="$alive $gh:$gp"; fi
+    elif [ "$mode" = auto ] && forced proxy; then dead="$dead${NL}gsettings:$u"
     fi
   done
-  forced proxy && [ -n "$alive" ] && for f in $files; do grep -qiE '_proxy=|Acquire::https?::Proxy' "$f" 2>/dev/null && dead="$dead $f"; done
-  if [ -z "$dead" ]; then
+  if forced proxy && [ -n "$alive" ]; then
+    for f in /etc/environment /etc/profile.d/*.sh /etc/apt/apt.conf.d/*; do
+      [ -f "$f" ] && grep -qiE '_proxy=|Acquire::https?::Proxy' "$f" 2>/dev/null && dead="$dead$NL$f"
+    done
+  fi
+  if [ -z "$(echo "$dead" | grep .)" ]; then
     if [ -n "$alive" ]; then ok proxy "a proxy is set ($(echo $alive | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')) and it answers. If you didn't set one, run again with --force proxy."
     else ok proxy "no proxy set; connections go straight out"; fi
     return 0
@@ -154,14 +166,19 @@ check_proxy() {
   may_fix proxy "Switch the broken proxy off (the old setting is saved)?" || return 0
   need_run proxy || return 0
   local n=0
-  for f in $(echo $dead | tr ' ' '\n' | sort -u); do
+  while IFS= read -r f <&3; do
+    [ -n "$f" ] || continue
     case "$f" in
-      gsettings:*) u=${f#gsettings:}; record GSET "$u" org.gnome.system.proxy mode "$(as_user "$u" gsettings get org.gnome.system.proxy mode)"
-                   as_user "$u" gsettings set org.gnome.system.proxy mode none && n=$((n+1)) ;;
+      gsettings:*) u=${f#gsettings:}
+                   record GSET "$u" org.gnome.system.proxy mode "$(as_user "$u" gsettings get org.gnome.system.proxy mode </dev/null)" || break
+                   as_user "$u" gsettings set org.gnome.system.proxy mode none </dev/null && n=$((n+1)) ;;
       *) qedit_backup "$f" || continue
          sed -i -E '/^[[:space:]]*#/!{/(https?|all|ftp|HTTPS?|ALL|FTP)_(proxy|PROXY)=|Acquire::https?::Proxy/s/^/# switched off by Unbrick: /}' "$f" 2>>"$DLOG" && n=$((n+1)) ;;
     esac
-  done
+  done 3<<EOF3
+$(echo "$dead" | grep . | sort -u)
+EOF3
+  if [ $n = 0 ]; then warn proxy "the broken proxy setting could not be switched off (nothing was changed). Remove it in Settings > Network > Proxy."; return 0; fi
   fixed proxy "$n broken proxy setting(s) switched off (saved; undo puts them back). Programs pick this up when they are restarted."
 }
 
@@ -200,8 +217,8 @@ check_audio() {
     may_fix audio "Repair sound (restart the sound service, choose an output, unmute)?" || continue
     need_run audio || return 0
     case "$problem" in
-      "sound is muted") record AUDIO_MUTE "$u" "$def"; as_user "$u" pactl set-sink-mute "$def" 0 ;;
-      "the volume is at zero") record AUDIO_VOL "$u" "$def" 0; as_user "$u" pactl set-sink-volume "$def" 50% ;;
+      "sound is muted") record AUDIO_MUTE "$u" "$def" && as_user "$u" pactl set-sink-mute "$def" 0 ;;
+      "the volume is at zero") record AUDIO_VOL "$u" "$def" 0 && as_user "$u" pactl set-sink-volume "$def" 50% ;;
       *)
         if [ -z "$real" ] && [ -d "$(home_of_uid "$u")/.local/state/wireplumber" ]; then
           qmove "$(home_of_uid "$u")/.local/state/wireplumber"      # remembered device state, a common cause
@@ -211,7 +228,7 @@ check_audio() {
         real=$(as_user "$u" pactl list short sinks | awk '{print $2}' | grep -v '^auto_null$' | head -1)
         def=$(as_user "$u" pactl info | awk -F': ' '/^Default Sink:/{print $2}')
         if [ -n "$real" ] && { [ -z "$def" ] || [ "$def" = auto_null ]; }; then
-          record AUDIO_DEFAULT "$u" "${def:-auto_null}"; as_user "$u" pactl set-default-sink "$real"
+          record AUDIO_DEFAULT "$u" "${def:-auto_null}" && as_user "$u" pactl set-default-sink "$real"
         fi ;;
     esac
     def=$(as_user "$u" pactl info | awk -F': ' '/^Default Sink:/{print $2}')
@@ -284,8 +301,8 @@ check_wifi() {
     found wifi "Wi-Fi is switched off and this computer is offline"
     may_fix wifi "Turn Wi-Fi on?" || return 0
     need_run wifi || return 0
-    if rfkill list wifi 2>/dev/null | grep -q "Soft blocked: yes"; then record RFKILL_BLOCK wifi; q rfkill unblock wifi; fi
-    [ "$radio" = disabled ] && { record NM_RADIO_OFF; q nmcli radio wifi on; }
+    if rfkill list wifi 2>/dev/null | grep -q "Soft blocked: yes"; then record RFKILL_BLOCK wifi && q rfkill unblock wifi; fi
+    [ "$radio" = disabled ] && { record NM_RADIO_OFF && q nmcli radio wifi on; }
     sleep 8; d=$(wifi_dev); st=${d#*:}
     case "$st" in connected) fixed wifi "Wi-Fi turned on and connected"; return 0;; unavailable) warn wifi "Wi-Fi still won't turn on. Restart the computer."; return 0;; esac
   fi
@@ -312,7 +329,7 @@ EOF
   q nmcli connection down "$name" >/dev/null
   if ! tmo 40 nmcli connection up "$name" >/dev/null 2>&1; then
     local b; b=$(nmcli -g 802-11-wireless.bssid connection show "$name" 2>/dev/null)
-    if [ -n "$b" ]; then record NM_BSSID "$name" "$b"; q nmcli connection modify "$name" 802-11-wireless.bssid ""; fi
+    if [ -n "$b" ]; then record NM_BSSID "$name" "$b" && q nmcli connection modify "$name" 802-11-wireless.bssid ""; fi
     tmo 40 nmcli connection up "$name" >/dev/null 2>&1
   fi
   sleep 3; d=$(wifi_dev); st=${d#*:}; conn=$(nmcli networking connectivity check 2>/dev/null)
@@ -405,7 +422,7 @@ check_iconcache() {
   need_run iconcache || return 0
   local okc=0
   for t in $bad; do
-    qedit_backup "$t/icon-theme.cache"
+    qedit_backup "$t/icon-theme.cache" || continue
     gtk-update-icon-cache -f -q "$t" >/dev/null 2>>"$DLOG" && gtk-update-icon-cache --validate "$t" >/dev/null 2>&1 && okc=$((okc+1))
   done
   for t in $big; do qrename "$t"; done
@@ -440,7 +457,7 @@ check_startup() {
   found startup "start-up is slow (${secs}s); waiting for the network or a modem adds time:$cand"
   may_fix startup "Stop waiting for these at start-up (the services still run, they just don't hold up start-up)?" || return 0
   need_run startup || return 0
-  for u in $cand; do record SVC_ENABLE "$u"; q systemctl disable "$u" >/dev/null; done
+  for u in $cand; do record SVC_ENABLE "$u" && q systemctl disable "$u" >/dev/null; done
   local left=0; for u in $cand; do [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] && left=1; done
   [ $left = 0 ] && fixed startup "switched off at start-up:$cand (the network still comes up as before, start-up just stops waiting for it; ModemManager is only for mobile-broadband modems and none was found). Takes effect on the next start; undo switches it back" \
                || warn startup "could not switch off all slow start-up items"
@@ -464,11 +481,11 @@ check_clock() {
   [ "$ntp" = no ] && found clock "automatic time is switched off"
   may_fix clock "Switch automatic time on and correct the clock?" || return 0
   need_run clock || return 0
-  if [ "$ntp" = no ]; then record NTP_OFF; q timedatectl set-ntp true; fi
+  if [ "$ntp" = no ]; then record NTP_OFF && q timedatectl set-ntp true; fi
   local i=0; while [ $i -lt 10 ]; do sleep 3; [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && break; i=$((i+1)); done
   net=$(http_epoch http://detectportal.firefox.com/success.txt); now=$(date -u +%s)
   if [ -n "$net" ] && [ "$(abs $((now-net)))" -ge 120 ]; then
-    record NOTE "clock set from internet time"; q date -u -s "@$net" >/dev/null; q hwclock --systohc; now=$(date -u +%s)
+    record NOTE "clock set from internet time" && { q date -u -s "@$net" >/dev/null; q hwclock --systohc; }; now=$(date -u +%s)
   fi
   if [ -z "$net" ] || [ "$(abs $((now-net)))" -lt 120 ]; then
     fixed clock "automatic time on, clock correct (time zone ${tz:-unknown}; if the hour is still off, choose your zone in Settings > Date & Time)"

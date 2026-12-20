@@ -166,7 +166,22 @@ function QMove([string]$path) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
   Record @('MOVED', (Tok $path), $rel, '', '')
   try { Move-Item -LiteralPath $path -Destination $dst -Force -ErrorAction Stop; return $true }
-  catch { Detail "move failed: $($_.Exception.Message)"; return (-not (Test-Path -LiteralPath $path)) }
+  catch {
+    Detail "move failed: $($_.Exception.Message)"
+    if (-not (Test-Path -LiteralPath $path)) { return $true }
+    # the original is still here: a copy on the stick can only be partial (stick full). Set it aside so undo
+    # never puts it back over the intact original.
+    if (Test-Path -LiteralPath $dst) { try { Rename-Item -LiteralPath $dst -NewName ((Split-Path -Leaf $dst) + '.part') -ErrorAction Stop } catch {} }
+    return $false
+  }
+}
+function MoveBack([string]$src, [string]$dst) {   # undo: stick -> computer. Windows PowerShell 5.1 can't Move-Item a folder to another drive
+  try { Move-Item -LiteralPath $src -Destination $dst -ErrorAction Stop; return }
+  catch { if (-not (Test-Path -LiteralPath $src -PathType Container) -or (Test-Path -LiteralPath $dst)) { throw } }
+  $tmp = "$dst.unbrick-restoring"
+  Copy-Item -LiteralPath $src -Destination $tmp -Recurse -Force -ErrorAction Stop   # complete copy first ...
+  Rename-Item -LiteralPath $tmp -NewName (Split-Path -Leaf $dst) -ErrorAction Stop  # ... then it takes the real name
+  Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction SilentlyContinue        # the stick copy is now a duplicate
 }
 function QRename([string]$path) {
   if (-not (Test-Path -LiteralPath $path)) { return $false }
@@ -285,7 +300,10 @@ function UndoRun([string]$id) {
   $log = Join-Path $dir 'restore.log'
   if (-not (Test-Path -LiteralPath $log)) { Line "  WARNING: undo: run $id was not found on this stick."; return 2 }
   if (Test-Path (Join-Path $dir 'UNDONE')) { Line "  OK undo: run $id was already undone."; return 0 }
-  $lines = @([IO.File]::ReadAllLines($log, $Utf8)); [array]::Reverse($lines)
+  $lines = @([IO.File]::ReadAllLines($log, $Utf8))
+  $nums = @(1..$lines.Count); [array]::Reverse($lines); [array]::Reverse($nums)
+  $progFile = Join-Path $dir 'undo.progress'
+  $done = @{}; try { foreach ($x in [IO.File]::ReadAllLines($progFile)) { $done[$x] = 1 } } catch {}
   # services that must be stopped while their folders are put back
   $text = $lines -join "`n"
   $stop = @()
@@ -294,8 +312,11 @@ function UndoRun([string]$id) {
   if ($text -match 'Search/Data/Applications') { $stop += 'WSearch' }
   foreach ($s in $stop) { try { Stop-Service -Name $s -Force -ErrorAction Stop } catch { Detail "stop $s : $($_.Exception.Message)" } }
   $n = 0; $bad = 0
-  foreach ($l in $lines) {
+  for ($li = 0; $li -lt $lines.Count; $li++) {
+    $l = $lines[$li]; $lnum = [string]$nums[$li]
+    if ($done.ContainsKey($lnum)) { continue }
     $f = $l.Split("`t")
+    $bad0 = $bad
     try {
       switch ($f[0]) {
         'MOVED' {
@@ -304,7 +325,7 @@ function UndoRun([string]$id) {
           if (-not (Test-Path -LiteralPath $src)) { break }
           if (Test-Path -LiteralPath $dst) { Rename-Item -LiteralPath $dst -NewName ((Split-Path -Leaf $dst) + ".unbrick-new-$Stamp") -ErrorAction Stop }
           New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-          Move-Item -LiteralPath $src -Destination $dst -ErrorAction Stop; $n++
+          MoveBack $src $dst; $n++
         }
         'RENAMED' {
           $o = Untok $f[1]; $nw = Untok $f[2]
@@ -357,11 +378,12 @@ function UndoRun([string]$id) {
         default { }
       }
     } catch { $bad++; Detail "undo $($f[0]) : $($_.Exception.Message)" }
+    if ($bad -eq $bad0) { try { [IO.File]::AppendAllText($progFile, "$lnum`r`n", $Utf8) } catch {} }
   }
   foreach ($s in ($stop | Select-Object -Unique)) { try { Start-Service -Name $s -ErrorAction Stop } catch {} }
-  Set-Content -LiteralPath (Join-Path $dir 'UNDONE') -Value (Get-Date).ToString('s') -ErrorAction SilentlyContinue
+  if ($bad -eq 0) { Set-Content -LiteralPath (Join-Path $dir 'UNDONE') -Value (Get-Date).ToString('s') -ErrorAction SilentlyContinue }
   if ($bad -eq 0) { Line ("  {0} FIXED undo: run {1} put back ({2} change(s) reversed)." -f (Get-Date -Format 'HH:mm:ss'), $id, $n); return 0 }
-  Line "  WARNING: undo: $n change(s) reversed, $bad could not be (the files are still in Quarantine\apps\$id)."
+  Line "  WARNING: undo: $n change(s) reversed, $bad could not be (they are still in Quarantine\apps\$id; run the same undo again later to retry just those)."
   return 2
 }
 

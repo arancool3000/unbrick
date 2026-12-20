@@ -65,6 +65,38 @@ chmod 700 "$STICK/Quarantine/apps"
 tmo 2 sleep 10; rc=$?
 t "tmo stops a hung command" '[ $rc -ne 0 ]'
 
+# ---- adversarial cases (found by the adversarial review)
+STAMP=20000101-000001; RUN_DIR=""; RUN_N=0; ensure_run; RUN_ID3=$RUN_ID
+# a folder moved to "another disk" (the stick): copied to .part first, permissions inside kept for undo
+same_disk() { return 1; }
+mkdir -p "$T/home/prof/Ext/a"; echo secret >"$T/home/prof/Ext/a/k"; chmod 600 "$T/home/prof/Ext/a/k"; chmod 750 "$T/home/prof/Ext/a"
+qmove "$T/home/prof/Ext"
+t "cross-disk move: original gone, complete copy on the stick, no .part left" '[ ! -e "$T/home/prof/Ext" ] && [ -f "$RUN_DIR/files/1/Ext/a/k" ] && [ ! -e "$RUN_DIR/files/1/Ext.part" ]'
+t "permissions inside the folder written down" 'grep -q "^a/k	600	" "$RUN_DIR/files/1/.unbrick-modes"'
+chmod 644 "$RUN_DIR/files/1/Ext/a/k"; chmod 755 "$RUN_DIR/files/1/Ext/a"      # what an exFAT stick hands back
+# a move that was cut short: only a half copy (.part) exists and the original is intact
+mkdir -p "$T/home/prof/Big/x"; echo whole >"$T/home/prof/Big/x/f"
+next_slot; record MOVED "$T/home/prof/Big" "files/$RUN_N/Big" "" ""; mkdir -p "$RUN_DIR/files/$RUN_N/Big.part/x"
+# undo that fails once: the counter line must run exactly once across two undo runs
+undo_os() { case "$1" in COUNT) echo x >>"$T/count"; return 0;; FAILONCE) [ -f "$T/failed" ] && return 0; touch "$T/failed"; return 1;; *) return 1;; esac; }
+record COUNT; record FAILONCE
+out=$(do_undo "$RUN_ID3")
+t "a failed undo step is reported and the run is not marked done" 'echo "$out" | grep -q "run the same undo again" && [ ! -f "$RUN_DIR/UNDONE" ]'
+out=$(do_undo "$RUN_ID3")
+t "undo again finishes only what was left" 'echo "$out" | grep -q "FIXED undo" && [ "$(grep -c . "$T/count")" = 1 ]'
+t "half copy (.part) never put back over the intact original" '[ "$(cat "$T/home/prof/Big/x/f")" = whole ] && ! ls "$T/home/prof" | grep -q unbrick-new'
+t "folder back with the permissions it had inside" '[ "$(file_mode "$T/home/prof/Ext/a/k")" = 600 ] && [ "$(file_mode "$T/home/prof/Ext/a")" = 750 ]'
+# the restore log can't be written (stick full): no change is made without it
+STAMP=20000101-000002; RUN_DIR=""; NO_WRITE=""; ensure_run; chmod 444 "$RUN_DIR/restore.log"
+mkdir -p "$T/home/idx"; out=$(qrename "$T/home/idx"; echo "rc=$?")
+t "no change without an undo record" '[ -d "$T/home/idx" ] && echo "$out" | grep -q "rc=1" && echo "$out" | grep -q "stick filled up"'
+chmod 644 "$RUN_DIR/restore.log"
+# report file that can't be created: no error text leaks
+out=$( { REPORT="$T/nope/x.txt"; _ln "  OK test: line"; } 2>&1 )
+t "an unwritable report never leaks an error" '[ "$out" = "  OK test: line" ]'
+ONLY="printers,bogus"; FORCE=""; out=$(check_area_names "printers audio")
+t "unknown area names are named plainly" 'echo "$out" | grep -q "unknown area name(s) ignored: bogus"'
+
 summary >/dev/null
 rm -rf "$T"
 echo "RESULT: $PASS passed, $FAIL failed"

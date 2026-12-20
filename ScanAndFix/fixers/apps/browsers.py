@@ -90,8 +90,13 @@ _BLANK = ("", "about:blank", "about:home", "about:newtab", "chrome://newtab/", "
           "edge://newtab/", "edge://newtab", "about:welcome", "chrome://welcome/", "favorites://", "topsites://")
 
 
+def _s(v):
+    """Settings files can hold anything (numbers, lists, null): treat every value as text."""
+    return v if isinstance(v, str) else ("" if v is None else str(v))
+
+
 def host_of(url):
-    url = (url or "").strip()
+    url = _s(url).strip()
     if url.startswith("{google:baseURL}"):
         return "www.google.com"
     m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/]*@)?(\[[^\]]+\]|[^/:?#]+)", url)
@@ -107,6 +112,7 @@ def is_known_search(url):
 
 def search_problem(url):
     """Why a *search* URL is a hijack, or None."""
+    url = _s(url)
     if not url:
         return None
     h = host_of(url)
@@ -123,7 +129,7 @@ def search_problem(url):
 
 def page_problem(url):
     """Why a *home or start-up page* is a hijack, or None. Ordinary sites the person chose are fine."""
-    u = (url or "").strip()
+    u = _s(url).strip()
     if u.lower() in _BLANK or u.startswith(("chrome://", "edge://", "about:", "brave://", "file:", "chrome-extension://", "moz-extension://")):
         return None
     h = host_of(u)
@@ -186,6 +192,11 @@ def dig(d, *keys):
             return None
         d = d.get(k)
     return d
+
+
+def safe_label(s):
+    """Text shown to the person: any printable character, but no tabs or line breaks."""
+    return re.sub(r"[\x00-\x1f\x7f]", "_", str(s))[:80]
 
 
 def safe_name(s):
@@ -305,25 +316,87 @@ class Run:
         return self.n
 
     def move(self, path):
-        """Move a file/folder into the quarantine and log it. Returns True on success."""
+        """Move a file/folder into the quarantine and log it. Returns True on success.
+
+        The stick is another disk, so a move is really copy + remove. The copy goes to "<name>.part" and is only
+        renamed to its logged name once it is complete; undo ignores .part, so a full stick or a kill half way
+        never puts half a folder back over the person's intact original. The original is removed only after a
+        complete copy exists. Folder contents' permissions are written to .unbrick-modes, because the stick
+        (exFAT) doesn't keep them and undo must put them back exactly."""
         if any(c in path for c in "\t\r\n"):
             return False
         self.slot()
         rel = "files/%d/%s" % (self.n, safe_name(os.path.basename(path)) or "item")
         dst = os.path.join(self.dir, rel)
+        part = dst + ".part"
         try:
             st = os.lstat(path)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             owner = "%d:%d" % (getattr(st, "st_uid", 0), getattr(st, "st_gid", 0))
             mode = "%o" % (st.st_mode & 0o7777)
+            is_dir = os.path.isdir(path) and not os.path.islink(path)
+            if is_dir and SYSTEM != "Windows":
+                write_modes(path, os.path.join(os.path.dirname(dst), ".unbrick-modes"))
             # log first: if the move is cut short, undo still knows where the item went
             self.record("MOVED", self.tok(path), rel, owner, mode)
-            shutil.move(path, dst)
-            return True
         except Exception:
-            if os.path.exists(dst) and not os.path.exists(path):
-                return True
             return False
+        try:
+            os.rename(path, dst)          # same disk: instant and all-or-nothing
+            return True
+        except OSError:
+            pass
+        try:
+            if is_dir:
+                shutil.copytree(path, part, symlinks=True, copy_function=_copy_quiet)
+            elif os.path.islink(path):
+                os.symlink(os.readlink(path), part)
+            else:
+                _copy_quiet(path, part)
+            os.rename(part, dst)
+        except Exception:
+            # incomplete copy (stick full, read-only, cut short): the original is untouched; drop our half copy
+            try:
+                shutil.rmtree(part) if os.path.isdir(part) and not os.path.islink(part) else os.remove(part)
+            except Exception:
+                pass
+            return False
+        try:
+            shutil.rmtree(path) if is_dir else os.remove(path)
+        except Exception:
+            # the complete copy is on the stick; undo puts it back and keeps whatever is left here beside it
+            return not os.path.lexists(path)
+        return True
+
+
+def _copy_quiet(src, dst, *, follow_symlinks=True):
+    """copy2, but a stick that can't keep permissions or times is not an error (the data is what matters)."""
+    shutil.copyfile(src, dst, follow_symlinks=follow_symlinks)
+    try:
+        shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
+    except Exception:
+        pass
+    return dst
+
+
+def write_modes(top, out):
+    """Permissions and owners of everything inside a folder: "relative path<TAB>mode<TAB>uid:gid" per line."""
+    lines = []
+    for root, dirs, files in os.walk(top):
+        for n in dirs + files:
+            p = os.path.join(root, n)
+            r = os.path.relpath(p, top)
+            if any(c in r for c in "\t\r\n"):
+                continue
+            try:
+                st = os.lstat(p)
+            except Exception:
+                continue
+            if os.path.islink(p):
+                continue
+            lines.append("%s\t%o\t%d:%d" % (r.replace(os.sep, "/"), st.st_mode & 0o7777, st.st_uid, st.st_gid))
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + ("\n" if lines else ""))
 
 
 def home_tokens():
@@ -610,6 +683,12 @@ def firefox_profiles(fxdir):
             continue
         full = os.path.join(fxdir, p) if kv.get("IsRelative", "1").strip() == "1" else p
         full = os.path.normpath(full)
+        # profiles.ini can point anywhere; only a folder that really is a Firefox profile is ever reset
+        # (never "/", a home folder or the Firefox folder itself)
+        if full in ("/", os.path.normpath(fxdir), os.path.dirname(os.path.normpath(fxdir))) or \
+                os.path.isdir(os.path.join(full, "Desktop")) or len(full.rstrip("\\/")) <= 3 or \
+                not any(os.path.exists(os.path.join(full, n)) for n in ("prefs.js", "times.json", "places.sqlite", "compatibility.ini")):
+            continue
         if os.path.isdir(full) and full not in out:
             out.append(full)
     return out
@@ -1044,22 +1123,28 @@ def main(argv):
                 ud = os.path.join(home, rel)
                 for prof in chromium_profiles(ud):
                     checked += 1
-                    label = "%s (profile \"%s\"%s)" % (name, os.path.basename(prof), who)
-                    issues = check_chromium_profile(name, prof)
-                    if a.force and not issues:
-                        issues = [("reset asked for", "forced")]
-                    _handle(run_, fix, procs, pnames, name, label, prof, issues, CHROMIUM_RESET,
-                            "%s-%s" % (name, os.path.basename(prof)))
+                    label = "%s (profile \"%s\"%s)" % (name, safe_label(os.path.basename(prof)), who)
+                    try:
+                        issues = check_chromium_profile(name, prof)
+                        if a.force and not issues:
+                            issues = [("reset asked for", "forced")]
+                        _handle(run_, fix, procs, pnames, name, label, prof, issues, CHROMIUM_RESET,
+                                "%s-%s" % (name, os.path.basename(prof)))
+                    except Exception:
+                        _odd(label, fix)
         for rel in FIREFOX_DIRS.get(SYSTEM, []):
             for prof in firefox_profiles(os.path.join(home, rel)):
                 checked += 1
                 pname = os.path.basename(prof).split(".", 1)[-1]
                 label = "Firefox (profile \"%s\"%s)" % (safe_name(pname), who)
-                issues = check_firefox_profile(prof, managed)
-                if a.force and not issues:
-                    issues = [("reset asked for", "forced")]
-                _handle(run_, fix, procs, ("firefox", "firefox.exe", "firefox-bin", "Firefox"), "Firefox", label, prof,
-                        issues, FIREFOX_RESET, "Firefox-" + safe_name(pname))
+                try:
+                    issues = check_firefox_profile(prof, managed)
+                    if a.force and not issues:
+                        issues = [("reset asked for", "forced")]
+                    _handle(run_, fix, procs, ("firefox", "firefox.exe", "firefox-bin", "Firefox"), "Firefox", label, prof,
+                            issues, FIREFOX_RESET, "Firefox-" + safe_name(pname))
+                except Exception:
+                    _odd(label, fix)
         if SYSTEM == "Darwin":
             plist, issues = check_safari(home)
             if plist:
@@ -1104,7 +1189,8 @@ def main(argv):
             else:
                 warn("%s policy file came back straight away; something keeps re-creating it (run the virus scan)." % browser)
         else:
-            warn("%s policy file could not be moved. Run Unbrick as administrator." % browser)
+            warn("%s policy file could not be moved to the stick (is it full or read-only, or is Unbrick not running "
+                 "as administrator?). Nothing was changed." % browser)
     if checked == 0:
         ok("no Chrome, Edge, Brave, Chromium, Firefox or Safari profiles on this computer")
     elif COUNTS["found"] == 0:
@@ -1114,6 +1200,15 @@ def main(argv):
     if COUNTS["found"] == 0:
         return 0
     return 2 if COUNTS["left"] else (1 if fix else 2)
+
+
+def _odd(label, fix):
+    """One profile had something unexpected in it: say so plainly and carry on with the others."""
+    if fix:
+        warn("%s could not be checked completely (its settings are in an unexpected form). Anything already moved "
+             "is in the undo log; the other profiles were still checked." % label)
+    else:
+        skipped("%s could not be checked completely (its settings are in an unexpected form)" % label)
 
 
 def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, backup_label):

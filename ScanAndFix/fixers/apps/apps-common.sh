@@ -20,7 +20,7 @@ RUN_DIR=""; RUN_ID=""; RUN_N=0
 STAMP=$(date +%Y%m%d-%H%M%S)
 STUCK_MIN=${APPS_STUCK_MIN:-30}
 
-_ln() { echo "$*"; [ -n "$REPORT" ] && echo "$*" >>"$REPORT" 2>/dev/null; return 0; }
+_ln() { echo "$*"; [ -n "$REPORT" ] && { echo "$*" >>"$REPORT"; } 2>/dev/null; return 0; }
 ok()      { _ln "  OK $1: $2"; }
 found()   { APPS_FOUND=$((APPS_FOUND+1)); _ln "  FOUND $1: $2"; }
 fixed()   { APPS_FIXED=$((APPS_FIXED+1)); _ln "  $(date +%H:%M:%S) FIXED $1: $2"; }
@@ -100,15 +100,47 @@ ensure_run() {  # creates Quarantine/apps/<os>-<stamp>/ on the first change; fai
   RUN_ID="$OS-$STAMP"; local k=1
   while [ -e "$STICK/Quarantine/apps/$RUN_ID" ]; do k=$((k+1)); RUN_ID="$OS-$STAMP-$k"; done   # two runs in one second
   RUN_DIR="$STICK/Quarantine/apps/$RUN_ID"
-  if ! mkdir -p "$RUN_DIR/files" 2>/dev/null || ! : >>"$RUN_DIR/restore.log" 2>/dev/null; then
+  if ! mkdir -p "$RUN_DIR/files" 2>/dev/null || ! { : >>"$RUN_DIR/restore.log"; } 2>/dev/null; then
     RUN_DIR=""; return 1
   fi
   return 0
 }
-need_run() { ensure_run && return 0; warn "$1" "the stick can't be written to, so nothing was changed (there is nowhere to keep the backup)."; return 1; }
+need_run() { [ -z "$NO_WRITE" ] && ensure_run && return 0; warn "$1" "the stick can't be written to, so nothing was changed (there is nowhere to keep the backup)."; return 1; }
 
-record() {  # record TYPE field...  (tab separated, written before the change is made)
-  local IFS='	'; echo "$*" >>"$RUN_DIR/restore.log"
+NO_WRITE=""
+record() {  # record TYPE field...  (tab separated, written BEFORE the change is made; fails -> no change)
+  local IFS='	'
+  [ -z "$NO_WRITE" ] && [ -n "$RUN_DIR" ] && { echo "$*" >>"$RUN_DIR/restore.log"; } 2>/dev/null && return 0
+  if [ -z "$NO_WRITE" ]; then
+    NO_WRITE=1
+    IFS=' ' warn apps "the stick filled up or can't be written to, so the remaining repairs were not made (nothing is changed without a backup)."
+  fi
+  return 1
+}
+
+write_modes() {  # write_modes DIR OUT: "relative path<TAB>mode<TAB>uid:gid" for everything inside DIR
+  local top=$1 out=$2 f r
+  : >"$out" 2>/dev/null || return 1
+  find "$top" -mindepth 1 ! -type l 2>/dev/null | while IFS= read -r f; do
+    r=${f#"$top"/}
+    case "$r" in *"	"*) continue;; esac
+    printf '%s\t%s\t%s\n' "$r" "$(file_mode "$f")" "$(file_own "$f")"
+  done >>"$out" 2>/dev/null
+}
+apply_modes() {  # apply_modes DIR MODES_FILE (undo: the stick doesn't keep permissions)
+  local top=$1 r m o
+  [ -f "$2" ] || return 0
+  while IFS='	' read -r r m o; do
+    [ -n "$r" ] && [ -e "$top/$r" ] || continue
+    [ -n "$o" ] && chown -h "$o" "$top/$r" 2>>"$DLOG"
+    [ -n "$m" ] && chmod "$m" "$top/$r" 2>>"$DLOG"
+  done <"$2"
+}
+same_disk() {  # same_disk A B: both on one file system (a move there is an instant rename)
+  local a b
+  if [ "$OS" = mac ]; then a=$(stat -f %d "$1" 2>/dev/null); b=$(stat -f %d "$2" 2>/dev/null)
+  else a=$(stat -c %d "$1" 2>/dev/null); b=$(stat -c %d "$2" 2>/dev/null); fi
+  [ -n "$a" ] && [ "$a" = "$b" ]
 }
 
 next_slot() {  # next unused files/N folder (browsers.py writes into the same run folder)
@@ -124,29 +156,37 @@ qmove() {  # qmove PATH -> moved into the run folder, logged; prints nothing; 0 
   rel="files/$RUN_N/$b"
   own=$(file_own "$p"); mode=$(file_mode "$p")
   mkdir -p "$RUN_DIR/files/$RUN_N" 2>/dev/null || return 1
-  record MOVED "$(tok "$p")" "$rel" "${own:-0:0}" "${mode:-644}"
-  mv "$p" "$RUN_DIR/$rel" 2>>"$DLOG" && return 0
-  # a cross-device move that failed half way: put back what we can
-  [ -e "$RUN_DIR/$rel" ] && [ ! -e "$p" ] && return 0
+  if [ -d "$p" ] && [ ! -L "$p" ]; then write_modes "$p" "$RUN_DIR/files/$RUN_N/.unbrick-modes" || return 1; fi
+  record MOVED "$(tok "$p")" "$rel" "${own:-0:0}" "${mode:-644}" || return 1
+  if same_disk "$(dirname "$p")" "$RUN_DIR"; then mv "$p" "$RUN_DIR/$rel" 2>>"$DLOG"; return $?; fi
+  # the stick is another disk: copy to .part, rename it once complete (undo ignores .part, so a full stick or a
+  # kill half way never puts half a folder back over the intact original), and only then remove the original
+  if cp -R "$p" "$RUN_DIR/$rel.part" 2>>"$DLOG" && mv "$RUN_DIR/$rel.part" "$RUN_DIR/$rel" 2>>"$DLOG"; then
+    rm -rf "$p" 2>>"$DLOG"
+    [ -e "$p" ] || [ -L "$p" ] && return 1   # undo puts the complete copy back and keeps what's left beside it
+    return 0
+  fi
+  rm -rf "$RUN_DIR/$rel.part" 2>/dev/null   # our own half copy; the original was not touched
   return 1
 }
 
 qcopy() {  # qcopy PATH -> copied (backup only); sets QREL to the copy's path inside the run folder
   local p=$1
   next_slot; QREL="files/$RUN_N/$(basename "$p" | tr -c 'A-Za-z0-9._()\n-' '_' | cut -c1-60)"
-  mkdir -p "$RUN_DIR/files/$RUN_N" 2>/dev/null && cp -Rp "$p" "$RUN_DIR/$QREL" 2>>"$DLOG" || return 1
+  mkdir -p "$RUN_DIR/files/$RUN_N" 2>/dev/null && cp -R "$p" "$RUN_DIR/$QREL" 2>>"$DLOG" || return 1
   record BACKUP "$(tok "$p")" "$QREL"
 }
 
 qedit_backup() {  # before editing a file in place: copy it and log FILE_EDIT so undo copies it back
   qcopy "$1" || return 1
+  cmp -s "$1" "$RUN_DIR/$QREL" || return 1
   record FILE_EDIT "$(tok "$1")" "$QREL" "$(file_own "$1")" "$(file_mode "$1")"
 }
 
 qrename() {  # big caches: renamed in place (same disk, instant) instead of copied to the stick
   local p=$1 new="$1.unbrick-$STAMP"
   [ -e "$p" ] || return 1
-  record RENAMED "$(tok "$p")" "$(tok "$new")"
+  record RENAMED "$(tok "$p")" "$(tok "$new")" || return 1
   mv "$p" "$new" 2>>"$DLOG"
 }
 
@@ -162,7 +202,7 @@ summary() {
   fi
 }
 
-reverse_lines() { awk '{l[NR]=$0} END{for(i=NR;i>0;i--) print l[i]}' "$1"; }
+reverse_lines() { awk '{l[NR]=$0} END{for(i=NR;i>0;i--) print i "\t" l[i]}' "$1"; }   # "lineno<TAB>line", last first
 
 do_undo() {  # do_undo [last|<run id>]
   local id=${1:-last} dir base t a b c d n=0 bad=0
@@ -174,8 +214,11 @@ do_undo() {  # do_undo [last|<run id>]
   dir="$base/$id"
   if [ ! -f "$dir/restore.log" ]; then _ln "  WARNING: undo: run $id was not found on this stick."; return 2; fi
   if [ -f "$dir/UNDONE" ]; then _ln "  OK undo: run $id was already undone."; return 0; fi
-  local bad0
-  while IFS='	' read -r t a b c d; do
+  local bad0 ln prog="$dir/undo.progress"
+  # resumable: lines already reversed (an undo that was cut short or partly failed) are not done twice,
+  # so a print job is never printed twice and a retry only does what is left
+  while IFS='	' read -r ln t a b c d; do
+    [ -f "$prog" ] && grep -qx "$ln" "$prog" 2>/dev/null && continue
     bad0=$bad
     case "$t" in
       MOVED)
@@ -187,7 +230,10 @@ do_undo() {  # do_undo [last|<run id>]
         mkdir -p "$(dirname "$dst")" 2>>"$DLOG"
         if mv "$dir/$b" "$dst" 2>>"$DLOG"; then
           [ -n "$c" ] && chown -R "$c" "$dst" 2>>"$DLOG"
-          [ -n "$d" ] && [ ! -d "$dst" ] && chmod "$d" "$dst" 2>>"$DLOG"
+          [ -n "$d" ] && chmod "$d" "$dst" 2>>"$DLOG"
+          [ -d "$dst" ] && apply_modes "$dst" "$(dirname "$dir/$b")/.unbrick-modes"
+          # a Mac writes extra "._name" files onto an exFAT stick; fold them back into the files they belong to
+          [ "$OS" = mac ] && [ -d "$dst" ] && have dot_clean && dot_clean "$dst" 2>>"$DLOG"
           n=$((n+1))
         else bad=$((bad+1)); fi ;;
       BACKUP|NOTE|"") : ;;
@@ -212,14 +258,14 @@ do_undo() {  # do_undo [last|<run id>]
       *)
         if undo_os "$t" "$a" "$b" "$c" "$d" "$dir"; then n=$((n+1)); else bad=$((bad+1)); fi ;;
     esac
-    [ $bad -ne $bad0 ] && echo "undo could not reverse: $t $a" >>"$DLOG"
+    if [ $bad -ne $bad0 ]; then echo "undo could not reverse: $t $a" >>"$DLOG"
+    else { echo "$ln" >>"$prog"; } 2>/dev/null; fi
   done <<EOF
 $(reverse_lines "$dir/restore.log")
 EOF
   [ "$OS" = mac ] && killall cfprefsd 2>/dev/null
-  date >"$dir/UNDONE" 2>/dev/null
-  if [ $bad -eq 0 ]; then _ln "  $(date +%H:%M:%S) FIXED undo: run $id put back ($n change(s) reversed)."; return 0; fi
-  _ln "  WARNING: undo: $n change(s) reversed, $bad could not be (the files are still in Quarantine/apps/$id)."
+  if [ $bad -eq 0 ]; then { date >"$dir/UNDONE"; } 2>/dev/null; _ln "  $(date +%H:%M:%S) FIXED undo: run $id put back ($n change(s) reversed)."; return 0; fi
+  _ln "  WARNING: undo: $n change(s) reversed, $bad could not be (they are still in Quarantine/apps/$id; run the same undo again later to retry just those)."
   return 2
 }
 
@@ -258,7 +304,7 @@ disabled_printers() { LC_ALL=C lpstat -p 2>/dev/null | awk '$1=="printer" && /di
 check_printers() {
   want printers || return 0
   if ! have lpstat; then skipped printers "no printing system installed here"; return 0; fi
-  local restart_cmd=$1 jobs dis n=0 m=0 id pr f rel
+  local restart_cmd=$1 jobs dis n=0 m=0 id pr f rel saved kept=0
   if ! cups_running; then
     found printers "the print service (CUPS) is not running"
     if may_fix printers "Restart the print service?"; then
@@ -278,18 +324,23 @@ check_printers() {
   if [ -n "$jobs" ]; then
     while read -r id pr; do
       [ -n "$id" ] || continue
+      saved=1
       for f in "$SPOOL"/d$(printf '%05d' "$id")-*; do
         [ -f "$f" ] || continue
-        qcopy "$f" && record PRINTJOB "$pr" "$QREL"
+        if qcopy "$f" && cmp -s "$f" "$RUN_DIR/$QREL" && record PRINTJOB "$pr" "$QREL"; then :; else saved=0; fi
       done
-      q cancel "$id" >/dev/null
+      if [ $saved = 1 ]; then q cancel "$id" >/dev/null; else kept=$((kept+1)); fi
     done <<EOF2
 $jobs
 EOF2
-    n=$(echo "$jobs" | grep -c .)
+    n=$(( $(echo "$jobs" | grep -c .) - kept ))
+    if [ $kept -gt 0 ]; then
+      warn printers "$kept stuck print job(s) were left in the queue because the stick has no room to save them first."
+      return 0
+    fi
   fi
   if [ -n "$dis" ]; then
-    for pr in $dis; do record CUPS_DISABLE "$pr"; q cupsenable "$pr" && m=$((m+1)); done
+    for pr in $dis; do record CUPS_DISABLE "$pr" && q cupsenable "$pr" && m=$((m+1)); done
   fi
   eval "$restart_cmd" >/dev/null 2>>"$DLOG"; sleep 2
   if cups_running && [ -z "$(stuck_jobs)" ] && [ -z "$(disabled_printers)" ]; then
@@ -301,8 +352,24 @@ EOF2
 
 undo_cups() {  # shared by both OS scripts: returns 0 when the type was handled
   case "$1" in
-    PRINTJOB) [ -f "$6/$3" ] && q lp -d "$2" -o raw "$6/$3" >/dev/null ;;
+    PRINTJOB) [ -f "$6/$3" ] && q lp -d "$2" "$6/$3" >/dev/null ;;   # CUPS recognises the document type itself
     CUPS_DISABLE) q cupsdisable "$2" ;;
     *) return 3 ;;
   esac
+}
+
+check_area_names() {  # check_area_names "a b c": say plainly when --only / --force name an area that doesn't exist
+  local x bad=""
+  for x in $(echo "$ONLY,$FORCE" | tr ',' ' '); do
+    case " $1 all " in *" $x "*) ;; *) bad="$bad $(echo "$x" | tr -cd 'A-Za-z0-9_-' | cut -c1-30)";; esac
+  done
+  [ -n "$bad" ] && _ln "  SKIPPED apps: unknown area name(s) ignored:$bad (known areas: $1)"
+  local known=0
+  for x in $(echo "$ONLY" | tr ',' ' '); do
+    case " $1 " in *" $x "*) known=1;; esac
+  done
+  if [ -n "$ONLY" ] && [ $known = 0 ]; then
+    _ln "  SKIPPED apps: --only named no known area, so everything is checked."; ONLY=""
+  fi
+  return 0
 }
