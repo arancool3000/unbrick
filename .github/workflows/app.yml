@@ -6,6 +6,7 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false   # a failed Intel Mac build must not cancel the Windows and Apple silicon builds
       matrix:
         include:
           - os: windows-latest
@@ -76,6 +77,7 @@ jobs:
   stick-zip:
     # Drag-and-drop setup: unzip onto any USB stick. (The boot menu for dead computers needs build.sh.)
     needs: build
+    if: ${{ !cancelled() }}   # still build the stick when only the Intel Mac job failed (missing Windows/Mac app fails below)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,12 +88,11 @@ jobs:
           set -e; S=Unbrick; mkdir -p $S
           cp art/Unbrick-Windows/Unbrick.exe $S/
           (cd $S && unzip -q ../art/Unbrick-Mac/Unbrick-Mac.zip)
-          (cd $S && unzip -q "../art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip")   # "Unbrick (Intel Mac).app"
+          # "Unbrick (Intel Mac).app": optional, so a failed Intel build doesn't stop the stick
+          if [ -f art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip ]; then (cd $S && unzip -q ../art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip); else echo "no Intel Mac app this time"; fi
           cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
           cp -r Tools/Mac/clamav $S/Tools/Mac/
-          sudo apt-get install -y -qq libarchive-tools >/dev/null
-          bash .github/scripts/mac-clamav-legacy.sh "$PWD/$S/Tools/Mac/clamav-legacy" "$PWD/dl" || true   # older Macs; the scan explains if missing
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           V=1.5.5
           for a in x86_64 aarch64; do

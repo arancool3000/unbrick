@@ -51,18 +51,31 @@ UNBRICK_STICK=/Volumes/Unbrick ~/Desktop/"Unbrick (Intel Mac).app"/Contents/MacO
 | File system check | "OK". If not, the advice says **Command-R** (Intel), not the power button. |
 | Battery line | A percentage, e.g. "battery: 78% of its original capacity". Older macOS doesn't report it, so Unbrick works it out from the battery itself. A "?" here is a bug. |
 | Hardware test line | "hold D at startup", plus the NVRAM / SMC tip for Intel Macs |
-| Virus scan | Either "nothing found" or FOUND lines (the scanner ran), or exactly: "NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS..." |
+| Virus scan | Either "nothing found" or FOUND lines (the scanner ran), or exactly: "NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS...". On 10.15 and 11 expect the NOTE unless MacPorts' ClamAV is installed (below). "WARNING: the virus scan stopped before it finished" means the scanner started and then quit: save the report. |
 | Report | A new `.txt` file in the stick's `Reports/` folder |
 | Anywhere in the output | No "Traceback", "dyld:", "Abort trap" or "command not found". Any of those is a bug: save the report. |
 
-About the virus scanner: the main Mac copy in `Tools/Mac/clamav` is built for macOS 14.8 and newer. `build.sh` and
-the stick zip add `Tools/Mac/clamav-legacy`, an official ClamAV release checked to run on 10.15. If neither runs,
-the scan prints the plain NOTE line above. Other ways to scan:
+About the virus scanner: the Mac copy in `Tools/Mac/clamav` is built for macOS 14.8 and newer. No official ClamAV
+Mac release runs on 10.15 (checked December 2026: the oldest ones need 11.3, the current ones 14.5 or newer), so
+the stick has no scanner of its own for these Macs and the scan prints the plain NOTE line above.
+(`.github/scripts/mac-clamav-legacy.sh` would add `Tools/Mac/clamav-legacy` if a release ever qualifies.) To scan:
 
 - Install ClamAV with [MacPorts](https://www.macports.org) (`sudo port install clamav`). MacPorts still supports
-  10.15 and 11; Homebrew no longer does. Unbrick uses an installed scanner automatically.
-- Or put the old Mac in **Target Disk Mode** (hold **T** at startup), connect it to a newer Mac by Thunderbolt (an
-  Apple Thunderbolt 3 to Thunderbolt 2 adapter on USB-C Macs), and scan its disk with Unbrick from the newer Mac.
+  10.15 and 11; Homebrew no longer does. Unbrick uses an installed scanner automatically, but only one that belongs
+  to the system (MacPorts' does). A Homebrew copy belongs to your user account, and malware running as you could
+  have replaced it, so Unbrick, running with your password, won't start it.
+- Or put the old Mac in **Target Disk Mode** (hold **T** at startup) and connect it to a newer Mac by Thunderbolt
+  (an Apple Thunderbolt 3 to Thunderbolt 2 adapter on USB-C Macs). Its disk appears on the newer Mac (type the old
+  Mac's password if FileVault is on). Unbrick's own scan only checks the Mac it runs on, so scan the old disk from
+  Terminal on the newer Mac, with the stick plugged into it too:
+
+  ```bash
+  /Volumes/Unbrick/Tools/Mac/clamav/bin/clamscan --database=/Volumes/Unbrick/Tools/clamav-db -r -i \
+    "/Volumes/Macintosh HD - Data/Users" "/Volumes/Macintosh HD - Data/Library" "/Volumes/Macintosh HD - Data/Applications"
+  ```
+
+  It lists infected files and changes nothing. (`ls /Volumes` shows the old disk's name if it isn't
+  "Macintosh HD - Data".)
 
 ### Keys for Intel Macs
 
@@ -161,7 +174,7 @@ The scan prints the same lines as the app. At the end, press Return to close.
   scp "name@computer-name.local:/Volumes/Unbrick/Reports/*.txt" ~/Desktop/
   ```
 
-When you're done, untick Remote Login again in Sharing.
+When you're done, untick Remote Login again in Sharing, and in Full Disk Access select `sshd-keygen-wrapper` and click **-**, so no remote login can read every file later.
 
 `.local` names not found? Use the old Mac's IP address instead: System Preferences > Network > Wi-Fi shows it.
 

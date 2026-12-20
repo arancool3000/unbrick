@@ -56,12 +56,23 @@ else say_ "  For a full hardware test: shut down, then hold D at startup for App
   say_ "  Power, fan, battery or startup trouble on an Intel Mac: reset NVRAM (hold Option-Command-P-R at startup for 20 seconds) and the SMC (see Guide/Old-Mac.md)."; fi
 
 say_ ""; say_ "[6/6] Virus scan (ClamAV)"
-# First scanner that actually runs here: one already installed (Homebrew, MacPorts), then the stick's own copy,
+# First scanner that actually runs here: one already installed (MacPorts; Homebrew only when not root), then the stick's own copy,
 # then the stick's copy for older Macs. A copy built for a newer macOS won't start on 10.15 or 11, so try each one.
+# This runs as root, so a scanner already on the Mac is only used when root owns it and its folder and nobody else
+# can change them (MacPorts). A Homebrew copy belongs to the user, and anything running as that user (the malware
+# being looked for) could have swapped it for its own program.
+safe_() {
+  [ "$(id -u)" = 0 ] || return 0
+  case $1 in "$STICK"/*) return 0;; esac
+  for p in "$1" "$(dirname "$1")"; do
+    set -- $(stat -L -f '%u %Lp' "$p" 2>/dev/null)
+    [ "${1:-x}" = 0 ] || return 1
+    case ${2:-777} in *[2367]? | *[2367]) return 1;; esac
+  done; }
 CLAM=; CLAMDIR=; HAVE=
 for c in "$(command -v clamscan 2>/dev/null)" /usr/local/bin/clamscan /opt/local/bin/clamscan /opt/homebrew/bin/clamscan \
          "$STICK/Tools/Mac/clamav/bin/clamscan" "$STICK/Tools/Mac/clamav-legacy/bin/clamscan"; do
-  [ -n "$c" ] && [ -x "$c" ] || continue; HAVE=1
+  [ -n "$c" ] && [ -x "$c" ] && safe_ "$c" || continue; HAVE=1
   if { "$c" --version; } >/dev/null 2>&1; then CLAM=$c; CLAMDIR=$(dirname "$(dirname "$c")"); break; fi
 done
 [ -n "$CLAM" ] && [ -d "$CLAMDIR/etc/certs" ] && export CVD_CERTS_DIR="$CLAMDIR/etc/certs"
@@ -73,7 +84,9 @@ elif [ -n "$CLAM" ]; then
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
     say_ "  FOUND: $sig in $f"; if [ -t 0 ] || [ -r /dev/tty -a "${MODE:-ask}" = ask ]; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty; else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
   done
-  if grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then say_ "  WARNING: the virus scan could not run: $(grep -m1 -E 'Error|ERROR|Broken' "$QDIR/scan-errors.txt")"
+  rc=${PIPESTATUS[0]}   # 128 and up: the scanner itself quit part way (it started, then crashed or was stopped)
+  if [ "${rc:-0}" -ge 128 ]; then say_ "  WARNING: the virus scan stopped before it finished, so it can't say this Mac is clean. Run it again, or see Guide/Old-Mac.md."
+  elif grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then say_ "  WARNING: the virus scan could not run: $(grep -m1 -E 'Error|ERROR|Broken' "$QDIR/scan-errors.txt")"
   elif ! grep -q "FOUND:" "$REPORT"; then say_ "  nothing found"; fi
 else say_ "  ClamAV not found on the stick"; fi
 

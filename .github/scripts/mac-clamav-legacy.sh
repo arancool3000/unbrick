@@ -6,15 +6,23 @@
 # This unpacks official ClamAV Mac packages, newest long-term release first, and keeps the first one whose
 # Intel half runs on macOS 10.15 and can find its own libraries when run from the stick. If none qualifies it
 # leaves nothing behind and the Mac scan says, in plain words, how else to scan that Mac.
-# Runs on a Mac (pkgutil) or on Linux (bsdtar, from libarchive-tools). Needs python3 for the check.
+# Needs a Mac (pkgutil, install_name_tool, codesign) and python3 for the check; elsewhere it says so and stops.
+#
+# Checked December 2026: NO official ClamAV Mac package runs on 10.15. 1.0.0-1.0.6 and 1.2.0-1.4.0 need 11.3,
+# 1.0.7-1.0.9 and 1.4.1-1.4.4 need 14.5-14.8. So with the default limit this builds nothing, and older Macs use an
+# installed scanner (MacPorts) or the plain NOTE. CLAM_LEGACY="1.0.6" CLAM_LEGACY_MAX=11.3 builds a Big Sur copy,
+# but those releases have known holes in their file readers (fixed in 1.0.7-1.0.9), and the scan runs as root on
+# files that may be hostile, so that is not the default. On Linux there is no install_name_tool, so the programs
+# can't be taught to find their libraries on the stick: it stops before downloading anything.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
-OUT=${1:-$ROOT/Tools/Mac/clamav-legacy}; DL=${2:-$ROOT/downloads}; MAX=10.15
+OUT=${1:-$ROOT/Tools/Mac/clamav-legacy}; DL=${2:-$ROOT/downloads}; MAX=${CLAM_LEGACY_MAX:-10.15}
 VERSIONS=${CLAM_LEGACY:-"1.4.4 1.0.9"}   # 1.4 is the current long-term release; 1.0 is the older one
 mkdir -p "$DL"
 command -v python3 >/dev/null 2>&1 || { echo "virus scanner for older Macs: skipped (needs python3 to check it)"; exit 1; }
+command -v install_name_tool >/dev/null 2>&1 || { echo "virus scanner for older Macs: skipped (it can only be prepared on a Mac)"; exit 1; }
 
-if [ -x "$OUT/bin/clamscan" ] && python3 "$HERE/macos-min.py" --max "$MAX" "$OUT" >/dev/null 2>&1; then
+if [ -x "$OUT/bin/clamscan" ] && python3 "$HERE/macos-min.py" --arch x86_64 --max "$MAX" --need-rpath @executable_path/../lib "$OUT" >/dev/null 2>&1; then
   echo "virus scanner for older Macs: already there"; exit 0; fi
 
 unpack() {   # $1 package, $2 empty folder: leaves the package's files somewhere under $2
@@ -33,23 +41,38 @@ for V in $VERSIONS; do
   if ! unpack "$PKG" "$W"; then echo "  ClamAV $V for Mac: could not unpack"; rm -rf "$W"; continue; fi
   SCAN=$(find "$W" -type f -path '*/bin/clamscan' | head -1)
   [ -n "$SCAN" ] || { echo "  ClamAV $V for Mac: no scanner inside"; rm -rf "$W"; continue; }
-  SRC=$(dirname "$(dirname "$SCAN")"); NEW="$W/out"; mkdir -p "$NEW/bin" "$NEW/lib" "$NEW/etc"
-  # keep only what a scan runs: the scanner, the updater, their libraries (real files, not the short-name links)
+  # the package keeps its libraries in a separate part (…-libraries.pkg), not beside bin/
+  LIBC=$(find "$W" -type f -name 'libclamav.*.dylib' | head -1)
+  [ -n "$LIBC" ] || { echo "  ClamAV $V for Mac: no libraries inside"; rm -rf "$W"; continue; }
+  SRC=$(dirname "$(dirname "$SCAN")"); LIB=$(dirname "$LIBC"); NEW="$W/out"; mkdir -p "$NEW/bin" "$NEW/lib" "$NEW/etc"
+  # keep only what a scan runs: the scanner, the updater, and their libraries under the names the programs ask for
+  # (libclamav.11.dylib). A USB stick can't hold links, so each is a real copy; the long-name file is copied only
+  # when there is no short name for it, so nothing is on the stick twice.
   cp -L "$SRC/bin/clamscan" "$SRC/bin/freshclam" "$NEW/bin/" 2>/dev/null
-  for f in "$SRC"/lib/*.dylib; do case $(basename "$f") in *.[0-9]*.dylib) cp -L "$f" "$NEW/lib/";; esac; done
-  [ -d "$SRC/etc/certs" ] && cp -RL "$SRC/etc/certs" "$NEW/etc/"
-  # on a Mac, a package that only looks for its libraries in /usr/local can be taught to look beside itself
+  for f in "$LIB"/*.dylib; do n=$(basename "$f")
+    case $n in
+      *.[0-9]*.[0-9]*.dylib) short=$(echo "$n" | sed -E 's/^(.*[^0-9.][.][0-9]+)(\.[0-9]+)+\.dylib$/\1.dylib/')
+                             [ "$short" != "$n" ] && [ -e "$LIB/$short" ] || cp -L "$f" "$NEW/lib/";;
+      *.[0-9]*.dylib) cp -L "$f" "$NEW/lib/";;
+    esac
+  done
+  for c in "$SRC/etc/certs" "$LIB/../etc/certs"; do [ -d "$c" ] && { cp -RL "$c" "$NEW/etc/"; break; }; done
+  # on a Mac, teach the programs to look for their libraries beside themselves, and not in /usr/local/clamav/lib,
+  # where another ClamAV installed on that Mac could hand them the wrong libraries
   if command -v install_name_tool >/dev/null 2>&1; then
     for b in "$NEW"/bin/*; do
-      otool -l "$b" 2>/dev/null | grep -q '@executable_path/../lib' && continue
-      install_name_tool -add_rpath @executable_path/../lib "$b" 2>/dev/null && codesign -f -s - "$b" 2>/dev/null
+      for r in $(otool -l "$b" 2>/dev/null | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort -u); do
+        case $r in @*) ;; *) install_name_tool -delete_rpath "$r" "$b" 2>/dev/null;; esac
+      done
+      otool -l "$b" 2>/dev/null | grep -q '@executable_path/../lib' || install_name_tool -add_rpath @executable_path/../lib "$b" 2>/dev/null
+      codesign -f -s - "$b" 2>/dev/null
     done
   fi
   if python3 "$HERE/macos-min.py" --arch x86_64 --max "$MAX" --need-rpath @executable_path/../lib "$NEW"; then
     rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"; mv "$NEW" "$OUT"; rm -rf "$W"
     echo "virus scanner for older Macs: ClamAV $V ($(du -sh "$OUT" | cut -f1)) in ${OUT#"$ROOT"/}"; exit 0
   fi
-  echo "  ClamAV $V for Mac: needs a newer macOS than $MAX, trying an older release"; rm -rf "$W"
+  echo "  ClamAV $V for Mac: would not run from the stick on macOS $MAX (above), trying an older release"; rm -rf "$W"
 done
-echo "virus scanner for older Macs: none of ClamAV $VERSIONS runs on macOS $MAX. The Mac scan will say how else to scan."
+echo "virus scanner for older Macs: none of ClamAV $VERSIONS could be set up to run from the stick on macOS $MAX. The Mac scan will say how else to scan."
 exit 1
