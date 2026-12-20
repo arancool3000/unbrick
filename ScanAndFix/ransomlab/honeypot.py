@@ -44,12 +44,23 @@ def plant(folder):
     os.makedirs(folder, exist_ok=True)
     man = {"marker": MARKER.decode(), "files": {}}
     for name, data in _FILES.items():
-        with open(os.path.join(folder, name), "wb") as f:
-            f.write(data)
+        _write_new(os.path.join(folder, name), data)
         man["files"][name] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-    with open(manifest_path(folder), "w", encoding="utf-8") as f:
-        json.dump(man, f, indent=1)
+    _write_new(manifest_path(folder), json.dumps(man, indent=1).encode())
     return man
+
+
+def _write_new(path, data):
+    """Write a fresh file, never through a link a previous sample may have left in the folder."""
+    try:
+        if os.path.islink(path) or os.path.exists(path):
+            os.unlink(path)
+    except OSError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
 
 
 def originals():
@@ -71,28 +82,53 @@ def copy_to_vault(stick):
         return None
 
 
+MAX_READ = 64 * 1024 * 1024
+
+
+def safe_read(path, limit=MAX_READ):
+    """Read a file the SAMPLE may have planted, safely: never follow a link (it could point at this
+    computer's private files or at an endless file), never block on a pipe, only regular files, and never
+    more than `limit` bytes. Returns the bytes, or None."""
+    import stat
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        chunks, n = [], 0
+        while n < limit:
+            b = os.read(fd, min(1 << 20, limit - n))
+            if not b:
+                break
+            chunks.append(b)
+            n += len(b)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def locked_pairs(folder):
     """After detonation, find each honeypot the sample locked and pair it with its original.
 
     Returns a list of (locked_path, locked_bytes, original_bytes). A file counts as "locked" when a
-    honeypot name is a prefix of it (e.g. notes.txt.locked, notes.txt.abcd, encrypted_notes.txt) OR when
-    a same-named file no longer matches its known SHA-256 (in-place encryption)."""
-    import re
+    honeypot name is part of its name (e.g. notes.txt.locked, notes.txt.abcd, encrypted_notes.txt) and its
+    content is no longer the original (a file only renamed, or with a footer added, is not locked).
+    Everything in the folder was written by the sample, so it is read with safe_read() and checked against
+    the originals held in memory (never against a manifest file the sample could have rewritten)."""
     orig = originals()
-    man = {}
-    try:
-        with open(manifest_path(folder), encoding="utf-8") as f:
-            man = json.load(f).get("files", {})
-    except (OSError, ValueError):
-        pass
     out = []
     try:
         entries = os.listdir(folder)
     except OSError:
         return out
-    for n in entries:
-        p = os.path.join(folder, n)
-        if not os.path.isfile(p) or n == os.path.basename(manifest_path(folder)):
+    for n in entries[:5000]:
+        if n == os.path.basename(manifest_path(folder)):
             continue
         base = None
         for name in orig:
@@ -101,15 +137,10 @@ def locked_pairs(folder):
                 break
         if base is None:
             continue
-        try:
-            with open(p, "rb") as f:
-                data = f.read()
-        except OSError:
-            continue
-        if n == base:                                  # same name: locked only if the content changed
-            if base in man and hashlib.sha256(data).hexdigest() == man[base]["sha256"]:
-                continue
-        out.append((p, data, orig[base]))
+        data = safe_read(os.path.join(folder, n))
+        if data is None or data[:len(orig[base])] == orig[base]:
+            continue                                   # unreadable, a link/pipe, or not actually locked
+        out.append((os.path.join(folder, n), data, orig[base]))
     return out
 
 
@@ -129,4 +160,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except Exception as e:                                # plain English, never a traceback
+        print("WARNING the honeypot step could not finish (%s)" % type(e).__name__)
+        sys.exit(1)

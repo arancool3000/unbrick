@@ -15,9 +15,12 @@ What may go in (each shown to the person first, with its size):
 Never included: any of the person's other files, file names outside the chosen items, or anything that
 redact.py would flag. The lab log is passed through redact.py when it is present on the stick.
 
-  python3 submit.py <stick> --sample S --note N --locked F1 [--locked F2] --lab-log L [--yes]
+  python3 submit.py <stick> --sample S --note N --locked F1 [--locked F2] --lab-log L [--yes CODE]
 
-Without --yes it prints the consent screen and stops (nothing is written). Standard library; sealing
+Without --yes it prints the consent screen and stops (nothing is written). The screen ends with a short
+CONSENT CODE computed from exactly the items shown (their names, sizes and fingerprints, and the cleaned
+lab log). --yes needs that code: if anything changed since the person looked (a different file, an edited
+note, a longer log), the code no longer matches and nothing is packaged. Standard library; sealing
 uses `openssl` (or `age` if an age recipient is configured in settings.json). Exit 0 done, 1 could not,
 2 bad arguments.
 """
@@ -69,19 +72,82 @@ def settings(stick):
         return {}
 
 
+def _local_identity():
+    """This computer's own name and its people's account names (to scrub from the lab log)."""
+    words = set()
+    try:
+        import socket
+        h = socket.gethostname()
+        words.update({h, h.split(".")[0]})
+    except Exception:
+        pass
+    for base in ("/home", "/Users", "C:\\Users"):
+        try:
+            words.update(os.listdir(base))
+        except OSError:
+            pass
+    for v in ("USER", "USERNAME", "LOGNAME", "SUDO_USER", "COMPUTERNAME"):
+        if os.environ.get(v):
+            words.add(os.environ[v])
+    generic = {"", "root", "Shared", "Public", "Default", "All Users", "Guest", "nobody", "labuser", "labpc",
+               "localhost", ".localized", "lost+found"}
+    return sorted((w for w in words if w not in generic and len(w) >= 3), key=len, reverse=True)
+
+
 def _redact(text):
-    """Pass the lab log through the stick's privacy filter if it is present; otherwise do a minimal
+    """Pass the lab log through the stick's privacy filter if it is present; otherwise do a careful
     scrub so the log can still be shown and packaged without personal data."""
     try:
         sys.path.insert(0, SCAN)
         from redact import redact
         return redact(text)
     except Exception:
-        # Minimal fallback: strip obvious paths, emails and IPs.
-        text = re.sub(r"(/Users/|/home/|C:\\Users\\)[^\s\"']+", "[path]", text)
-        text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[email]", text)
-        text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]", text)
-        return text
+        pass
+    # Fallback: home paths, e-mail and network addresses, this computer's name and its account names.
+    text = re.sub(r"(/Users/|/home/|C:\\\\?Users\\\\?)[^\s\"']+", "[path]", text, flags=re.I)
+    text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[email]", text)
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]", text)
+    text = re.sub(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b", "[mac]", text)
+    for w in _local_identity():
+        text = re.sub(re.escape(w), "[name]", text, flags=re.I)
+    return text
+
+
+def lab_log_text(lab_log):
+    """The cleaned lab log exactly as it would be packaged (None if there is none)."""
+    if not lab_log or not os.path.isfile(lab_log):
+        return None
+    try:
+        with open(lab_log, encoding="utf-8", errors="replace") as f:
+            return _redact(f.read(1024 * 1024))
+    except OSError:
+        return None
+
+
+def consent_code(items, clean_log):
+    """A short code that stands for EXACTLY these items and this cleaned log. Any change -> new code."""
+    h = hashlib.sha256()
+    for it in items:
+        if it["kind"] == "lab log":
+            continue
+        h.update(("%s|%s|%d|%s\n" % (it["kind"], it["name"], it["size"], it["sha256"])).encode())
+    h.update(hashlib.sha256((clean_log or "").encode("utf-8", "replace")).digest())
+    return h.hexdigest()[:8].upper()
+
+
+def write_log_preview(stick, clean_log, code):
+    """Put the cleaned lab log on the stick so the person can read every word before agreeing."""
+    if clean_log is None:
+        return None
+    try:
+        d = os.path.join(stick, "Reports", "submissions")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "preview-%s-lab-log.txt" % code)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(clean_log)
+        return p
+    except OSError:
+        return None
 
 
 def _sha_size(path):
@@ -126,7 +192,7 @@ def plan(stick, sample, note, locked, lab_log):
     return items, problems
 
 
-def consent_screen(items, problems):
+def consent_screen(items, problems, code=None, preview=None):
     say("=" * 64)
     say("SHARE WITH THE COMMUNITY - YOUR PERMISSION IS NEEDED")
     say("=" * 64)
@@ -139,6 +205,10 @@ def consent_screen(items, problems):
     say("computer's name, folder paths, email or network addresses. The lab log")
     say("is cleaned by the stick's privacy filter before it is included.")
     say("")
+    if preview:
+        say("The cleaned lab log, word for word as it would be included, is here")
+        say("for you to read first: %s" % preview)
+        say("")
     say("Nothing is sent now. With your yes, a SEALED (encrypted) package is")
     say("written to the stick's Reports/submissions folder. Uploading stays OFF")
     say("until you turn it on and the community server is set up.")
@@ -148,7 +218,11 @@ def consent_screen(items, problems):
         for p in problems:
             say("  * " + p)
     say("=" * 64)
-    say("To share these items, run again with --yes. To skip, do nothing.")
+    if code:
+        say("CONSENT CODE: %s   (stands for exactly the items above)" % code)
+        say("To share exactly these items, agree with this code (%s). To skip, do nothing." % code)
+    else:
+        say("To share these items, run again with --yes. To skip, do nothing.")
     say("")
     say("You can also get help right now, for free, without sharing anything here:")
     for p in POINTERS:
@@ -174,29 +248,46 @@ def _seal(bundle_path, out_path, recipient_age=None):
         pub = os.path.join(tmp, "project_pub.pem")
         with open(pub, "w") as f:
             f.write(PROJECT_PUBLIC_PEM)
-        keyhex = os.urandom(32).hex()
-        ivhex = os.urandom(16).hex()
+        # The one-time secret never touches the disk or a command line (where any user of this computer
+        # could read it with `ps`): it goes to openssl through a private pipe, and to the RSA step on stdin.
+        secret = os.urandom(32).hex().encode()
         enc = os.path.join(tmp, "data.enc")
-        subprocess.run(["openssl", "enc", "-aes-256-ctr", "-K", keyhex, "-iv", ivhex,
-                        "-in", bundle_path, "-out", enc], check=True, capture_output=True, timeout=120)
-        kf = os.path.join(tmp, "key.bin")
-        with open(kf, "wb") as f:
-            f.write(bytes.fromhex(keyhex) + bytes.fromhex(ivhex))
+        r, w = os.pipe()
+        try:
+            os.write(w, secret + b"\n")
+            os.close(w)
+            w = None
+            subprocess.run(["openssl", "enc", "-aes-256-ctr", "-pbkdf2", "-iter", "100000", "-md", "sha256",
+                            "-salt", "-pass", "fd:%d" % r, "-in", bundle_path, "-out", enc],
+                           check=True, capture_output=True, timeout=300, pass_fds=(r,))
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
         ksealed = os.path.join(tmp, "key.enc")
         subprocess.run(["openssl", "pkeyutl", "-encrypt", "-pubin", "-inkey", pub,
                         "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256",
-                        "-in", kf, "-out", ksealed], check=True, capture_output=True, timeout=60)
+                        "-out", ksealed], input=secret, check=True, capture_output=True, timeout=60)
+        secret = None
+        fmt = os.path.join(tmp, "FORMAT.txt")
+        with open(fmt, "w") as f:
+            f.write("key.enc  = RSA-OAEP-SHA256(project public key, 64-char passphrase)\n"
+                    "data.enc = openssl enc -aes-256-ctr -pbkdf2 -iter 100000 -md sha256 -salt (that passphrase)\n"
+                    "open:      openssl pkeyutl -decrypt -inkey PRIVATE.pem -pkeyopt rsa_padding_mode:oaep "
+                    "-pkeyopt rsa_oaep_md:sha256 -in key.enc | openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 "
+                    "-md sha256 -pass stdin -in data.enc > bundle.tgz\n")
         with tarfile.open(out_path, "w") as tar:
+            tar.add(fmt, arcname="FORMAT.txt")
             tar.add(ksealed, arcname="key.enc")
             tar.add(enc, arcname="data.enc")
-        return True, "openssl RSA-OAEP + AES-256-CTR (project key %s)" % PLACEHOLDER_FINGERPRINT
+        return True, "openssl RSA-OAEP + AES-256-CTR/PBKDF2 (project key %s)" % PLACEHOLDER_FINGERPRINT
     except Exception as e:
         return False, "sealing failed (%s)" % type(e).__name__
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def package(stick, items, lab_log_text, rating=None):
+def package(stick, items, lab_log_text, rating=None, already_clean=True):
     """Build and seal the submission. Returns (ok, path_or_reason)."""
     subs = os.path.join(stick, "Reports", "submissions")
     try:
@@ -217,7 +308,7 @@ def package(stick, items, lab_log_text, rating=None):
         # the lab log goes in redacted, as text
         if lab_log_text is not None:
             with open(os.path.join(staging, "lab-log.txt"), "w", encoding="utf-8") as f:
-                f.write(_redact(lab_log_text))
+                f.write(lab_log_text if already_clean else _redact(lab_log_text))
             manifest["items"].append({"kind": "lab log", "name": "lab-log.txt", "note": "redacted"})
         with open(os.path.join(staging, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=1)
@@ -247,7 +338,7 @@ def main(argv=None):
     a.add_argument("--locked", action="append", default=[])
     a.add_argument("--lab-log")
     a.add_argument("--rating")
-    a.add_argument("--yes", action="store_true", help="the person has agreed on screen")
+    a.add_argument("--yes", metavar="CODE", help="the consent code shown on screen, after the person agreed")
     o = a.parse_args(argv)
 
     items, problems = plan(o.stick, o.sample, o.note, o.locked, o.lab_log)
@@ -255,17 +346,17 @@ def main(argv=None):
         say("WARNING nothing to share: the sample file was not found.")
         return 1
 
+    clean = lab_log_text(o.lab_log)
+    code = consent_code(items, clean)
     if not o.yes:
-        consent_screen(items, problems)
+        consent_screen(items, problems, code=code, preview=write_log_preview(o.stick, clean, code))
         return 0
-
-    lab_text = None
-    if o.lab_log and os.path.isfile(o.lab_log):
-        try:
-            with open(o.lab_log, encoding="utf-8", errors="replace") as f:
-                lab_text = f.read(1024 * 1024)
-        except OSError:
-            lab_text = None
+    if o.yes.strip().upper() != code:
+        say("WARNING the items are not the ones you agreed to (or the code is wrong), so NOTHING was "
+            "packaged. Please look at the list again:")
+        consent_screen(items, problems, code=code, preview=write_log_preview(o.stick, clean, code))
+        return 1
+    lab_text = clean
     rating = None
     if o.rating and os.path.isfile(o.rating):
         try:
@@ -289,3 +380,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         say("stopped")
         sys.exit(130)
+    except Exception as e:                                # plain English, never a traceback
+        say("WARNING sharing could not be prepared (%s); nothing was sent" % type(e).__name__)
+        sys.exit(1)

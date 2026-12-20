@@ -41,14 +41,23 @@ import threading
 import time
 
 # ---------------------------------------------------------------- key sniffing
-_HEX = re.compile(rb"\b([0-9a-fA-F]{32}|[0-9a-fA-F]{48}|[0-9a-fA-F]{64})\b")
+# Hex runs are found as whole runs first (linear time), then only exact 32/48/64-char runs are kept: a
+# naive "\b(hex{32}|hex{48}|hex{64})\b" re-scans every position of a long hex run and, because the regex
+# engine holds the interpreter lock, one malicious request could freeze the whole fake internet.
+_HEXRUN = re.compile(rb"[0-9a-fA-F]{32,}")
 _B64 = re.compile(rb"[A-Za-z0-9+/_-]{22,}={0,2}")
 _PEM = re.compile(rb"-----BEGIN [A-Z0-9 ]*-----[\s\S]{16,4000}?-----END [A-Z0-9 ]*-----")
 _KEYFIELDS = ("key", "iv", "id", "nonce", "secret", "token", "aes", "rsa", "password", "uid", "victim")
 
 
+SCAN_LIMIT = 256 * 1024        # only the first 256 KB of any one message is searched for keys
+MAX_KEYS = 2000                # at most this many distinct key-like values are kept per lab run
+MAX_LOG_BYTES = 64 * 1024 * 1024   # the request log stops growing at 64 MB (a flood can't fill the disk)
+
+
 def scan_for_keys(blob, source):
     """Return a list of key-like things found in `blob` (bytes). Never raises."""
+    blob = bytes(blob[:SCAN_LIMIT])
     found = []
     seen = set()
 
@@ -66,8 +75,11 @@ def scan_for_keys(blob, source):
     try:
         for m in _PEM.finditer(blob):
             add("pem", m.group(0))
-        for m in _HEX.finditer(blob):
-            add("hex%d" % (len(m.group(1)) // 2), bytes.fromhex(m.group(1).decode()))
+        for m in _HEXRUN.finditer(blob):
+            run = m.group(0)
+            a, b = m.start(), m.end()
+            if len(run) in (32, 48, 64) and not (a and blob[a - 1:a].isalnum()) and not blob[b:b + 1].isalnum():
+                add("hex%d" % (len(run) // 2), bytes.fromhex(run.decode()))
         for m in _B64.finditer(blob):
             tok = m.group(0)
             for variant in (tok, tok.replace(b"-", b"+").replace(b"_", b"/")):
@@ -106,16 +118,28 @@ class Lab:
         self.answer_ip = answer_ip
         self.lock = threading.Lock()
         self.keys = []
+        self._seen = set()
+        self._logged = 0
+        self._log_full = False
         os.makedirs(logdir, exist_ok=True)
         self.logfile = os.path.join(logdir, "fakenet.jsonl")
         self.keyfile = os.path.join(logdir, "leaked-keys.json")
 
     def log(self, record):
         record["t"] = time.time()
+        line = json.dumps(record, ensure_ascii=False)[:20000] + "\n"
         with self.lock:
+            if self._log_full:
+                return
+            if self._logged + len(line) > MAX_LOG_BYTES:
+                self._log_full = True
+                line = json.dumps({"event": "log-full", "t": time.time(),
+                                   "note": "the sample flooded the fake internet; later requests are answered "
+                                           "but no longer written down"}) + "\n"
             try:
                 with open(self.logfile, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, ensure_ascii=False)[:20000] + "\n")
+                    f.write(line)
+                self._logged += len(line)
             except OSError:
                 pass
 
@@ -124,6 +148,16 @@ class Lab:
         if not got:
             return []
         with self.lock:
+            fresh = []
+            for k in got:
+                sig = (k["kind"], k.get("hex") or k.get("pem"))
+                if sig in self._seen or len(self.keys) >= MAX_KEYS:
+                    continue
+                self._seen.add(sig)
+                fresh.append(k)
+            if not fresh:
+                return []
+            got = fresh
             self.keys.extend(got)
             try:
                 with open(self.keyfile, "w", encoding="utf-8") as f:
@@ -148,8 +182,21 @@ def paid_json(echo=None):
     return json.dumps(body).encode()
 
 
+MAX_HEADERS = 100
+MAX_HEADER_BYTES = 64 * 1024
+
+
 class HTTPHandler(socketserver.StreamRequestHandler):
     timeout = 20
+
+    def setup(self):
+        # HTTPS: do the TLS handshake HERE, in this connection's own thread and under a time limit. Doing it
+        # in the listener (a wrapped listening socket) let one silent client freeze every HTTPS port.
+        self.request.settimeout(self.timeout)
+        ctx = getattr(self.server, "sslctx", None)
+        if ctx is not None:
+            self.request = ctx.wrap_socket(self.request, server_side=True)
+        socketserver.StreamRequestHandler.setup(self)
 
     def handle(self):
         lab = self.server.lab
@@ -163,21 +210,28 @@ class HTTPHandler(socketserver.StreamRequestHandler):
             path = parts[1] if len(parts) > 1 else "/"
             headers = {}
             total = raw
+            count = 0
             while True:
                 h = self.rfile.readline(65536)
+                count += 1
+                if count > MAX_HEADERS or len(total) + len(h) > MAX_HEADER_BYTES:
+                    break                                  # header flood: stop reading, answer anyway
                 total += h
                 if h in (b"\r\n", b"\n", b""):
                     break
                 if b":" in h:
                     k, v = h.decode("latin1", "replace").split(":", 1)
                     headers[k.strip().lower()] = v.strip()
-            length = int(headers.get("content-length", "0") or "0")
+            try:
+                length = int(headers.get("content-length", "0") or "0")
+            except ValueError:
+                length = 0
             body = self.rfile.read(min(length, 4 * 1024 * 1024)) if length > 0 else b""
             lab.log({"event": "http", "scheme": self.server.scheme, "port": self.server.server_address[1],
                      "method": method, "path": path[:2000], "host": headers.get("host", ""),
                      "headers": {k: v[:400] for k, v in headers.items()},
                      "body": body[:8000].decode("latin1", "replace")})
-            lab.note_keys(raw + total + body, "http:%s%s" % (headers.get("host", ""), path[:200]))
+            lab.note_keys(total + body, "http:%s%s" % (headers.get("host", ""), path[:200]))
             lab.note_keys(path.encode("latin1", "replace"), "http-path")
 
             echo = None
@@ -282,19 +336,45 @@ class DNSHandler(socketserver.BaseRequestHandler):
 
 
 # ---------------------------------------------------------------- server glue
+MAX_CONNECTIONS = 128          # per listener: a connection flood gets refused instead of exhausting threads
+
+
 class _TCP(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    block_on_close = False
+
+    def __init__(self, *a, **kw):
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        socketserver.ThreadingTCPServer.__init__(self, *a, **kw)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)                # full: drop this one, keep serving the rest
+            return
+        socketserver.ThreadingTCPServer.process_request(self, request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            socketserver.ThreadingTCPServer.process_request_thread(self, request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address):
+        pass                                              # never print a traceback for a bad client
 
 
-class _UDP(socketserver.ThreadingUDPServer):
-    daemon_threads = True
+class _UDP(socketserver.UDPServer):
+    # DNS answers are tiny: handle them in the listener thread (no thread per packet to flood).
     allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        pass
 
 
 def _selfsigned():
     """Return (certfile, keyfile) paths for a throwaway self-signed cert. Tries cryptography, then openssl."""
-    d = tempfile.mkdtemp(prefix="fakenet-cert-")
+    d = tempfile.mkdtemp(prefix="fakenet-cert-")              # 0700, private to this run
     cert, key = os.path.join(d, "c.pem"), os.path.join(d, "k.pem")
     try:
         from cryptography import x509
@@ -380,10 +460,12 @@ def start(lab, bind="0.0.0.0", http_ports=None, https_ports=None, tcp_ports=None
         srv = _TCP((bind, port), HTTPHandler)
         srv.lab = lab
         srv.scheme = scheme
+        srv.sslctx = None
         if scheme == "https":
             if sslctx is None:
+                srv.server_close()
                 raise OSError("no-cert")
-            srv.socket = sslctx.wrap_socket(srv.socket, server_side=True)
+            srv.sslctx = sslctx                           # wrapped per connection, in its own thread
         return srv
 
     for p in http_ports:
@@ -409,7 +491,7 @@ def main(argv=None):
     a = argparse.ArgumentParser(description="Fake offline internet for the ransomware lab.")
     a.add_argument("--logdir", required=True)
     a.add_argument("--ip", default="127.0.0.1", help="address every DNS name resolves to")
-    a.add_argument("--bind", default="0.0.0.0")
+    a.add_argument("--bind", default="127.0.0.1", help="address to listen on (default: this computer only)")
     a.add_argument("--http", default="")
     a.add_argument("--https", default="")
     a.add_argument("--tcp", default="")
@@ -445,4 +527,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except Exception as e:                                # plain English, never a traceback
+        print("WARNING the fake internet could not start (%s)" % type(e).__name__, flush=True)
+        sys.exit(1)

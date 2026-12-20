@@ -99,7 +99,8 @@ def culprits():
 
 
 def dump(pid, out, limit=1_500_000_000):
-    path = os.path.join(out, f"{name(pid)}-{pid}.mem"); total = 0
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name(pid)).lstrip(".") or "proc"  # the program picks its own name: never let it pick the path
+    path = os.path.join(out, f"{safe}-{pid}.mem"); total = 0
     with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as mem, open(path, "wb") as o:
         for line in maps:
             try:

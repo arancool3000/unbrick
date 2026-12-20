@@ -19,11 +19,13 @@ import re
 # Very small sample of well-known ransom-note / family markers. A hit means "known family" (still useful,
 # but less novel). Kept deliberately short; the point is novelty detection, not identification.
 KNOWN_MARKERS = [
-    rb"\.onion", rb"wannacry", rb"wncry", rb"lockbit", rb"blackcat", rb"alphv", rb"conti",
-    rb"ryuk", rb"revil", rb"sodinokibi", rb"djvu", rb"stop", rb"phobos", rb"dharma", rb"makop",
-    rb"globeimposter", rb"hive", rb"cl0p", rb"clop", rb"blackbasta", rb"royal", rb"akira",
+    rb"\.onion\b", rb"wannacry", rb"wncry", rb"lockbit", rb"blackcat", rb"\balphv\b", rb"\bconti\b(?!nu)",
+    rb"\bryuk\b", rb"\brevil\b", rb"sodinokibi", rb"\bdjvu\b", rb"\bphobos\b", rb"\bdharma\b", rb"\bmakop\b",
+    rb"globeimposter", rb"hive_?ransom", rb"\bcl0p\b", rb"blackbasta", rb"royal_?ransom", rb"\bakira\b",
     rb"how_to_decrypt", rb"restore[-_]?files", rb"recover[-_]?your[-_]?files",
 ]
+# (Short or ordinary words - "stop", "hive", "royal", "conti"nue - are matched only as whole words or
+# not at all: as plain substrings they matched almost every program, so nothing ever looked "new".)
 NOTE_NAME = re.compile(r"(read[_-]?me|decrypt|restore|recover|how[_-]?to|ransom|_help|instructions)",
                        re.I)
 
@@ -111,5 +113,9 @@ def score(detonation=None, sample_path=None, note_found=False):
 if __name__ == "__main__":
     import json
     import sys
-    sample = sys.argv[1] if len(sys.argv) > 1 else None
-    print(json.dumps(score(sample_path=sample), indent=1))
+    try:
+        sample = sys.argv[1] if len(sys.argv) > 1 else None
+        print(json.dumps(score(sample_path=sample), indent=1))
+    except Exception as e:                                # plain English, never a traceback
+        print("WARNING the rating could not be worked out (%s)" % type(e).__name__)
+        sys.exit(1)

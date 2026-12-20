@@ -24,9 +24,12 @@ It builds on the two tools already on the stick:
      writable place a throwaway honeypot folder. The sample runs as an unprivileged user under a time
      limit. `memcatch.py` is reused to freeze-and-dump the sample's memory **without killing it**, so it
      can continue (and maybe decrypt itself after the fake "paid" reply).
-   - **Windows** (`winsandbox.py`): writes a Windows Sandbox `.wsb` (+ bootstrap) that blocks all egress,
-     starts the fake internet on loopback, and runs the sample against honeypots. Says plainly when
-     Windows Sandbox is unavailable (Home edition / feature off).
+   - **Windows** (`winsandbox.py`): writes a Windows Sandbox `.wsb` (+ bootstrap) with **no network
+     adapter at all** (the sample is administrator inside the sandbox, so a firewall rule could just be
+     deleted by it), the fake internet on loopback, every web address found in the sample pointed at it
+     via the hosts file, the stick's portable Python mapped read-only, and refuses to run the sample if
+     any network adapter is up. Says plainly when Windows Sandbox is unavailable (Home edition / feature
+     off) or the portable Python is missing.
 
 3. **Key checking** (`keycheck.py`) — every caught key (from memory, from traffic, or implied by a
    self-decrypt) is tried against the honeypots first. Because we hold the originals, a correct key is
@@ -40,25 +43,44 @@ It builds on the two tools already on the stick:
 5. **Interest rating + consent** (`rate.py`, `submit.py`) — the sample is scored (leaked key, weak-crypto
    signs, hard-coded keys, unknown family, ransom-note match). If it is interesting, a consent screen
    shows **exactly** what would be shared (the sample, the ransom note, one or two small locked files the
-   person picks, the redacted lab log — never other personal files). Only on a yes is it sealed
-   (`openssl` RSA-OAEP + AES, or `age`) into `Reports/submissions/`, ready for upload. **Upload stays
+   person picks, the redacted lab log — never other personal files; the cleaned log is written out word
+   for word for the person to read first). The screen ends with a **consent code** computed from exactly
+   those items; only `--share-yes CODE` packages, and only if nothing changed since. It is sealed
+   (`openssl` RSA-OAEP + AES-256-CTR/PBKDF2 — the one-time secret goes through a private pipe, never a
+   command line or a file — or `age`) into `Reports/submissions/`, ready for upload. **Upload stays
    disabled behind a config flag** until the community backend is live. The screen also points to
    ID Ransomware and No More Ransom.
 
 `lab.py` ties it all together and is the one command the app runs.
+
+## Hardening (adversarial test, see `tests/`)
+
+Linux sandbox: the lab wire reaches **only** the fake internet's own ports on this computer (it used to
+reach every service listening here — ssh, printers, a local proxy), IPv6 is off on it, the sandbox's own
+firewall drops anything not addressed to the fake internet, and every setup step fails closed. No
+set-user-ID escalation (`no_new_privs`, `nosuid` mounts, empty capability sets), no terminal, a fresh
+empty key ring, made-up computer name / users / machine id / `resolv.conf` (which also makes fake DNS
+work on systemd-resolved systems), resource limits (processes, memory, file size; honeypots on a 256 MB
+RAM disk), every lab process killed at the end (by PID namespace), sample-written files read without
+following links or blocking on pipes, the live sample copy and memory dumps deleted afterwards, and a
+private, unguessable working folder. Fake internet: TLS handshakes per connection with a timeout,
+bounded headers / connections / log size / key list, linear-time key search.
 
 ## Run it
 
 ```bash
 # One command (detonate -> catch keys -> prove on honeypots -> unlock real files -> rate -> offer share):
 sudo python3 lab.py <stick> --sample SUSPECT --folders /home/you/Documents --seconds 90
+# ...the person reads the consent screen and agrees on screen; then (no re-run of the sample):
+python3 lab.py <stick> --share-yes CODE
 
 # Pieces, for testing:
 sudo python3 detonate.py SUSPECT --work /var/tmp/lab --seconds 90 --json   # Linux/Pi
 python3 winsandbox.py --sample SUSPECT --out /tmp/wsb                       # Windows .wsb
 python3 fakenet.py --logdir /tmp/fn --test                                  # fake internet on high ports
 python3 rate.py SUSPECT
-python3 submit.py <stick> --sample SUSPECT --note NOTE --locked FILE        # consent screen (no --yes = nothing written)
+python3 submit.py <stick> --sample SUSPECT --note NOTE --locked FILE        # consent screen + code (nothing sealed)
+python3 submit.py <stick> ... --yes CODE                                    # seal exactly what was shown
 ```
 
 Only honeypot-proven keys are written to `Quarantine/<computer>-memory/keys.json`, which is exactly where
@@ -74,5 +96,11 @@ Only honeypot-proven keys are written to `Quarantine/<computer>-memory/keys.json
   infection.
 - Linux detonation needs a recent kernel (namespaces + overlay) and admin rights; without them the lab
   does static analysis and memory-only capture and says so.
-- Windows detonation needs Windows Sandbox (Pro/Enterprise).
+- Windows detonation needs Windows Sandbox (Pro/Enterprise) and the stick's portable Python. With no
+  network adapter, a sample that only talks to raw IP addresses can't reach the fake server there, and
+  memory key capture is Linux-only.
+- Two labs can't run at once on one computer (they share the lab wire's name and address, 10.7.0.0/24;
+  a home network that itself uses 10.7.0.x would clash).
+- The resource limits are per-process plus a process count; a sample can still use a lot of CPU for the
+  time limit.
 - `fakenet` covers common ports; connections to unusual ports are logged but not answered.
