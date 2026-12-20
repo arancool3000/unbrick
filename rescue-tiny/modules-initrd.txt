@@ -1,0 +1,12 @@
+# Drivers the first stage (/init) loads so it can see the Unbrick stick. Their helpers come along
+# automatically (the build reads modules.dep). Drivers that are built into the kernel are skipped silently.
+# USB controllers and USB sticks
+xhci-pci xhci-plat-hcd ehci-pci ehci-platform ohci-pci ohci-platform uhci-hcd usb-storage uas
+# internal disks (SATA, NVMe, SD/eMMC) and the disk layer
+ahci nvme sd_mod sr_mod mmc_block sdhci-pci sdhci-acpi
+# virtual machines (tests, and people running Unbrick in a VM)
+virtio_blk virtio_scsi virtio_pci virtio_mmio
+# keyboards (for the menu)
+usbhid hid-generic
+# file systems: FAT (the stick), exFAT, ext4, NTFS, CD images, the tools file and its memory layer
+vfat nls_ascii nls_cp437 nls_iso8859-1 nls_utf8 exfat ext4 ntfs3 isofs squashfs overlay loop

@@ -1,0 +1,116 @@
+#!/bin/bash
+# Unbrick tiny rescue system: the menu on the screen. busybox init starts it and starts it again if it ends.
+# It never changes a disk by itself: the repairs are Unbrick's own programs on the stick (which back up first
+# and ask before risky work); this menu only starts them, and shows read-only facts about the computer.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin TERM=${TERM:-linux}
+STICK=/mnt/stick; STICKDEV=$(cat /run/unbrick/stick-device 2>/dev/null)
+LOG=/var/log/unbrick-menu.log
+pause() { echo; printf '  Press Enter to go back to the menu. '; read -r _; }
+
+disk_of() { local b=${1##*/}; b=$(readlink -f "/sys/class/block/$b" 2>/dev/null); [ -f "$b/partition" ] && b=${b%/*}; echo "${b##*/}"; }
+secure_boot() {
+  local f; f=$(ls /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | head -1)
+  [ -d /sys/firmware/efi ] || { echo "old-style start-up (BIOS), no Secure Boot"; return; }
+  [ -n "$f" ] || { echo "off (this firmware has no Secure Boot)"; return; }
+  case $(od -An -tu1 -j4 -N1 "$f" 2>/dev/null | tr -d ' ') in 1) echo on;; 0) echo off;; *) echo "not reported";; esac
+}
+size_of() { local s; s=$(( $(cat "$1/size") / 2048 )); [ $s -ge 2048 ] && echo "$((s/1024)) GB" || echo "$s MB"; }
+net_status() { ip -4 -o addr show 2>/dev/null | awk '$2!="lo"{print $2" "$4; f=1} END{if(!f) print "no cable connection"}' | head -1; }
+
+run_stick() {   # $1 = script under ScanAndFix, $2 = MODE
+  local s="$STICK/ScanAndFix/$1"
+  clear
+  if [ ! -f "$s" ]; then
+    echo; echo "  This copy of Unbrick is missing ScanAndFix/$1."
+    echo "  Copy all of Unbrick's files onto the stick again, then restart."; pause; return
+  fi
+  MODE=$2 STICK="$STICK" UNBRICK_STICK="$STICK" NOREBOOT=1 HANDSFREE=0 TINY=1 bash "$s" 2>>"$LOG"
+  echo; echo "  Finished. (Technical details, if any: $LOG, and the report in Reports/ on the stick.)"; pause
+}
+
+look_at_disks() {   # read-only: what disks are there, what is on them, are their file systems marked damaged
+  clear; echo
+  echo "  How it works: every disk the kernel found is listed; each part (partition) is opened READ-ONLY"
+  echo "  and its own check tool is asked \"are you damaged?\" without being allowed to change anything."
+  echo
+  local stickdisk; stickdisk=$(disk_of "$STICKDEV")
+  for b in /sys/class/block/*; do
+    n=${b##*/}; case $n in loop*|ram*|zram*|sr*) continue;; esac
+    [ -f "$b/partition" ] && continue
+    gb=$(size_of "$b"); model=$(cat "$b/device/model" 2>/dev/null | tr -s ' ')
+    tag=; [ "$n" = "$stickdisk" ] && tag="  <- the Unbrick stick"
+    echo "  Disk /dev/$n: ${gb} ${model}${tag}"
+    parts=; for p in "$b"/"$n"*; do [ -f "$p/partition" ] && parts="$parts $p"; done
+    [ -n "$parts" ] || parts=$b     # no partition table: the file system fills the whole disk (common on sticks)
+    for p in $parts; do
+      pn=${p##*/}
+      id=$(blkid "/dev/$pn" 2>/dev/null)      # busybox's blkid: /dev/x: LABEL="..." UUID="..." TYPE="..."
+      t=$(echo "$id" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p'); l=$(echo "$id" | sed -n 's/.* LABEL="\([^"]*\)".*/\1/p')
+      pgb=$(size_of "$p")
+      case $t in
+        ext2|ext3|ext4) e2fsck -fn "/dev/$pn" >>"$LOG" 2>&1 && v="healthy" || v="has errors: choose 1 (Repair) to fix it";;
+        vfat) fsck.fat -n "/dev/$pn" >>"$LOG" 2>&1 && v="healthy" || v="has errors (FAT)";;
+        ntfs) ntfsfix -n "/dev/$pn" >>"$LOG" 2>&1 && v="opens fine (Windows' own chkdsk does the deep check)" || v="marked as needing a check by Windows";;
+        "") v="no file system found (empty, encrypted, or damaged)";;
+        *) v="($t: no check tool in the tiny system)";;
+      esac
+      [ "/dev/$pn" = "$STICKDEV" ] && v="the stick itself (not checked)"
+      printf '    /dev/%-12s %8s  %-6s %-14s %s\n' "$pn" "$pgb" "${t:-?}" "${l:0:14}" "$v"
+    done
+  done
+  pause
+}
+
+startup_entries() {   # read-only list of the computer's start-up entries
+  clear; echo
+  echo "  How it works: the computer's firmware keeps a short list of what it may start (\"boot entries\")."
+  echo "  This shows the list; Unbrick's boot repair (on the stick) is what changes it, after a backup."
+  echo
+  if [ ! -d /sys/firmware/efi ]; then echo "  This computer started the old way (BIOS): it has no such list."; pause; return; fi
+  efibootmgr 2>>"$LOG" | sed 's/^/    /' || echo "  The firmware would not show its list."
+  pause
+}
+
+recover_files() {
+  clear; echo
+  echo "  How it works: PhotoRec reads a disk block by block and rescues photos, documents and more by their"
+  echo "  shape, even after deleting or formatting. It only READS that disk and saves what it finds on the stick."
+  echo "  TestDisk (press t) finds partitions that went missing."
+  echo
+  local dir="$STICK/Recovered/$(date +%Y%m%d-%H%M)"
+  printf '  Press Enter to start PhotoRec, t for TestDisk, q to go back: '; read -r k
+  case $k in q|Q) return;; t|T) testdisk /log /dev/null 2>>"$LOG"; return;; esac
+  mkdir -p "$dir" && photorec /d "$dir/" 2>>"$LOG"
+  echo "  Anything found is on the stick in ${dir#$STICK/}"; pause
+}
+
+while :; do
+  clear
+  echo
+  echo "  ============================================================="
+  echo "    UNBRICK  -  tiny rescue system"
+  echo "  ============================================================="
+  echo "    Stick: ${STICKDEV:-not found}    Secure Boot: $(secure_boot)"
+  echo "    Network: $(net_status)    Kernel: $(uname -r) ($(uname -m))"
+  echo
+  echo "    1  Repair this computer (backs up first, then fixes)"
+  echo "    2  Check only (explains, changes nothing)"
+  echo "    3  Look at the disks (read-only)"
+  echo "    4  Start-up entries (read-only)"
+  echo "    5  Recover deleted files / lost partitions"
+  echo "    6  Command line"
+  echo "    7  Restart        8  Switch off"
+  echo
+  printf '  Choose 1-8: '
+  read -r c || { sleep 2; continue; }
+  case $c in
+    1) run_stick offline-repair.sh auto ;;
+    2) run_stick offline-repair.sh scan ;;
+    3) look_at_disks ;;
+    4) startup_entries ;;
+    5) recover_files ;;
+    6) clear; echo "  Command line. Type 'exit' to go back to the menu. The stick is at $STICK."; bash -l ;;
+    7) clear; echo "  Restarting."; sync; umount "$STICK" 2>/dev/null; reboot; sleep 30 ;;
+    8) clear; echo "  Switching off."; sync; umount "$STICK" 2>/dev/null; poweroff; sleep 30 ;;
+  esac
+done
