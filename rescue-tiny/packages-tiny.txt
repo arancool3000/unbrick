@@ -1,0 +1,16 @@
+# What goes into the tiny rescue system's tools file (unbrick/tiny/tools-ARCH.squashfs), with why.
+# One Debian package per line; their libraries come along automatically. Lines starting with # are notes.
+busybox-static      # the everyday commands (ls, cp, mount, vi, udhcpc...) in one small program; also our init
+bash                # Unbrick's repair scripts are written for bash
+e2fsprogs           # check and repair Linux disks (ext2/3/4); e2fsck -z keeps an undo file
+dosfstools          # check and repair FAT disks: USB sticks, SD cards and the EFI start-up partition
+ntfs-3g             # read and write Windows disks; ntfsfix clears the "not shut down properly" flag
+efibootmgr          # read and repair the computer's list of start-up entries (UEFI boot entries)
+gdisk               # read and repair GPT partition tables (sgdisk keeps a backup file)
+fdisk               # list disks and partitions
+util-linux          # blkid (what is on each partition), lsblk, wipefs --backup, fsck
+testdisk            # TestDisk finds lost partitions; PhotoRec recovers deleted files
+partclone           # copies only the used part of a disk: fast backups before risky repairs
+smartmontools       # asks a disk how healthy it is (SMART)
+python3-minimal     # small Python 3, so Unbrick's Python tools (diskguard.py and others) can run
+kmod                # loads more drivers on demand (modprobe), with the module list the build made

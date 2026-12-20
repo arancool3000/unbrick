@@ -1,0 +1,8 @@
+# busybox init, inside the tools system: set up, then the menu on the main screen (it comes back if it ends),
+# and a spare command line on the second screen (Ctrl+Alt+F2) and on the serial port if there is one.
+::sysinit:/usr/bin/busybox sh /etc/rc.tiny
+::respawn:/usr/bin/busybox cttyhack /usr/sbin/unbrick-tiny-menu
+tty2::askfirst:-/bin/bash
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/sync
+::shutdown:/bin/umount -a -r

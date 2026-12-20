@@ -1,0 +1,52 @@
+UEFI firmware (version 2024.02-2ubuntu0.10 built at 15:40:28 on Sep 23 2026)
+[=3h[=3hBdsDxe: loading Boot0001 "UEFI Non-Block Boot Device" from PciRoot(0x0)/Pci(0x2,0x0)
+BdsDxe: starting Boot0001 "UEFI Non-Block Boot Device" from PciRoot(0x0)/Pci(0x2,0x0)
+GNU GRUB  version 2.12-9+deb13u4
+/----------------------------------------------------------------------------\||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||\----------------------------------------------------------------------------/     Use the ^ and v keys to select which entry is highlighted.          
+      Press enter to boot the selected OS, `e' to edit the commands       
+      before booting or `c' for a command-line.                            *Unbrick tiny rescue system                                                  Unbrick tiny rescue system (show every message, stop at a command line fir>
+[unbrick] Unbrick tiny rescue system (arm64), kernel 6.12.117+deb13-arm64
+[unbrick] 1/5 basics: kernel folders mounted
+[unbrick] 2/5 drivers: 50 loaded for disks, USB and file systems
+[unbrick] 3/5 stick: found on /dev/vda
+[unbrick] 4/5 tools: 72 MB tools file opened
+[unbrick] 5/5 hand over: starting the Unbrick menu
+  =============================================================
+    UNBRICK  -  tiny rescue system
+  =============================================================
+    Stick: /dev/vda    Secure Boot: off (this firmware has no Secure Boot)
+    Network: no cable connection    Kernel: 6.12.117+deb13-arm64 (aarch64)
+    1  Repair this computer (backs up first, then fixes)
+    2  Check only (explains, changes nothing)
+    3  Look at the disks (read-only)
+    4  Start-up entries (read-only)
+    5  Recover deleted files / lost partitions
+    6  Command line
+    7  Restart        8  Switch off
+  Choose 1-8: 3
+  How it works: every disk the kernel found is listed; each part (partition) is opened READ-ONLY
+  and its own check tool is asked "are you damaged?" without being allowed to change anything.
+  Disk /dev/vda: 300 MB   <- the Unbrick stick
+    /dev/vda            300 MB  vfat   UNBRICK        the stick itself (not checked)
+  Disk /dev/vdb: 64 MB 
+    /dev/vdb             64 MB  ext4   HOMEDISK       has errors: choose 1 (Repair) to fix it
+  Press Enter to go back to the menu. 
+  =============================================================
+    UNBRICK  -  tiny rescue system
+  =============================================================
+    Stick: /dev/vda    Secure Boot: off (this firmware has no Secure Boot)
+    Network: no cable connection    Kernel: 6.12.117+deb13-arm64 (aarch64)
+    1  Repair this computer (backs up first, then fixes)
+    2  Check only (explains, changes nothing)
+    3  Look at the disks (read-only)
+    4  Start-up entries (read-only)
+    5  Recover deleted files / lost partitions
+    6  Command line
+    7  Restart        8  Switch off
+  Choose 1-8: 8
+  Switching off.
+The system is going down NOW!
+Sent SIGTERM to all processes
+Sent SIGKILL to all processes
+Requesting system poweroff
+[   24.628935] reboot: Power down

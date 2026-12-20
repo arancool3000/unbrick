@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs once when the tools system starts: names, temp folders, network by cable (in the background).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# busybox fills in every everyday command that no real package brought (it never replaces an existing one)
+/usr/bin/busybox --install -s /usr/bin 2>/dev/null
+hostname unbrick
+mkdir -p /tmp /run /var/log /root && chmod 1777 /tmp
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
+ip link set lo up 2>/dev/null
+# a cable connects by itself: ask each wired adapter for an address, quietly, without holding up the menu
+for n in /sys/class/net/*; do
+  i=${n##*/}; case $i in lo) continue;; esac
+  [ -d "$n/wireless" ] && continue
+  ( ip link set "$i" up && udhcpc -q -t 5 -n -i "$i" -s /usr/share/udhcpc/default.script ) >/var/log/net-$i.log 2>&1 &
+done
+exit 0

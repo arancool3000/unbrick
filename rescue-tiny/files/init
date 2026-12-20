@@ -1,0 +1,96 @@
+#!/bin/busybox sh
+# Unbrick tiny rescue OS: our own /init. The kernel runs this as the very first program (PID 1).
+# It does five jobs, in order, and says each one on the screen in one plain line:
+#   1 basics   mount the kernel's information folders (/proc, /sys) and the device folder (/dev)
+#   2 drivers  load the drivers for disks, USB sticks and file systems (listed in /etc/unbrick-modules)
+#   3 stick    find the Unbrick stick by its marker file unbrick/unbrick-stick.txt (never by name)
+#   4 tools    open the tools file (unbrick/tiny/tools-<arch>.squashfs) read-only, with a memory layer on top
+#   5 hand over  switch_root into the tools system, whose first program shows Unbrick's menu
+# If anything fails, it explains what and opens a simple command line instead of stopping dead.
+# Kernel options it understands: unbrick.wait=SECONDS (how long to look for the stick, default 20),
+#   unbrick.shell=1 (stop at a command line before handing over), unbrick.tools=PATH (another tools file).
+
+/bin/busybox --install -s /bin 2>/dev/null
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+say() { echo "[unbrick] $*"; }
+rescue_shell() {
+  say "$1"
+  say "You are in the tiny command line. Type 'reboot' to restart or 'poweroff' to switch off."
+  exec setsid cttyhack sh
+}
+
+# 1 basics
+mkdir -p /proc /sys /dev /run /tmp /mnt/stick /mnt/tools /mnt/rw /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+echo 1 > /proc/sys/kernel/printk 2>/dev/null          # keep kernel chatter off the screen
+ARCH=$(cat /etc/unbrick-arch 2>/dev/null || uname -m)
+say "Unbrick tiny rescue system ($ARCH), kernel $(uname -r)"
+say "1/5 basics: kernel folders mounted"
+
+WAIT=20; TOOLS=; WANTSHELL=
+for o in $(cat /proc/cmdline); do
+  case $o in
+    unbrick.wait=*) WAIT=${o#*=} ;;
+    unbrick.shell=1) WANTSHELL=1 ;;
+    unbrick.tools=*) TOOLS=${o#*=} ;;
+  esac
+done
+
+# 2 drivers: insmod in the order the build worked out (dependencies first). Built-in drivers need nothing.
+n=0
+while read -r m; do
+  [ -n "$m" ] && insmod "/lib/modules/$m" 2>/dev/null && n=$((n+1))
+done < /etc/unbrick-modules
+say "2/5 drivers: $n loaded for disks, USB and file systems"
+
+# 3 stick: try every disk and partition; the one with unbrick/unbrick-stick.txt is ours.
+find_stick() {
+  for b in /sys/class/block/*; do
+    d=/dev/${b##*/}
+    [ -b "$d" ] || continue
+    case ${b##*/} in loop*|ram*|zram*) continue ;; esac
+    for t in vfat exfat ext4 ntfs3 iso9660; do
+      if mount -t $t -o ro "$d" /mnt/stick 2>/dev/null; then
+        if [ -f /mnt/stick/unbrick/unbrick-stick.txt ]; then echo "$d"; return 0; fi
+        umount /mnt/stick
+        break
+      fi
+    done
+  done
+  return 1
+}
+STICKDEV=; i=0
+while [ $i -lt "$WAIT" ]; do
+  STICKDEV=$(find_stick) && break
+  [ $i = 2 ] && say "3/5 stick: waiting for the USB stick to wake up (up to $WAIT s)..."
+  sleep 1; i=$((i+1))
+done
+[ -n "$STICKDEV" ] || rescue_shell "3/5 stick: NOT FOUND. No disk has unbrick/unbrick-stick.txt. Copy all of Unbrick's files onto the stick again."
+# writable, so repairs can save their reports onto the stick (FAT sticks only; others stay read-only)
+mount -o remount,rw /mnt/stick 2>/dev/null
+say "3/5 stick: found on $STICKDEV"
+
+# 4 tools: squashfs (read-only, compressed) + tmpfs (memory) = a normal-looking writable system
+[ -n "$TOOLS" ] || TOOLS=/unbrick/tiny/tools-$ARCH.squashfs
+[ -f "/mnt/stick$TOOLS" ] || rescue_shell "4/5 tools: the tools file $TOOLS is missing on the stick."
+mount -t squashfs -o loop,ro "/mnt/stick$TOOLS" /mnt/tools || rescue_shell "4/5 tools: the tools file is damaged (could not open it). Copy it onto the stick again."
+mount -t tmpfs -o mode=0755 tmpfs /mnt/rw
+mkdir -p /mnt/rw/upper /mnt/rw/work
+mount -t overlay overlay -o lowerdir=/mnt/tools,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /newroot \
+  || rescue_shell "4/5 tools: could not combine the tools with a memory layer (overlay driver missing)."
+say "4/5 tools: $(du -m "/mnt/stick$TOOLS" | cut -f1) MB tools file opened"
+
+[ -n "$WANTSHELL" ] && { say "unbrick.shell=1: stopping here as asked. Type 'exit' to carry on."; setsid cttyhack sh; }
+
+# 5 hand over: move the mounts into the new system and make it the root
+mkdir -p /newroot/mnt/stick /newroot/run/unbrick/tools /newroot/run/unbrick/rw
+for m in proc sys dev; do mount --move /$m /newroot/$m; done
+mount --move /mnt/stick /newroot/mnt/stick
+mount --move /mnt/tools /newroot/run/unbrick/tools; mount --move /mnt/rw /newroot/run/unbrick/rw
+echo "$STICKDEV" > /newroot/run/unbrick/stick-device
+say "5/5 hand over: starting the Unbrick menu"
+exec switch_root /newroot /sbin/init
+rescue_shell "5/5 hand over failed."
