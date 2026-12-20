@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 500" role="img" aria-label="Unbrick">
+  <rect width="1600" height="500" fill="#fff"/>
+  <g transform="translate(430 130)">
+    <rect width="240" height="240" rx="56" fill="#17191C"/>
+    <g transform="scale(3.75)"><path d="M19 13 V36 a13 13 0 0 0 26 0 V27" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/><path d="M45 10 L55 25 H35 Z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></g>
+  </g>
+  <text x="730" y="240" font-family="Georgia,'Times New Roman',serif" font-size="104" font-weight="700" fill="#17191C">Unbrick</text>
+  <text x="732" y="318" font-family="Georgia,'Times New Roman',serif" font-size="40" letter-spacing="5" fill="#6b7380">Fix anything, from one stick</text>
+</svg>
