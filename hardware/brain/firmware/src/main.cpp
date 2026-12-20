@@ -4,6 +4,10 @@
 // It appears to the computer ONLY as a USB serial port (CDC) named "Unbrick Brain":
 // no keyboard, no mouse, no storage. It never types, never stores files, and its firmware
 // cannot be changed over that serial port; updating it needs BOOT held while plugging in.
+// One gap this firmware cannot close: for a moment at every power-up, before setup() runs,
+// the chip's built-in "USB JTAG/serial debug unit" is on the USB pins (with the chip's MAC as
+// its serial number) and a computer that is quick enough could reset it into update mode.
+// Only secure boot closes that (README.md, "Hardening").
 //
 // Protocol: see protocol.h. Light patterns: see patterns.cpp. Wiring: README.md.
 #include <Arduino.h>
@@ -85,9 +89,14 @@ static void handle(const Command &c) {
       strncpy(hostText, c.text, kMaxText);
       hostText[kMaxText] = '\0';
       break;
-    case CmdType::Ping:
-      hostPort.print("PONG unbrick-brain " BRAIN_FW_VERSION "\n");
+    case CmdType::Ping: {
+      // Reply only if it fits in the USB buffer right now: the core's write() waits for room
+      // with no time limit, so a computer that sends PING but never reads must not freeze the light.
+      static const char kPong[] = "PONG unbrick-brain " BRAIN_FW_VERSION "\n";
+      const size_t n = sizeof(kPong) - 1;
+      if (hostPort.availableForWrite() >= static_cast<int>(n)) hostPort.write(reinterpret_cast<const uint8_t *>(kPong), n);
       break;
+    }
     case CmdType::None:
       return;  // ignored, no reply
   }
@@ -131,6 +140,7 @@ void setup() {
   USB.manufacturerName("Unbrick");
   USB.serialNumber("0");          // fixed: the chip's unique ID is never shown to the computer
   hostPort.enableReboot(false);   // ignore the "1200 baud / DTR-RTS" tricks that reboot into the updater
+  hostPort.setTxTimeoutMs(5);     // never wait long for the USB buffer (the light comes first)
   hostPort.begin();
   USB.begin();
 
