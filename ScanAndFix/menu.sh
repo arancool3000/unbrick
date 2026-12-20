@@ -36,6 +36,8 @@ while true; do
     6  Show the last report
     7  Protect a folder now / heal it later   (works offline)
     8  Phones: iPhone and Android
+    9  ActiveRepair: keep a failing SD card alive (Pi / Linux servers)
+    c  Chromebook help
     q  Quit
 EOF
   read -r -p "  Choose: " c </dev/tty
@@ -49,6 +51,8 @@ EOF
     7) read -r -p "  p = protect a folder, h = heal it: " ph </dev/tty; read -r -p "  Folder: " fo </dev/tty
        [ "$ph" = h ] && bash "$DIR/protect-heal.sh" heal "$fo" || bash "$DIR/protect-heal.sh" protect "$fo";;
     8) bash "$DIR/phones.sh";;
+    9) read -r -p "  on / off / status: " ar </dev/tty; read -r -p "  Backup to (user@host:/path, Enter = none): " bd </dev/tty; sudo bash "$DIR/activerepair.sh" "$ar" "$bd";;
+    c|C) less "$STICK/Guide/Chromebook.md";;
     q|Q) exit 0;;
     *) echo "  Type a number from the list.";;
   esac

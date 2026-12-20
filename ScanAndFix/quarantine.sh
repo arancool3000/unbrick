@@ -13,5 +13,5 @@ say_ "    look it up: https://www.virustotal.com/gui/file/$hash"
 [ "${MODE:-ask}" = scan ] && { say_ "    (scan only: left in place)"; exit 0; }
 zip -q -j -P infected "$QDIR/${hash:0:16}.zip" "$f" && say_ "    locked in quarantine: $QDIR/${hash:0:16}.zip"
 if [ "${MODE:-ask}" = auto ]; then a=y; say_ "    (automatic: original removed, safe copy kept in quarantine)"
-else read -r -p "    Delete the original now? [y/N] " a </dev/tty; fi
+else read -r -p "    Delete the original now? [y/N] " a; fi
 if [[ $a =~ ^[yY] ]]; then rm -f "$f" && say_ "    original deleted"; else say_ "    original left in place"; fi

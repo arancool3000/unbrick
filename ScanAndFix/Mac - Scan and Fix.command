@@ -43,7 +43,7 @@ CLAM=$(command -v clamscan || ls "$STICK"/Tools/Mac/clamav/bin/clamscan 2>/dev/n
 if [ -n "$CLAM" ]; then
   "$CLAM" --database="$STICK/Tools/clamav-db" -r -i --no-summary ~ /Applications /Library 2>/dev/null | while IFS= read -r line; do
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
-    say_ "  FOUND: $sig in $f"; bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty
+    say_ "  FOUND: $sig in $f"; if [ -t 0 ] || [ -r /dev/tty -a "${MODE:-ask}" = ask ]; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty; else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
   done
   grep -q "FOUND:" "$REPORT" || say_ "  nothing found"
 else say_ "  ClamAV not found on the stick"; fi
