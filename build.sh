@@ -87,7 +87,9 @@ unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"
 cp "$DL/raspios_lite_arm64.img.xz" "$T/Pi/"
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do cp "$DL/llama-$LLAMA-bin-$b" "$T/AI/"; done
 cp "$DL"/qwen2.5-*.gguf "$T/AI/"
-rsync -a --exclude downloads --exclude .git --exclude build.sh --exclude "tests-*" --exclude .github --exclude "*.example" ./ "$MNT/"
+rsync -a --exclude downloads --exclude .git --exclude build.sh --exclude "tests-*" --exclude .github --exclude "*.example" --exclude /ventoy ./ "$MNT/"
+# hands-free repair: boot menu (8 s, SystemRescue by default) and the script SystemRescue starts by itself
+bash ventoy/install-handsfree.sh "$MNT" "systemrescue-$SYSRESC-amd64.iso" || echo "hands-free repair: not set up; the stick still works by hand"
 cp "$DL/Unbrick.exe" "$MNT/"; (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-Mac.zip")
 if [ -s "$DL/Unbrick-mac-intel.zip" ]; then (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-mac-intel.zip"); fi   # "Unbrick (Intel Mac).app"
 echo "$SIZE" > "$MNT/stick-size.txt"
