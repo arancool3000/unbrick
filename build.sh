@@ -57,7 +57,7 @@ lsblk "$DEV"; read -r -p "EVERYTHING on $DEV will be erased. Type ERASE to conti
 
 tar -xzf "$DL/ventoy-$VENTOY-linux.tar.gz" -C "$DL"
 # "yes" dies of a broken pipe when Ventoy stops reading; that is not a failure, so judge Ventoy by its own exit code
-(set +o pipefail; cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I "$DEV"; exit ${PIPESTATUS[1]}) || { echo "Ventoy install failed"; exit 1; }
+(set +o pipefail; cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I -L Unbrick "$DEV"; exit ${PIPESTATUS[1]}) || { echo "Ventoy install failed"; exit 1; }
 sleep 3; MNT=$(mktemp -d); P1="${DEV}1"; [ -b "$P1" ] || P1="${DEV}p1"
 mount "$P1" "$MNT" 2>/dev/null || mount.exfat-fuse "$P1" "$MNT" || { echo "cannot open the stick (install exfat-fuse)"; exit 1; }
 cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d "$MNT/"
@@ -82,7 +82,7 @@ unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"
 cp "$DL/raspios_lite_arm64.img.xz" "$T/Pi/"
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do cp "$DL/llama-$LLAMA-bin-$b" "$T/AI/"; done
 cp "$DL"/qwen2.5-*.gguf "$T/AI/"
-rsync -a --exclude downloads --exclude .git ./ "$MNT/"
+rsync -a --exclude downloads --exclude .git --exclude build.sh --exclude "tests-*" --exclude .github --exclude "*.example" ./ "$MNT/"
 cp "$DL/Unbrick.exe" "$MNT/"; (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-Mac.zip")
 echo "$SIZE" > "$MNT/stick-size.txt"
 sync; umount "$MNT"
