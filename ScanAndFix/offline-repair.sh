@@ -22,7 +22,7 @@ if [ -z "${UNBRICK_NS:-}" ] && unshare --mount true 2>/dev/null; then
   export UNBRICK_NS=1
   exec unshare --mount --propagation private bash "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" "$@"
 fi
-MODE=${MODE:-auto}; case $MODE in auto|scan) ;; *) MODE=auto;; esac
+MODE=${MODE:-auto}; case $MODE in auto|scan) ;; *) MODE=scan;; esac   # anything unexpected: check only, never repair
 STICK=${STICK:-$(cd "$(dirname "$0")/.." && pwd)}
 SELF="$STICK/ScanAndFix/offline-repair.sh"
 STAMP=$(date +%F_%H%M%S)
@@ -36,8 +36,9 @@ exec 2>>"$LOG"            # technical messages go to the log file, never onto th
 SUMMARY=""
 
 # ---------- screen and report ----------
-say()   { printf '  %s\n' "$*"; printf '  %s\n' "$*" >> "$REPORT"; }
-quiet() { printf '  %s\n' "$*" >> "$REPORT"; }                 # report only
+clean() { printf '%s' "$*" | tr -d '\000-\010\013-\037\177'; }   # no terminal control codes from names on the disks
+say()   { local l; l=$(clean "$*"); printf '  %s\n' "$l"; printf '  %s\n' "$l" >> "$REPORT"; }
+quiet() { printf '  %s\n' "$(clean "$*")" >> "$REPORT"; }                 # report only
 step()  { printf '\n%s\n' "$*"; printf '\n%s\n' "$*" >> "$REPORT"; }
 done_() { SUMMARY="$SUMMARY
   - $*"; }
@@ -99,11 +100,12 @@ cat <<'EOF'
   ==============================================
 EOF
 
-machine_tag() { cat /sys/class/dmi/id/product_uuid /sys/class/dmi/id/board_serial 2>/dev/null | sha256sum | cut -c1-12; }
+machine_tag() { { cat /sys/class/dmi/id/product_uuid /sys/class/dmi/id/board_serial; lsblk -dnro SERIAL,SIZE -e 7,11; } 2>/dev/null | sha256sum | cut -c1-12; }
 MARK="$STICK/Reports/.offline-last-run"
 if [ "${HANDSFREE:-0}" = 1 ]; then
   # Stop a repair loop: a stick left in means the computer starts Unbrick again after the restart.
   now=$(date +%s); read -r last tag < "$MARK" 2>/dev/null
+  case $last in ""|*[!0-9]*) last="";; esac   # only a plain number (the file is read as arithmetic below)
   if [ -n "$last" ] && [ "$tag" = "$(machine_tag)" ] && [ $((now - last)) -ge 0 ] && [ $((now - last)) -lt 1200 ]; then
     echo
     echo "  Unbrick already repaired this computer a few minutes ago."
@@ -165,15 +167,18 @@ for dev in $LIST; do say "found $dev: $(size_of "$dev"), $(fstype "$dev")"; done
 
 # ---------- 2. check file systems ----------
 step "Step 2 of 5: Checking each disk for errors (a big disk can take a few minutes)"
-HIBERNATED=" "; NTFS_FIXED=" "
+HIBERNATED=" "; NTFS_FIXED=" "; NTFS_RO=" "   # NTFS_RO: Windows disks only looked at (state unknown)
 check_fs() {   # $1 dev, $2 type. Repairs only in automatic mode, only on healthy disks, never while mounted.
-  local dev=$1 t=$2 rc can=yes
+  local dev=$1 t=$2 rc can=yes tool=""
+  case $t in ext2|ext3|ext4) tool=e2fsck;; xfs) tool=xfs_repair;; btrfs) tool=btrfs;; vfat) tool=fsck.fat;; esac
+  if [ -n "$tool" ] && ! command -v "$tool" >/dev/null; then say "$dev: $t could not be checked (the checking tool is missing here)"; return; fi
   [ "$MODE" = auto ] || can=no
   if disk_failing "$dev"; then can=no; fi
   case $t in
     ext2|ext3|ext4)
       logrun e2fsck -f -n "$dev"; rc=$?
       [ $rc -eq 0 ] && { say "$dev: no errors"; return; }
+      [ $rc -ge 8 ] && { say "$dev: could not be checked here (it may be in use); left as it is"; return; }
       if [ $can = no ]; then say "$dev: has errors (not repaired$([ "$MODE" = scan ] && echo ': check only'))"; done_ "$dev has file system errors"; return; fi
       say "$dev: has errors, repairing..."
       logrun e2fsck -f -p "$dev"; rc=$?
@@ -203,15 +208,23 @@ check_fs() {   # $1 dev, $2 type. Repairs only in automatic mode, only on health
       logrun fsck.fat -a -w "$dev"; logrun fsck.fat -n "$dev"
       [ $? -eq 0 ] && { say "$dev: repaired"; done_ "Repaired the file system on $dev"; } || { say "$dev: some errors remain"; done_ "$dev: repair incomplete"; };;
     ntfs)
-      rc=0; command -v ntfs-3g.probe >/dev/null && { logrun ntfs-3g.probe --readwrite "$dev"; rc=$?; }
+      # ntfsfix writes even to a hibernated Windows (it empties the journal), so it only ever runs when the probe
+      # positively says "not hibernated, just marked unclean or damaged"
+      if ! command -v ntfs-3g.probe >/dev/null; then NTFS_RO="$NTFS_RO$dev "
+        say "$dev: Windows disk; its state can't be checked here, so Unbrick only looks at it"; return; fi
+      logrun ntfs-3g.probe --readwrite "$dev"; rc=$?
       case $rc in
         0)  say "$dev: no errors flagged";;
         14) HIBERNATED="$HIBERNATED$dev "
             say "$dev: Windows is hibernated or used Fast Startup. Unbrick only looks at it, so open work isn't lost.";;
-        *)  if [ $can = no ]; then say "$dev: marked as damaged (not repaired)"; done_ "$dev (Windows disk) is marked damaged"; return; fi
+        13|15)
+            if [ $can = no ]; then NTFS_RO="$NTFS_RO$dev "; say "$dev: marked as damaged (not repaired)"; done_ "$dev (Windows disk) is marked damaged"; return; fi
             if logrun ntfsfix "$dev"; then NTFS_FIXED="$NTFS_FIXED$dev "; say "$dev: error flag cleared; Windows will check this disk fully at its next start"
               done_ "Cleared the error state on $dev (Windows checks it at next start: let it finish)"
-            else say "$dev: could not be fixed from here. In Hiren's, run: chkdsk X: /f (X = this disk's letter)"; done_ "$dev: needs chkdsk in Hiren's"; fi;;
+            else NTFS_RO="$NTFS_RO$dev "; say "$dev: could not be fixed from here. In Hiren's, run: chkdsk X: /f (X = this disk's letter)"; done_ "$dev: needs chkdsk in Hiren's"; fi;;
+        *)  NTFS_RO="$NTFS_RO$dev "
+            say "$dev: Windows disk that can't be opened safely for repair (it may be in use); Unbrick only looks at it"
+            done_ "$dev (Windows disk): only checked; if Windows won't start, run chkdsk X: /f in Hiren's";;
       esac;;
     *) say "$dev: $t (no check needed)";;
   esac
@@ -236,9 +249,10 @@ n=0
 ro_mount() {   # $1 dev, $2 type, $3 dir, [$4 btrfs subvolume]: read-only, and never replays journals
   case $2 in
     ntfs)      ntfs-3g -o ro "$1" "$3" || mount -t ntfs3 -o ro "$1" "$3";;
-    ext3|ext4) mount -o ro,noload "$1" "$3" || mount -o ro "$1" "$3";;
-    xfs)       mount -o ro,norecovery "$1" "$3";;
-    btrfs)     mount -o ro${4:+,subvol=$4} "$1" "$3";;
+    ext3|ext4) mount -t "$2" -o ro,noload "$1" "$3";;
+    xfs)       mount -t xfs -o ro,norecovery "$1" "$3";;
+    btrfs)     mount -t btrfs -o ro,rescue=nologreplay${4:+,subvol=$4} "$1" "$3" || mount -t btrfs -o ro,nologreplay${4:+,subvol=$4} "$1" "$3";;
+    f2fs)      mount -t f2fs -o ro,norecovery "$1" "$3";;
     *)         mount -o ro "$1" "$3";;
   esac
 }
@@ -324,8 +338,9 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
   n=$((n+1)); T="$WORK/linux$n"; mkdir -p "$T"
   { [ "$MODE" = scan ] || disk_failing "$dev"; } && rw=ro
   opts=$rw${sv:+,subvol=$sv}
-  if ! mount -o "$opts" "$dev" "$T"; then say "$dev: could not be opened. Skipped."; done_ "$dev: Linux could not be opened"; return; fi
-  H=$(head -n1 "$T/etc/hostname" 2>/dev/null | tr -cd 'A-Za-z0-9._-'); H=${H:-linux}
+  if [ $rw = ro ]; then ro_mount "$dev" "$t" "$T" "$sv"; else mount -o "$opts" "$dev" "$T"; fi
+  if [ $? != 0 ]; then say "$dev: could not be opened. Skipped."; done_ "$dev: Linux could not be opened"; return; fi
+  H=$(head -n1 "$T/etc/hostname" 2>/dev/null | tr -cd 'A-Za-z0-9._-' | sed 's/^[.-]*//'); H=${H:-linux}
   say "Linux \"$H\" on $dev opened$([ $rw = ro ] && echo ' (look only)')"
   # its other parts listed in its own fstab: /usr, /var, /boot and the EFI partition
   for want in /usr /var /boot /efi /boot/efi /boot/firmware; do
@@ -338,7 +353,8 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
     is_stick "$dev2" && continue
     sub=$(printf '%s' "$fopts" | tr ',' '\n' | sed -n 's/^subvol=//p' | head -1)
     [ -d "$T$mp" ] || { [ $rw = rw ] && mkdir -p "$T$mp"; }
-    mount -o "$rw${sub:+,subvol=$sub}" "$dev2" "$T$mp" && quiet "  $mp opened from $dev2" || say "  $mp ($dev2) could not be opened"
+    if [ $rw = ro ] || disk_failing "$dev2"; then ro_mount "$dev2" "$(fstype "$dev2")" "$T$mp" "$sub"; else mount -o "rw${sub:+,subvol=$sub}" "$dev2" "$T$mp"; fi \
+      && quiet "  $mp opened from $dev2" || say "  $mp ($dev2) could not be opened"
   done
   # what a running system needs: devices, processes, kernel info; a private /run; the stick at /run/unbrick
   for d in dev proc sys run; do [ -d "$T/$d" ] || { [ $rw = rw ] && mkdir -p "$T/$d"; }; done
@@ -456,12 +472,12 @@ done
 # ---------- 5. Windows ----------
 step "Step 5 of 5: Repairing Windows"
 [ -z "$WINDOWS" ] && say "(no Windows on this computer)"
-CLAMSCAN=""; CLAMDB=""
+CLAMSCAN=""; CLAMDB=()
 setup_clam() {
   local pc="$STICK/Tools/Linux/clamav-$(uname -m)"
   if [ -x "$pc/bin/clamscan" ]; then CLAMSCAN="$pc/bin/clamscan"; export LD_LIBRARY_PATH="$pc/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" CVD_CERTS_DIR="$pc/etc/certs"
   elif command -v clamscan >/dev/null; then CLAMSCAN=$(command -v clamscan); fi
-  [ -d "$STICK/Tools/clamav-db" ] && [ -n "$(ls "$STICK/Tools/clamav-db" 2>/dev/null)" ] && CLAMDB="--database=$STICK/Tools/clamav-db"
+  [ -d "$STICK/Tools/clamav-db" ] && [ -n "$(ls "$STICK/Tools/clamav-db" 2>/dev/null)" ] && CLAMDB=("--database=$STICK/Tools/clamav-db")
 }
 lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 quarantine_win() {   # $1 file, $2 virus name, $3 Windows root, $4 rw|ro. Lock a copy away; remove the original only when safe.
@@ -489,7 +505,7 @@ repair_windows() {   # $1 dev
   local -a targets
   n=$((n+1)); W="$WORK/win$n"; mkdir -p "$W"
   WIN_REMOVED=0; WIN_LEFT=0
-  case "$HIBERNATED" in *" $dev "*) rw=ro;; esac
+  case "$HIBERNATED$NTFS_RO" in *" $dev "*) rw=ro;; esac
   { [ "$MODE" = scan ] || disk_failing "$dev"; } && rw=ro
   # the task's ntfsfix step: clears the "damaged" mark so Windows runs its own full check (chkdsk) at next start
   if [ $rw = rw ]; then case "$NTFS_FIXED" in *" $dev "*) ;; *)
@@ -498,31 +514,51 @@ repair_windows() {   # $1 dev
   if ! ntfs-3g -o "$rw" "$dev" "$W"; then
     rw=ro; ntfs-3g -o ro "$dev" "$W" || { say "Windows on $dev could not be opened. Repair it in Hiren's (chkdsk X: /f)."; done_ "Windows on $dev: could not be opened"; return; }
   fi
+  # ntfs-3g quietly falls back to read-only (for example on a hibernated Windows): go by what it really did
+  case ",$(findmnt -n -o OPTIONS --target "$W" | head -1)," in *,ro,*) rw=ro;; esac
   say "Windows on $dev opened$([ $rw = ro ] && echo ' (look only)')"
   [ -f "$W/Windows/WinSxS/pending.xml" ] && { say "  Windows was in the middle of installing updates."; done_ "Windows on $dev: unfinished updates (in Hiren's: dism /image:X:\\ /cleanup-image /revertpendingactions)"; }
 
   # viruses
   setup_clam
   if [ -z "$CLAMSCAN" ]; then say "  No virus scanner on this stick for $(uname -m): virus check skipped."
-  elif [ -z "$CLAMDB" ] && [ "${CLAMSCAN#$STICK}" != "$CLAMSCAN" ]; then say "  No virus definitions on the stick (run Prepare or build.sh with internet): virus check skipped."
+  elif [ ${#CLAMDB[@]} = 0 ] && [ "${CLAMSCAN#$STICK}" != "$CLAMSCAN" ]; then say "  No virus definitions on the stick (run Prepare or build.sh with internet): virus check skipped."
   else
     targets=()
     if [ "${FULLSCAN:-0}" = 1 ]; then targets=("$W")
     else for d in Users ProgramData Windows/Temp Windows/System32/Tasks; do [ -d "$W/$d" ] && targets+=("$W/$d"); done; fi
     say "  Scanning for viruses (where they usually hide$( [ "${FULLSCAN:-0}" = 1 ] && echo ': whole disk' )). This can take a while..."
     tmp="$WORK/clam$n.txt"; errs="$WORK/clam$n.err"
-    if [ ${#targets[@]} -gt 0 ]; then "$CLAMSCAN" $CLAMDB -r -i --no-summary "${targets[@]}" > "$tmp" 2> "$errs"; rc=$?; else : > "$tmp"; rc=0; fi
+    if [ ${#targets[@]} -gt 0 ]; then "$CLAMSCAN" "${CLAMDB[@]}" -r -i --no-summary "${targets[@]}" > "$tmp" 2> "$errs"; rc=$?; else : > "$tmp"; rc=0; fi
     cat "$errs" >> "$LOG"
+    # The scanner prints file names as they are, so a name with a line break in it could pass off another file
+    # (even one outside Windows) as the infected one. Keep only names inside this Windows disk that exist, then
+    # scan exactly those again and act only on what that second scan confirms.
+    : > "$tmp.cand"
+    while IFS= read -r line; do
+      case $line in *" FOUND") ;; *) continue;; esac
+      f=${line%: *}
+      case $f in "$W"/*) ;; *) continue;; esac
+      [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\n' "$f" >> "$tmp.cand"
+    done < "$tmp"
+    if [ -s "$tmp.cand" ]; then "$CLAMSCAN" "${CLAMDB[@]}" -i --no-summary --file-list="$tmp.cand" > "$tmp.2" 2>> "$LOG"; else : > "$tmp.2"; fi
     while IFS= read -r line; do
       case $line in *" FOUND") ;; *) continue;; esac
       f=${line%: *}; sig=${line##*: }; sig=${sig% FOUND}
-      [ -f "$f" ] || continue
+      grep -q -x -F -e "$f" "$tmp.cand" || continue
       found=$((found+1))
       quarantine_win "$f" "$sig" "$W" "$rw"
-    done < "$tmp"
+    done < "$tmp.2"
     if [ $rc -ge 2 ] && [ $found = 0 ] && grep -q -i -E 'database|cvd|cld|Can.t initialize' "$errs"; then
       say "  The virus scanner could not start (its definitions are missing or damaged): virus check skipped."
       done_ "Windows on $dev: virus check could not run (update the definitions with Prepare or build.sh)"
+    fi
+    flagged=$(grep -c ' FOUND$' "$tmp"); [ "$flagged" -gt 0 ] || flagged=0
+    if [ $rc -ge 2 ] && [ $found = 0 ] && grep -q -i -E 'database|cvd|cld|Can.t initialize' "$errs"; then :
+    elif [ $found -lt $flagged ] || { [ $found = 0 ] && [ $rc = 1 ]; }; then
+      say "  The scanner also flagged files whose names Unbrick can't handle safely; they were left in place."
+      say "  Scan again with Microsoft Defender in Windows."
+      done_ "Windows on $dev: $found virus(es) handled, others left in place (scan with Microsoft Defender in Windows)"
     elif [ $found = 0 ]; then say "  No viruses found."
     else done_ "Windows on $dev: $found virus(es) found, $WIN_REMOVED removed, $WIN_LEFT left in place (locked copies in Quarantine)"; fi
   fi

@@ -12,7 +12,8 @@ has_unbrick() { [ -f "$1/ScanAndFix/offline-repair.sh" ]; }
 try_dev() {   # mount one candidate (or reuse where it is already mounted) and keep it if it is the stick
   local d=$1 at
   [ -b "$d" ] || return 1
-  at=$(findmnt -n -o TARGET -S "$d" | head -1)
+  # reuse a mount, but not SystemRescue's own short-lived one (/var/autorun/mnt: it unmounts that right after copying us)
+  at=$(findmnt -n -o TARGET -S "$d" | grep -v '^/var/autorun/' | head -1)
   if [ -n "$at" ] && has_unbrick "$at"; then STICK=$at; return 0; fi
   mkdir -p "$M"; mountpoint -q "$M" && umount "$M"
   mount -o ro "$d" "$M" || return 1          # look first without changing anything
@@ -41,7 +42,12 @@ if has_unbrick "$here"; then STICK=$here; fi
 [ -z "$STICK" ] && try_dev /dev/mapper/VentoyPart
 [ -z "$STICK" ] && make_ventoypart && try_dev /dev/mapper/VentoyPart
 if [ -z "$STICK" ]; then
-  for d in $(blkid -o device -t LABEL=Unbrick) $(blkid -o device -t TYPE=exfat); do try_dev "$d" && break; done
+  # the stick's label first; any other exFAT partition only if it is on a USB drive (never run scripts found on the
+  # computer's own disks)
+  for d in $(blkid -o device -t LABEL=Unbrick) $(blkid -o device -t TYPE=exfat); do
+    case " $(lsblk -nso TRAN "$d" | tr -d ' ' | tr '\n' ' ') " in *" usb "*) ;; *) [ "$(blkid -o value -s LABEL "$d")" = Unbrick ] || continue;; esac
+    try_dev "$d" && break
+  done
 fi
 
 if [ -z "$STICK" ]; then
