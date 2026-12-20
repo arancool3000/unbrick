@@ -54,6 +54,9 @@ if (-not (Test-Connection 1.1.1.1 -Count 1 -Quiet -ErrorAction SilentlyContinue)
   if (Ask "  Reset the network settings (Winsock, DNS cache, IP)?") { netsh winsock reset | Out-Null; ipconfig /flushdns | Out-Null; ipconfig /release | Out-Null; ipconfig /renew | Out-Null; Say "  network reset (restart to finish)" } }
 else { Say "  internet OK" }
 
+& (Join-Path $PSScriptRoot 'notification-spam.ps1') -Mode $Mode -Report $Report
+& (Join-Path $PSScriptRoot 'ransomware.ps1') -Mode $Mode -Report $Report
+
 Say "`n[7/7] Virus scan (ClamAV + Microsoft Defender)"
 $clam = Join-Path $Stick 'Tools\Windows\clamav'
 $db   = Join-Path $Stick 'Tools\clamav-db'
