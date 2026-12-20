@@ -440,6 +440,48 @@ class Pieces(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class Hardening(unittest.TestCase):
+    """Found by the independent check: hostile files must not hang it, and more ways of
+    writing a name, phone number or MAC address must not leak."""
+
+    def test_hostile_input_is_fast(self):
+        import time
+        n = 30000
+        sp = " " * n
+        hostile = [" " * n + "x", "SSID: " + sp + "x" + sp, "password: x" + sp + "y" + sp,
+                   "Host Name: " + sp, "x" + sp + "y" + sp + "Infra", "\t" * n + "x",
+                   "a" * n + "@" + "b." * n, "1." * n, "=== Scan & Fix: " + "a, " * n,
+                   "eyJ-" + "x" * 36 * (n // 36), "1-+" * n, ("+1" + "1" * 30 + " ") * 1000,
+                   "a.b-c_d " * n, ": " * n, "a=" * n, "\\" * n]
+        for text in hostile:
+            start = time.time()
+            clean(text)
+            self.assertLess(time.time() - start, 5, repr(text[:30]))
+
+    def test_more_name_and_number_formats(self):
+        text = "\n".join([
+            "   Host Name . . . . . . . . . . . . : ZOLTAN-DESKTOP9",
+            "   Physical Address. . . . . . . . . : 3C-22-FB-9A-41-7E",
+            "   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-2A-3B-4C-5D-3C-22-FB-9A-41-7E",
+            '    | |   "IOMACAddress" = <3c22fb9a417e>',
+            "Apple ID: zk1987",
+            "Mobile: 07700 900111",
+            "Tel: 020 7946 0958",
+            "call +44 7700 900123 or +1 (555) 123-4567 or +447700900124",
+            "card 4539 1488 0343 6467, IBAN DE89 3704 0044 0532 0130 00",
+            "[zk@fedora-box ~]$ ls",
+            "zk@kovacs-mbp ~ % ls"])
+        out = clean(text)
+        for s in ("ZOLTAN-DESKTOP9", "3C-22-FB", "3c22fb9a417e", "2A-3B-4C-5D", "zk1987", "900111",
+                  "7946", "900123", "123-4567", "900124", "4539", "DE89", "fedora-box", "kovacs-mbp"):
+            self.assertNotIn(s, out, s)
+
+    def test_not_mistaken_for_phone_or_card(self):
+        txt = ("Sat, 20 Dec 2026 14:05:01 +1000 2026, 14:05 +0530, delta +10485760 bytes, @@ -1,5 +12,10 @@, "
+               "kernel 6.8.0-49 +2 more, uuid 1234-5678-9012-3456, Phone: iPhone 14 detected, Telephony: on")
+        self.assertEqual(clean(txt), txt)
+
+
 class CommandLine(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -479,6 +521,18 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         with open(self.rep) as fh:
             self.assertEqual(fh.read(), LINUX_REPORT)
+
+    def test_output_folder_and_part_file(self):
+        part = os.path.join(self.d, "safe.txt.part")
+        with open(part, "w") as fh:
+            fh.write("someone's file")
+        p = self.run_cli(self.rep, "-o", self.d, "--force", "--no-system")
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(len(p.stderr.decode().strip().splitlines()), 1)
+        self.assertEqual(self.run_cli(self.rep, "-o", os.path.join(self.d, "safe.txt"), "--no-system").returncode, 0)
+        with open(part) as fh:
+            self.assertEqual(fh.read(), "someone's file")     # a file next to the output is never touched
+        self.assertEqual(sorted(os.listdir(self.d)), ["report.txt", "safe.txt", "safe.txt.part"])
 
     def test_plain_errors(self):
         for args in (["/no/such/report.txt"], [], ["a", "b", "c"]):
@@ -566,6 +620,27 @@ class SafeReportScript(unittest.TestCase):
                 body = fh.read()
             for s in secrets:
                 self.assertNotIn(s, body, s)
+
+    def test_basic_fallback_odd_words_and_case(self):
+        with open(os.path.join(self.stick, "ai-private-words.txt"), "w") as fh:
+            fh.write("C++ team\nfoo(bar\nKowalski\r\n")
+        rep = os.path.join(self.stick, "Reports", "DESKTOP-7QK2M9L-2026-12-21_0900.txt")
+        with open(rep, "w") as fh:
+            fh.write(WINDOWS_REPORT + "\nC++ team, foo(bar, KOWALSKI, desktop-7qk2m9l\n")
+        p = self.run_sh(rep, env={"UNBRICK_NO_PYTHON": "1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(p.stdout.decode().strip()) as fh:
+            body = fh.read()
+        for s in ("C++ team", "foo(bar", "KOWALSKI", "Kowalski", "desktop-7qk2m9l"):
+            self.assertNotIn(s, body, s)
+
+    def test_report_name_starting_with_dash(self):
+        rep = os.path.join(self.stick, "-odd.txt")
+        shutil.copy(self.rep, rep)
+        p = subprocess.run([BASH, os.path.join("ScanAndFix", "ai-safe-report.sh"), "-odd.txt"], cwd=self.stick,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.isfile(p.stdout.decode().strip()))
 
     def test_no_report(self):
         os.remove(self.rep)

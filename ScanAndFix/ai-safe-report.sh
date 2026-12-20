@@ -16,6 +16,7 @@ REPORT="${1:-}"
 if [ -z "$REPORT" ]; then
   REPORT=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -E -- '-ai\.txt$' | head -1)
 fi
+case "$REPORT" in -*) REPORT="./$REPORT";; esac     # a name starting with "-" is not an option
 [ -n "$REPORT" ] && [ -f "$REPORT" ] || { say "No scan report found. Run the Scan and Fix tool first."; exit 1; }
 
 # already a cleaned copy: nothing to do
@@ -50,7 +51,7 @@ if [ -n "$PY" ]; then
   fi
 else
   # Basic clean (no Python). Cruder than redact.py: it hides whole paths under home folders.
-  esc() { printf '%s' "$1" | sed -e 's/[]\/$*.^[|]/\\&/g'; }
+  esc() { printf '%s' "$1" | sed -e 's/[]\/$*.^[|+?(){}]/\\&/g'; }      # literal text in an -E pattern
   hosts=$( { hostname 2>/dev/null; hostname -s 2>/dev/null; scutil --get ComputerName 2>/dev/null
              scutil --get LocalHostName 2>/dev/null; echo "$base" | sed -n -E 's/^(.+)-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4,6}(-ai)?$/\1/p'
              sed -n -E 's/^=== Scan & Fix: (.*), .* ===.*$/\1/p' "$REPORT"; } 2>/dev/null | sort -u)
@@ -58,11 +59,14 @@ else
              grep -o -E '(/Users|/home|/media)/[^/ :]+' "$REPORT" | sed -E 's#^/(Users|home|media)/##'
              sed -n -E 's/^(.+):802-11-wireless$/\1/p; s/.*wifi[ ]+connected[ ]+(.+)$/\1/p
                         s/^[[:space:]]*(SSID|Profile|Current Wi-Fi Network)[ ]*:[ ]*(.+)$/\2/p' "$REPORT"
+             sed -n -E 's/^[[:space:]]*(Host Name|Computer Name|ComputerName|Device name|Registered Owner|Full Name|Real Name)[ .]*[:=][[:space:]]*(.+)$/\2/p
+                        s/.*ESSID:"([^"]+)".*/\1/p' "$REPORT"
              echo "$hosts"
+             echo "$hosts" | sed -n -E 's/^([A-Za-z]{3,})-(MacBook|iMac|Mac|MBP|MBA|PC|Laptop|Desktop).*/\1/p'   # Jane-PC -> Jane
              echo "$hosts" | sed -E "s/('|’)//g; s/ /-/g"                     # Jane's MacBook Pro -> Janes-MacBook-Pro
              echo "$hosts" | sed -n -E "s/^([^ ]+)('|’)s .*/\1/p"              # -> Jane
              [ -f "$STICK/ai-private-words.txt" ] && grep -v '^#' "$STICK/ai-private-words.txt"
-           } 2>/dev/null | grep -v -x -i -E 'root|admin|pi|shared|public|guest|localhost|raspberrypi|ubuntu|imac|macbook-pro|macbook-air' \
+           } 2>/dev/null | tr -d '\r' | sed -E 's/[[:space:]]+$//' | grep -v -x -i -E 'root|admin|pi|shared|public|guest|localhost|raspberrypi|ubuntu|imac|macbook-pro|macbook-air' \
              | awk 'length($0) >= 3' | sort -u | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-)
   script=$(mktemp "${TMPDIR:-/tmp}/unbrick-redact.XXXXXX") || { say "Could not make a private copy. Nothing was sent."; exit 1; }
   {
@@ -85,7 +89,7 @@ else
     echo 's/(wifi[ ]+connected[ ]+).*/\1[WIFI]/'
     echo "s/(connected to )'[^']*'/\\1'[WIFI]'/"
     echo 's/^([ *]*\[MAC\][ ]+)[^ ].*[^ ]([ ]+Infra )/\1[WIFI]\2/'
-    echo "$words" | while IFS= read -r w; do [ -n "$w" ] && echo "s/$(esc "$w")/[PRIVATE]/g"; done
+    echo "$words" | while IFS= read -r w; do [ -n "$w" ] && echo "s/$(esc "$w")/[PRIVATE]/gI"; done   # I: any case
   } > "$script"
   # Wi-Fi names listed under a heading (system_profiler, networksetup -listpreferredwirelessnetworks)
   wifi_blocks='{ line = $0; ind = match(line, /[^ \t]/) - 1 }

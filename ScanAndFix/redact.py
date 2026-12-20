@@ -150,7 +150,7 @@ KNOWN_TOKEN_RE = re.compile(r"""(?x)
   | \beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}   # JWT
 """)
 SECRET_LABEL_RE = re.compile(r"""(?ix)
-    (?P<label>\b[\w.-]*?(?:
+    (?P<label>\b[\w.-]{0,40}?(?:
         api[_-]?key | apikey | access[_-]?key(?:[_-]?id)? | secret(?:[_-]?(?:access[_-]?)?key)?
       | client[_-]?secret | (?:auth|access|refresh|id|bearer|session|csrf|api)[_-]?token
       | token | session[_-]?(?:id|key) | passw(?:or)?d | passwd | passphrase | pwd | psk
@@ -160,12 +160,12 @@ SECRET_LABEL_RE = re.compile(r"""(?ix)
 # whole-line passwords that may contain spaces (netsh "Key Content : two words")
 LINE_PASSWORD_RE = re.compile(
     r"(?im)^(?P<label>[ \t]*(?:key content|password|passphrase|wi-?fi password|wpa password|psk)[ \t]*[:=][ \t]*)"
-    r"(?P<val>\S[^\n]*?)[ \t]*$")
+    r"(?P<val>\S(?:[^\n]*\S)?)[ \t]*$")
 HEADER_SECRET_RE = re.compile(
     r"(?im)\b(?P<label>authorization|proxy-authorization|x-api-key|api-key|x-auth-token|cookie|set-cookie)"
     r"(?P<sep>[ \t]*:[ \t]*)(?P<val>[^\r\n\"']+)")
 BEARER_RE = re.compile(r"(?i)\b(bearer|basic|token)([ \t]+)([A-Za-z0-9._~+/-]{16,}=*)")
-URL_CRED_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
+URL_CRED_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)([^/\s:@]+):([^/\s@]+)@")
 URL_QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:token|key|api_key|apikey|access_token|auth|sig|signature|password|secret|code)=)([^&\s\"'#]+)")
 EMAIL_RE = re.compile(r"(?<![\w.+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,24}))(?![\w-])")
@@ -190,14 +190,27 @@ NAME_LABEL_RE = re.compile(r"""(?imx)
     ^(?P<label>[ \t]*(?P<key>computer[ ]?name|local[ ]?host[ ]?name|host[ ]?name|static[ ]hostname
       |pretty[ ]hostname|transient[ ]hostname|device[ ]?name|bluetooth[ ]name|registered[ ]?owner
       |registered[ ]?organi[sz]ation|full[ ]?name|real[ ]?name|owner|user[ ]?name|account[ ]name
-      |logged[ -]?in[ ]user|current[ ]user|logon[ ]server|phone[ ]?number|mobile[ ]number)
-    [ \t]*(?:=|:)[ \t]*)(?P<val>[^\n]*?)[ \t]*$""")
-SCAN_HEADER_RE = re.compile(r"(?m)^=== Scan & Fix: (?P<val>.+?), [^\n]* ===[ \t]*$")
+      |logged[ -]?in[ ]user|current[ ]user|logon[ ]server|apple[ ]?id
+      |(?:phone|mobile|cell|tel|telephone)(?:[ ]?(?:number|no\.?))?)
+    (?:[ \t]*\.)*[ \t]*(?:=|:)[ \t]*)(?P<val>(?:\S(?:[^\n]*\S)?)?)[ \t]*$""")
+# a phone number in free text, written the international way (+44 7700 900123)
+PHONE_RE = re.compile(r"(?<![\w+])\+[1-9]\d{0,2}(?:(?:[ .-]?\(\d{1,4}\)\d{0,8})?(?:[ .-]\d{1,8}){1,6}|\d{7,12})(?![\w.-]?\d)")
+PHONE_VALUE_RE = re.compile(r"^\+?[\d ().-]{7,24}$")
+# a MAC address without separators, after a label (ioreg "IOMACAddress" = <3c22fb9a417e>)
+LABELLED_MAC_RE = re.compile(
+    r"(?i)(?P<label>\b(?:IOMACAddress|MAC[ _-]?Address|HWaddr|lladdr|Physical Address)\b\"?(?:[ \t]*\.)*[ \t]*[:=]?[ \t]*<?)"
+    r"(?P<val>[0-9A-Fa-f]{12})(?![0-9A-Za-z])")
+# DHCPv6 DUID (holds the MAC address)
+DUID_RE = re.compile(r"(?i)(?P<label>\bDUID\b(?:[ \t]*\.)*[ \t]*[:=][ \t]*)(?P<val>[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5,})")
+# card numbers written in groups (checked with the Luhn sum) and IBANs (checked with mod 97)
+CARD_RE = re.compile(r"(?<![\w-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{5})(?![\w-])")
+IBAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Za-z0-9])")
+SCAN_HEADER_RE = re.compile(r"(?m)^=== Scan & Fix: (?P<val>[^\n]{1,120}?), [^\n]{0,200} ===[ \t]*$")
 UNAME_RE = re.compile(r"(?m)^[ \t]*(?:Linux|Darwin|FreeBSD)[ \t]+(?P<val>[A-Za-z0-9][\w.-]*)[ \t]+\d+\.\d+")
 SYSLOG_RE = re.compile(
     r"(?m)^[ \t]*(?:[A-Z][a-z]{2}[ \t]+\d{1,2}[ \t]+\d\d:\d\d:\d\d|\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)"
     r"[ \t]+(?P<val>[A-Za-z0-9][\w.-]*)[ \t]+[\w./@()-]+(?:\[\d+\])?:")
-PROMPT_RE = re.compile(r"(?<![\w.-])(?P<user>[a-z_][a-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,62})(?=:[ \t]*[~/])")
+PROMPT_RE = re.compile(r"(?<![\w.-])(?P<user>[a-z_][a-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,62})(?=:[ \t]*[~/]|[ \t]+~(?:/[^\s\]]*)?[ \t]*\]?[ \t]*[$#%])")
 HOME_START_RE = re.compile(
     r"(?P<prefix>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?P<sep>\\\\|\\|/)"
     r"(?:Users|users|USERS|Documents and Settings|home|var/home|export/home|run/media|media)(?P=sep))"
@@ -218,28 +231,28 @@ ENTROPY_RE = re.compile(r"(?<![\w+/=.-])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w+/=.-])"
 # Wi-Fi network names, as printed by the usual tools
 WIFI_LINE_RES = [
     # networksetup -getairportnetwork en0
-    re.compile(r"(?im)^[ \t]*Current (?:Wi-Fi|AirPort) Network[ \t]*:[ \t]*(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*Current (?:Wi-Fi|AirPort) Network[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # airport -I, ipconfig getsummary, netsh wlan show interfaces / networks
-    re.compile(r"(?im)^[ \t]*SSID(?:[ \t]+\d+)?[ \t]*:[ \t]*(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*SSID(?:[ \t]+\d+)?[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # netsh wlan show interfaces / profiles
-    re.compile(r"(?im)^[ \t]*(?:All User Profile|Current User Profile|Profile)[ \t]*:[ \t]*(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*(?:All User Profile|Current User Profile|Profile)[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # iwgetid, iwconfig
     re.compile(r"(?i)\bESSID[ \t]*[:=][ \t]*\"(?P<val>[^\"\n]+)\""),
     # wpa_supplicant.conf, wpa_cli status
     re.compile(r"(?im)^[ \t]*ssid[ \t]*=[ \t]*\"?(?P<val>[^\"\n]+?)\"?[ \t]*$"),
     # nmcli dev status:  wlan0  wifi  connected  Name
-    re.compile(r"(?im)^[ \t]*\S+[ \t]+wifi[ \t]+connected[ \t]+(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*\S+[ \t]+wifi[ \t]+connected[ \t]+(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # nmcli con show:  Name  uuid  wifi  wlan0
-    re.compile(r"(?im)^(?P<val>[^\n]+?)[ \t]+[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[ \t]+(?:wifi|802-11-wireless)\b"),
+    re.compile(r"(?im)^(?P<val>[^\n]{1,64}?)[ \t]{1,64}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[ \t]+(?:wifi|802-11-wireless)\b"),
     # nmcli -t con show / nmcli -t -f active,ssid dev wifi
     re.compile(r"(?im)^(?P<val>[^:\n]+):(?:802-11-wireless|wifi)(?::|[ \t]*$)"),
     re.compile(r"(?im)^(?:yes|no):(?P<val>[^:\n]+)$"),
     # nmcli dev wifi list (with or without the BSSID column)
-    re.compile(r"(?im)^[ \t]*\*?[ \t]*(?:(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}[ \t]+)?(?P<val>\S[^\n]*?)[ \t]+(?:Infra|Ad-Hoc|Mesh)[ \t]+\d+[ \t]"),
+    re.compile(r"(?im)^[ \t]*(?:\*[ \t]*)?(?:(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}[ \t]+)?(?P<val>\S[^\n]{0,63}?)[ \t]{1,64}(?:Infra|Ad-Hoc|Mesh)[ \t]+\d+[ \t]"),
     # nmcli dev show / con show <name>
-    re.compile(r"(?im)^[ \t]*(?:GENERAL\.CONNECTION|connection\.id|802-11-wireless\.ssid)[ \t]*:[ \t]*(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*(?:GENERAL\.CONNECTION|connection\.id|802-11-wireless\.ssid)[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # plain words
-    re.compile(r"(?im)\b(?:Wi-?Fi|wireless)[ \t]+(?:network|SSID)(?:[ \t]+name)?[ \t]*[:=][ \t]*(?P<val>[^\n]+?)[ \t]*$"),
+    re.compile(r"(?im)\b(?:Wi-?Fi|wireless)[ \t]+(?:network|SSID)(?:[ \t]+name)?[ \t]*[:=][ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     re.compile(r"(?i)\bconnected to (?:the )?(?:Wi-?Fi (?:network )?)\"(?P<val>[^\"\n]+)\""),
 ]
 WIFI_BLOCK_HEAD_RE = re.compile(r"^([ \t]*)(?:Current Network Information|Other Local Wi-Fi Networks|Preferred networks on \S+):[ \t]*$")
@@ -474,16 +487,19 @@ class Redactor:
             self.add("USER", m.group("user"))
             self.add("COMPUTER", m.group("host"))
         for m in NAME_LABEL_RE.finditer(text):
-            self.add(self._name_cat(m.group("key")), m.group("val").lstrip("\\"))
+            cat = self._name_cat(m.group("key"))
+            if cat == "PHONE" and not _is_phone(m.group("val")):
+                continue
+            self.add(cat, m.group("val").lstrip("\\"))
 
     @staticmethod
     def _name_cat(key):
         k = re.sub(r"[\s-]", "", key.lower())
         if "host" in k or k in ("computername", "devicename", "bluetoothname", "logonserver"):
             return "COMPUTER"
-        if k in ("username", "loggedinuser", "currentuser", "accountname"):
+        if k in ("username", "loggedinuser", "currentuser", "accountname", "appleid"):
             return "USER"
-        if "phone" in k or "mobile" in k:
+        if k.startswith(("phone", "mobile", "cell", "tel")):
             return "PHONE"
         if "organi" in k:
             return "PRIVATE"
@@ -558,6 +574,8 @@ class Redactor:
         text = URL_CRED_RE.sub(lambda m: m.group(1) + self.tag("SECRET", "") + "@", text)
         text = URL_QUERY_SECRET_RE.sub(lambda m: m.group(1) + self.tag("SECRET", ""), text)
         text = KNOWN_TOKEN_RE.sub(lambda m: self.tag("SECRET", ""), text)
+        text = CARD_RE.sub(lambda m: self.tag("SECRET", "") if _luhn(m.group(0)) else m.group(0), text)
+        text = IBAN_RE.sub(lambda m: self.tag("SECRET", "") if _iban_ok(m.group(0)) else m.group(0), text)
 
         def header(m):
             val = m.group("val")
@@ -789,6 +807,8 @@ class Redactor:
             if not bare or bare.lower() in EMPTY_VALUES or PLACEHOLDER_RE.fullmatch(bare):
                 return m.group(0)
             cat = self._name_cat(m.group("key"))
+            if cat == "PHONE" and not _is_phone(bare):
+                return m.group(0)
             if cat == "COMPUTER" and bare.lower() in GENERIC_HOSTS:
                 return m.group(0)
             if cat == "USER" and bare.lower() in GENERIC_USERS:
@@ -812,12 +832,17 @@ class Redactor:
         text = IPV6_RE.sub(v6, text)
 
         def mac(m):
-            v = m.group(0)
+            return mac_value(m.group(0))
+
+        def mac_value(v):
             hexes = re.sub(r"[^0-9A-Fa-f]", "", v).lower()
             if set(hexes) <= {"0"} or set(hexes) <= {"f"}:
                 return v
             return self.tag("MAC", hexes)
         text = MAC_RE.sub(mac, text)
+        text = LABELLED_MAC_RE.sub(lambda m: m.group("label") + mac_value(m.group("val")), text)
+        text = DUID_RE.sub(lambda m: m.group("label") + self.tag("ID", m.group("val")), text)
+        text = PHONE_RE.sub(lambda m: self.tag("PHONE", m.group(0)) if _free_phone(m.group(0)) else m.group(0), text)
 
         def v4(m):
             a = m.group(1)
@@ -929,6 +954,48 @@ class Redactor:
         return "Removed " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]) + "."
 
 
+def _digits(s):
+    return sum(c.isdigit() for c in s)
+
+
+def _free_phone(tok):
+    """+44 7700 900123 or +447700900123, but not a time zone (+1000 2026) or a byte count."""
+    n = _digits(tok)
+    if not 8 <= n <= 15 or re.match(r"\+\d{4}(?!\d)", tok):
+        return False
+    return bool(re.search(r"[ .()-]", tok)) or n >= 10
+
+
+def _is_phone(s):
+    s = s.strip()
+    return bool(PHONE_VALUE_RE.match(s)) and 7 <= _digits(s) <= 15
+
+
+def _luhn(s):
+    d = [int(c) for c in s if c.isdigit()]
+    if not 13 <= len(d) <= 19 or len(set(d)) < 3:
+        return False
+    total = 0
+    for i, n in enumerate(reversed(d)):
+        if i % 2:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _iban_ok(s):
+    s = s.replace(" ", "")
+    if not 15 <= len(s) <= 34:
+        return False
+    s = s[4:] + s[:4]
+    try:
+        return int("".join(str(int(c, 36)) for c in s)) % 97 == 1
+    except ValueError:
+        return False
+
+
 def _cls(ch):
     return 0 if ch.islower() else 1 if ch.isupper() else 2 if ch.isdigit() else 3
 
@@ -1014,15 +1081,26 @@ def main(argv=None):
     clean = r.redact(text)
 
     if a.output:
+        if os.path.isdir(a.output):
+            raise _Quiet("'%s' is a folder. Give a file name with -o." % os.path.basename(a.output.rstrip("/\\")))
+        tmp = None
         try:
+            import tempfile
             d = os.path.dirname(os.path.abspath(a.output))
             os.makedirs(d, exist_ok=True)
-            tmp = a.output + ".part"
-            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fd, tmp = tempfile.mkstemp(prefix=".redact-", suffix=".part", dir=d)   # never an existing file
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
                 fh.write(clean)
             os.replace(tmp, a.output)
+            tmp = None
         except OSError:
             raise _Quiet("Could not save the cleaned copy. Check there is free space and the stick isn't locked.")
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
     else:
         out = sys.stdout
         if hasattr(out, "reconfigure"):
