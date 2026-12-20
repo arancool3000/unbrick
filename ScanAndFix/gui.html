@@ -34,6 +34,8 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .ev,.say,.ask{animation:in .25s ease both}@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .ask{margin-left:auto;max-width:82%;background:var(--soft);border-radius:16px;padding:9px 14px;margin-bottom:16px;width:fit-content}
 .ev{color:var(--ink3);font-size:13.5px;padding:2px 0}.ev b{color:var(--ink2);font-weight:500}
+.popx{position:fixed;z-index:60;width:260px;background:#fff;color:#222;border:1px solid #d33;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:13px system-ui;overflow:hidden}.popx b.t{display:block;background:#d33;color:#fff;padding:6px 10px;font-size:12px}.popx p{margin:0;padding:10px}
+.unscr{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink2);padding:4px 0}.unscr .g{color:var(--del)}.unscr .r{color:var(--add)}.unscr.gone{text-decoration:line-through;opacity:.55;transition:opacity 1.2s}
 .ev .ok{color:var(--add)}.ev .no{color:var(--del)}.ev .wa{color:var(--warn)}
 .ev.now b::after{content:"\2026"}
 .say{margin:14px 0 4px;color:var(--ink)}.say.bad{color:var(--warn)}
@@ -341,6 +343,10 @@ function line(t){
   if((m=s.match(/^\[(\d+)\/(\d+)\]\s*(.*)$/))){ closeStep(); cur={verb:m[3],t:Date.now(),note:'',el:ev(`<b>${esc(m[3])}</b>`,'now')}; return; }
   if((m=s.match(/^\[(extra|guardian|ransomware|pop-ups)\]\s*(.*)$/))||(m=s.match(/^\[(\d)\/4\]\s*(.*)$/))){ closeStep(); cur={verb:m[2],t:Date.now(),note:'',el:ev(`<b>${esc(m[2])}</b>`,'now')}; return; }
   const add=(cls,txt,k)=>{tally[k]++; ev(`<span class="${cls}">${esc(txt)}</span>`);};
+  if(/locked in quarantine|quarantined/i.test(s)) popDrop(2);
+  else if((m=s.match(/(\d+) (website|site)\(s\).*notifications/i))) popDrop(+m[1]);
+  if((m=s.match(/^unlocked '(.+?)'/))){ tally.fixed++; fileBack(m[1]); return; }
+  if((m=s.match(/^ransom note '(.+?)' removed/))){ tally.fixed++; noteGone(m[1]); return; }
   if(/FOUND:/.test(s)) add('no',s.replace(/^FOUND:\s*/,'Flagged '),'found');
   else if(/reinstalling: (.*)/.test(s)) add('ok','Reinstalled '+s.split(': ')[1],'fixed');
   else if(/^\d\d:\d\d:\d\d FIXED/.test(s)) add('ok',s.replace(/^(\S+) FIXED /,'$1 '),'fixed');
@@ -367,7 +373,10 @@ function narrate(s){
   if(s==='[[prepare]]'){ voice("Healthy. While it's calm, I'm packing what a future rescue would need."); return true; }
   if((m=s.match(/^\[\[verify-result (\d+)\]\]$/))){ voice(+m[1]?'Hm. Some of that came back. Not having it.':'Phew. All good now.'); return true; }
   if(s==='[[finished]]'){ if(tally.found+tally.warn>0 && /came back/.test(q('.voice')?q('.voice').textContent:'')) voice("That's as far as it's safe to go. The rest is in the report."); return true; }
-  if(/FOUND:/.test(s) && !seenProblem++) voice(PICK(["Oh dear. Found something that shouldn't be here.",'Well, that shouldn\'t be there.']));
+  if(/locked files found/.test(s)) voice(PICK(["Someone's been scrambling your files. Let's unscramble them.","Your files have been locked. Not for long."]));
+  else if(/key recovered|with a caught key|keys caught/.test(s)) voice(PICK(['Got the key. Watch this.','Found their key. Undoing the damage.']));
+  else if(/\b(FREEZE|frozen|Frozen)\b/.test(s)) voice(PICK(['Caught it mid-scramble. Frozen solid.','Got it. It is not going anywhere now.']));
+  else if(/FOUND:/.test(s) && !seenProblem++) voice(PICK(["Oh dear. Found something that shouldn't be here.",'Well, that shouldn\'t be there.']));
   else if(/(missing file|changed file)/.test(s) && !seenProblem++) voice('Oh dear. Some system files are damaged.');
   else if(/repaired$|running again|all system files match/.test(s)) { if(tally.fixed===2) voice("Don't worry, I've got this."); }
   return false;
@@ -493,7 +502,7 @@ function iconPixels(ext){ // 64x80 page with folded corner and a coloured band, 
 }
 function assemble(name, trayId){
   return new Promise(res=>{
-    const tray=q('#'+trayId), slot=document.createElement('div'); slot.className='file'; slot.style.visibility='hidden';
+    const tray=typeof trayId==='string'?q('#'+trayId):trayId, slot=document.createElement('div'); slot.className='file'; slot.style.visibility='hidden';
     const ext=(name.split('.').pop()||'').toLowerCase(), {px,img}=iconPixels(ext); slot.append(img); const lab=document.createElement('div'); lab.textContent=name.split('/').pop(); slot.append(lab); tray.append(slot);
     const r=img.getBoundingClientRect(), fly=q('#fly'), g=fly.getContext('2d'); fly.width=innerWidth; fly.height=innerHeight;
     const parts=px.map(p=>({...p, sx:Math.random()*innerWidth, sy:Math.random()<.5?-20:innerHeight+20, d:Math.random()*400}));
@@ -505,6 +514,37 @@ function assemble(name, trayId){
     })(t0);
   });
 }
+
+// ---- the scary pop-ups a virus brought: they show up once more, then gravity takes them, one by one ----
+const SCARES=['<b>5 viruses</b> found on your PC!','Your PC is <b>infected</b>. Call support now.','<b>Trojan</b> detected. Bank details at risk.','Click <b>Clean now</b> to remove 3 threats','Your subscription has <b>expired</b>!','<b>WARNING</b>: system damaged (2 errors)'];
+let dropped=0;
+function popDrop(n){ n=Math.max(1,Math.min(6,n)); const pops=[];
+  for(let i=0;i<n;i++){ const d=el('div','popx'); d.innerHTML=`<b class="t">\u26a0 Security Alert</b><p>${SCARES[(dropped+i)%SCARES.length]}</p>`;
+    d.style.left=(innerWidth*.25+Math.random()*innerWidth*.4)+'px'; d.style.top=(60+Math.random()*innerHeight*.4)+'px'; document.body.append(d); pops.push(d); }
+  dropped+=n;
+  setTimeout(()=>pops.forEach((p,k)=>setTimeout(()=>{ const r=p.getBoundingClientRect(); let v=0,y=0,a=0; const spin=(Math.random()<.5?-1:1)*(1.5+Math.random()*2);
+    p.style.transformOrigin=(Math.random()<.5?'left':'right')+' top';
+    (function fall(){ v+=1.1; y+=v; a+=spin; p.style.transform=`translateY(${y}px) rotate(${Math.max(-75,Math.min(75,a))}deg)`;
+      if(r.top+y<innerHeight+200) requestAnimationFrame(fall); else p.remove(); })(); }, k*450)), 900); }
+
+// ---- unlocking: the scrambled name turns back into the real one, then the file flies back in, block by block ----
+const GLYPH='\u2593\u2592\u2591#%&@$?!*+=<>/\\|{}[]~^';
+let backQ=Promise.resolve();
+function scramble(n){ let o=''; for(let i=0;i<n;i++) o+=GLYPH[Math.floor(Math.random()*GLYPH.length)]; return o; }
+function unscramble(real){ return new Promise(res=>{
+  const box=ev('<span class="g"></span><span class="r"></span>','unscr'), g=box.firstChild, r=box.lastChild;
+  const lockedName=scramble(Math.max(8,real.length))+'.locked'; let i=0, ticks=0;
+  g.textContent=lockedName;
+  const step=()=>{ ticks++;
+    if(ticks<10){ g.textContent=scramble(Math.max(8,real.length))+'.locked'; return setTimeout(step,45); }   // still scrambled
+    i++; r.textContent=real.slice(0,i); g.textContent=scramble(Math.max(0,real.length-i));               // letters settle one by one
+    if(i<real.length) setTimeout(step,28); else { g.textContent=''; r.textContent='\u2713 '+real; res(box); } };
+  step(); }); }
+function fileBack(name){ backQ=backQ.then(async()=>{ const box=await unscramble(name.split('/').pop());
+  const t=el('div','tray'); t.style.marginTop='4px'; box.after(t); await assemble(name,t); }); }
+function noteGone(name){ const box=ev(`<span>${esc(name)}</span> <span class="g">ransom note</span>`,'unscr');
+  let n=0; const glitch=setInterval(()=>{ box.firstChild.textContent=++n<14?scramble(name.length):name; if(n>=14){ clearInterval(glitch); box.classList.add('gone'); box.lastChild.textContent='removed (kept in quarantine)'; } },60); }
+
 async function showRecovered(lines){
   const hits=lines.map(l=>l.match(/^\s*([\d.]+)%\s+(.+)$/)).filter(Boolean).slice(0,8).map(m=>m[2]);
   if(!hits.length) return;

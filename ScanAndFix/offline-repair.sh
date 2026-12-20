@@ -139,6 +139,12 @@ quiet "=== Unbrick offline repair, $(date) ==="
 [ "$MODE" = scan ] && say "Check only: nothing on this computer will be changed."
 [ "$RDIR" = /tmp/unbrick-reports ] && say "Note: the stick can't be written to, so this report is kept in SystemRescue's memory ($REPORT) and is lost at restart."
 
+# Which system the person picked in the boot menu (Windows Recover, macOS Recover, Linux Recover). Empty = all.
+UNBRICK_OS=${UNBRICK_OS:-$(sed -n 's/.*unbrick\.os=\([a-z]*\).*/\1/p' /proc/cmdline 2>/dev/null)}
+case "$UNBRICK_OS" in windows|macos|linux) ;; *) UNBRICK_OS="";; esac
+wants() { [ -z "$UNBRICK_OS" ] || [ "$UNBRICK_OS" = "$1" ]; }
+MACS=""
+
 # ---------- 1. find the disks ----------
 step "Step 1 of 5: Looking for this computer's disks"
 find_stick
@@ -234,7 +240,7 @@ for dev in $LIST; do
   if disk_failing "$dev"; then say "WARNING: the disk holding $dev reports it is failing. Nothing is written to it."
     say "  Copy your files off first (Rescuezilla, or ddrescue), then replace the disk."; done_ "A disk is failing: copy your files off and replace it"; fi
   case $t in
-    apfs|hfsplus|hfs) say "$dev: Mac disk. Unbrick never changes Mac disks from here (use Mac - Scan and Fix on the Mac)."; continue;;
+    apfs|hfsplus|hfs) MACS="$MACS$dev "; say "$dev: Mac disk. Unbrick never changes Mac disks from here (use Mac - Scan and Fix on the Mac)."; continue;;
     crypto_LUKS)      say "$dev: encrypted (locked). Skipped: unlock it by hand with cryptsetup to have it checked."; continue;;
     BitLocker)        say "$dev: Windows disk locked with BitLocker. Skipped: repair it in Hiren's with your recovery key."; done_ "$dev is BitLocker-locked: repair in Hiren's"; continue;;
     swap|LVM2_member|linux_raid_member|zfs_member|iso9660|udf) continue;;
@@ -466,6 +472,7 @@ for item in $LINUX; do
   IFS='|' read -r dev t sv <<EOF
 $item
 EOF
+  wants linux || { say "$dev: Linux found; skipped (you chose ${UNBRICK_OS} Recover)"; continue; }
   echo; repair_linux "$dev" "$t" "$sv"
 done
 
@@ -564,7 +571,20 @@ repair_windows() {   # $1 dev
   fi
   sync; umount "$W" || umount -l "$W"
 }
-for dev in $WINDOWS; do echo; repair_windows "$dev"; done
+if wants windows; then for dev in $WINDOWS; do echo; repair_windows "$dev"; done
+else [ -n "$WINDOWS" ] && say "Windows found; skipped (you chose ${UNBRICK_OS} Recover)"; WINDOWS=""; fi
+if [ "$UNBRICK_OS" = macos ]; then
+  echo; say "macOS Recover"
+  if [ -z "$MACS" ]; then say "  No Mac disk was found on this computer."
+  else
+    say "  Mac disk(s): $MACS. Their health was checked above; Unbrick never writes to a Mac disk from here."
+    say "  To repair macOS itself, restart and hold one of these straight after the start-up sound:"
+    say "    Command-R: macOS Recovery (Disk Utility > First Aid, or reinstall macOS keeping your files)"
+    say "    Option-Command-R: the same, downloaded from Apple, if the first doesn't start"
+    say "    D: Apple Diagnostics (hardware test)"
+    done_ "macOS: use Command-R (Recovery) for Disk Utility First Aid or a reinstall that keeps your files"
+  fi
+fi
 if [ -n "$WINDOWS" ]; then
   echo
   if [ -n "$BCD_BAD" ] || [ -z "$BCD_OK" ]; then
