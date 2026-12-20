@@ -211,7 +211,9 @@ class KindleBisect(Base):
         before = snapshot(self.root)
         steps, st, out = self.bisect_to_end(culprit, expect_found=False, always_bad=True)
         self.assertIsNone(st["culprit"])
-        self.assertLessEqual(steps, math.ceil(math.log2(201)))
+        # +1: before saying "none of them" it tests once with every suspect out (two culprits look like this)
+        self.assertLessEqual(steps, math.ceil(math.log2(201)) + 1)
+        self.assertEqual(st["history"][-1].get("check"), "all")
         self.assertIn("not caused by any of them", out)
         self.assertEqual(snapshot(self.root), before)
 
@@ -450,8 +452,10 @@ class PlainErrors(unittest.TestCase):
         os.chmod(os.path.join(self.root, "documents/locked.azw3"), 0)
         code, out = self.check("suspects", self.root, want="could not be read")
         os.chmod(self.root, 0o555); os.chmod(os.path.join(self.root, "documents"), 0o555)   # write-protected
-        code, out = self.check("bisect", self.root, "start")
-        self.assertIn("could not be moved", out)
+        code, out = self.check("bisect", self.root, "start")   # refused before anything moves or is recorded
+        self.assertIn("Can't write to the device", out); self.assertIn("Nothing was changed", out)
+        self.assertEqual(code, 1)
+        self.assertFalse([f for d, _, fs in os.walk(self.stick) for f in fs if f == "bisect.json"])
         self.check("undo", self.root)
 
 

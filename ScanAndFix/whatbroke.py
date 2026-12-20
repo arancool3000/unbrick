@@ -8,6 +8,8 @@ a Kindle's USB storage, or any folder.
   python3 whatbroke.py bisect <root> start    find the one file that broke it by halving: each step moves half
   python3 whatbroke.py bisect <root> good     of the remaining suspects into a quarantine folder and tells you
   python3 whatbroke.py bisect <root> bad      what to try; answer good (problem gone) or bad (still there)
+                                              (after it names a file, 'bad' again if the problem is STILL there:
+                                              two files can each cause it, and it then finds the other one)
   python3 whatbroke.py bisect <root> status   where the search is, and what to do next
   python3 whatbroke.py bisect <root> undo     stop the search and put every moved file back
   python3 whatbroke.py undo <root>            put back every file this tool ever moved on that device
@@ -21,7 +23,7 @@ Options: --json (machine-readable suspects/status), --days N (no fingerprint: ho
 --no-baseline (rank by date even if a fingerprint exists), --all (list every suspect), --stick DIR, --device ID.
 Python 3 standard library only.
 """
-import os, sys, re, json, stat, time, math, uuid, shlex, errno, hashlib, argparse, datetime, platform
+import os, sys, re, json, stat, time, math, uuid, shlex, errno, shutil, hashlib, argparse, datetime, platform, unicodedata
 
 BIG = 50 * 1024 * 1024            # files this big or bigger are compared by size and date, not contents
 QDIR = ".unbrick-quarantine"      # quarantine folder created on the device itself
@@ -168,7 +170,7 @@ PIBOOT_SYSTEM = Rules([("Pi start-up firmware (check it with the system-file che
     anywhere=False, nocase=True)
 
 SKIP_EVERYWHERE = {QDIR, ".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100",
-                   "$RECYCLE.BIN", "System Volume Information", "__pycache__"}
+                   "$RECYCLE.BIN", "System Volume Information", "__pycache__", ".DS_Store", "Thumbs.db"}
 SKIP_OS = re.compile(r"(?:proc|sys|dev|run|tmp|mnt|media|lost\+found|Volumes|cores|snap|swapfile|swap\.img"
                      r"|private/tmp|private/var/vm|private/var/folders|private/var/log|var/tmp|var/log|var/cache"
                      r"|var/swap|System/Volumes|home/[^/]+/\.cache|root/\.cache|Users/[^/]+/Library/(?:Caches|Logs)"
@@ -238,17 +240,23 @@ def why(e):
             errno.EROFS: "the drive is read-only (an SD card may have its lock switch on)",
             errno.ENOSPC: "the drive is full", errno.EIO: "a read/write error: the card or drive may be failing",
             errno.EXDEV: "it is on a different drive", errno.ENOTDIR: "part of the path is not a folder",
-            errno.EBUSY: "it is in use"}.get(n, (e.strerror or "an unexpected error").lower())
+            errno.EBUSY: "it is in use", errno.ENAMETOOLONG: "its name or folder path is too long"}.get(n, (e.strerror or "an unexpected error").lower())
 
 
 def save_json(path, obj):
     try: os.makedirs(os.path.dirname(path), exist_ok=True)
     except OSError as e: raise Plain(f"Can't write to the Unbrick stick ({why(e)}). Is it full or write-protected?")
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(obj, f, separators=(",", ":"))
-        f.flush(); os.fsync(f.fileno())
-    os.replace(tmp, path)   # atomic: a crash leaves the old or the new file, never half of one
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f, separators=(",", ":"))
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)   # atomic: a crash leaves the old or the new file, never half of one
+    except OSError as e:
+        try: os.remove(tmp)     # our own half-written temporary file
+        except OSError: pass
+        raise Plain(f"Can't save to the Unbrick stick ({why(e)}). Nothing was deleted and files already moved are "
+                    "safe; make room on the stick (or unlock it) and run the same command again.")
 
 
 def load_json(path, what):
@@ -279,6 +287,15 @@ def is_live(root):
 class Device:
     def __init__(self, root, args, create_id=False):
         if not os.path.isdir(root): raise Plain(f"Can't find a folder or drive at {root}.")
+        try: empty = not os.listdir(root)
+        except OSError as e: raise Plain(f"Can't open {root}: {why(e)}")
+        if empty: raise Plain(f"{root} is empty. Is the device plugged in, switched on and unlocked?")
+        # identity for the unplug check. Holding the folder open keeps its inode number steady (FAT makes them up
+        # when a folder is read from the card); where a folder can't be held open, the drive number is enough.
+        try: self._pin = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError: self._pin = None
+        st = os.stat(root)
+        self.root_id = (st.st_dev, st.st_ino if self._pin is not None else 0)
         self.root = root
         self.kind = detect_kind(root)
         self.id = device_id(root, self.kind, args, create_id)
@@ -301,6 +318,23 @@ class Device:
                         if p: tgt.add(p)
             except OSError: pass
         return owned, conf
+
+    def close(self):
+        if getattr(self, "_pin", None) is not None:
+            try: os.close(self._pin)
+            except OSError: pass
+            self._pin = None
+
+    __del__ = close
+
+    def check_present(self):
+        """Stop (keeping the search where it is) if the device was unplugged or its folder replaced."""
+        try: st = os.stat(self.root)
+        except OSError: st = None
+        if st is None or (st.st_dev, st.st_ino if self.root_id[1] else 0) != self.root_id:
+            raise Plain("The device was disconnected (or its folder disappeared) in the middle of a step. Nothing is "
+                        "lost: plug it back in and run the same command again to finish the step, or 'undo' to put "
+                        "everything back.")
 
     def logical(self, rel):
         return (self.logical_prefix + "/" + rel) if self.logical_prefix else rel
@@ -330,7 +364,7 @@ class Device:
         return 3, "file"
 
     def skip(self, rel, name):
-        if name in SKIP_EVERYWHERE or rel == MARKER: return True
+        if name in SKIP_EVERYWHERE or name.startswith("._") or rel == MARKER: return True   # ._ = Mac AppleDouble
         return self.kind in OS_KINDS and bool(SKIP_OS.fullmatch(rel))
 
     def scan(self, hashing=True):
@@ -394,13 +428,19 @@ def find_suspects(dev, args):
     if base:
         bf = base.get("files", {})
         touched = 0
+        gone = {}   # a name written in another Unicode form (Mac vs Linux or the Kindle) is still the same file
+        for rel in bf:
+            if rel not in cur: gone.setdefault(unicodedata.normalize("NFC", rel), []).append(rel)
         for rel, n in cur.items():
             b = bf.get(rel)
+            if b is None:
+                twin = gone.get(unicodedata.normalize("NFC", rel))
+                if twin: b = bf[twin.pop()]
             if b is None: found.append((rel, "added", n))
             elif not same(b, n): found.append((rel, "changed", n))
             elif b[1] != n[1]: touched += 1
-        for rel, b in bf.items():
-            if rel not in cur: found.append((rel, "removed", b))
+        for rels in gone.values():
+            for rel in rels: found.append((rel, "removed", bf[rel]))
         mode = "baseline"
         if touched: notes.append(f"{touched:,} files only had their date changed (same contents): ignored.")
         if base.get("made_epoch", 0) > now + DAY:
@@ -443,7 +483,9 @@ def cmd_baseline(dev, args):
     progress("Reading every file (this can take a while on a big drive)...")
     files = dev.scan(hashing=True)
     p = os.path.join(pdir, "baseline.json")
-    if os.path.exists(p): os.replace(p, os.path.join(pdir, "baseline-previous.json"))
+    if os.path.exists(p):   # copy, not rename: a crash here still leaves a complete baseline.json
+        try: shutil.copyfile(p, os.path.join(pdir, "baseline-previous.json"))
+        except OSError as e: raise Plain(f"Can't save to the Unbrick stick ({why(e)}).")
     save_json(p, {"format": FORMAT, "device": dev.id, "kind": dev.kind, "made": when(time.time()),
                   "made_epoch": time.time(), "big_limit": BIG, "files": files})
     nstart = sum(1 for v in files.values() if v[4] == 1)
@@ -503,6 +545,11 @@ def cmd_suspects(dev, args):
 
 
 # ---------------------------------------------------------------- moving (never deleting)
+# errors that concern the whole device, not one file: stop the step (it is finished by running the command again)
+DEVICE_ERRORS = {errno.EROFS, errno.ENOSPC, errno.EIO, errno.ENODEV, errno.ENXIO,
+                 getattr(errno, "EDQUOT", -1), getattr(errno, "ESTALE", -1)}
+
+
 class Mover:
     """Renames files between their place and the quarantine, writing each move to the restore log first."""
 
@@ -510,7 +557,7 @@ class Mover:
         self.dev, self.root, self.session = dev, dev.root, session
         self.stick_log = os.path.join(prepared(args, dev.id), "restore-log.jsonl")
 
-    def _log(self, entry, qrel):
+    def _log(self, entry, qrel, required):
         line = json.dumps({"t": when(time.time()), "session": self.session, **entry}) + "\n"
         top = qrel.split(QDIR)[0] + QDIR + "/" + self.session
         for p in (os.path.join(self.root, top, "restore-log.jsonl"), self.stick_log):
@@ -518,8 +565,11 @@ class Mover:
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 with open(p, "a") as f:
                     f.write(line); f.flush(); os.fsync(f.fileno())
-            except OSError:
-                if p == self.stick_log: raise
+            except OSError as e:
+                if required and p == self.stick_log:
+                    raise Plain(f"Can't write the restore log on the Unbrick stick ({why(e)}), so nothing more was "
+                                "moved. Files already moved are safe and listed in the log on the device; make room on "
+                                "the stick (or unlock it) and run the same command again.")
 
     def where(self, item):
         o = os.path.lexists(os.path.join(self.root, item["p"]))
@@ -530,14 +580,16 @@ class Mover:
         os.rename(a, b)
 
     def move(self, item, to_quarantine):
+        self.dev.check_present()   # never create folders where an unplugged device used to be
         src, dst = (item["p"], item["q"]) if to_quarantine else (item["q"], item["p"])
         A, B = os.path.join(self.root, src), os.path.join(self.root, dst)
-        if not to_quarantine: self._mkdirs(os.path.dirname(B))
-        else: self._mkdirs(os.path.dirname(B)); self._readme(item["q"])
+        self._mkdirs(os.path.dirname(B))
+        if to_quarantine: self._readme(item["q"])
         op = "move" if to_quarantine else "restore"
-        self._log({"op": op, "from": item["p"], "to": item["q"], "state": "starting"}, item["q"])
+        # a move is logged (on the stick at least) before it happens; a restore needs no log to be undone
+        self._log({"op": op, "from": item["p"], "to": item["q"], "state": "starting"}, item["q"], to_quarantine)
         self._rename(A, B)   # same drive: the file is only renamed, never copied or erased
-        self._log({"op": op, "from": item["p"], "to": item["q"], "state": "done"}, item["q"])
+        self._log({"op": op, "from": item["p"], "to": item["q"], "state": "done"}, item["q"], False)
 
     def _mkdirs(self, d):
         os.makedirs(d, exist_ok=True)
@@ -588,7 +640,33 @@ def qbase_for(dev, rel):
     return base
 
 
+def preflight(dev, args, session, bases):
+    """Before anything moves: can we write on the device at all? (read-only, locked or full)"""
+    for b in sorted(set(bases)):
+        mv = Mover(dev, args, session)
+        try: mv._readme(b + "/" + session + "/x")
+        except OSError as e:
+            raise Plain(f"Can't write to the device ({why(e)}), so nothing can be moved out of the way to test. "
+                        "Nothing was changed. A read-only, locked or completely full device can't be searched this "
+                        "way: unlock it or make some room, then start again.")
+
+
+def stopped(e):
+    return Plain(f"Stopped: files can't be moved on the device right now ({why(e)}). Nothing was deleted, and files "
+                 f"already moved are safe in its {QDIR} folder. Fix that (make room, unlock it, or plug it in again) "
+                 "and run the same command again to finish this step, or 'undo' to put everything back.")
+
+
 # ---------------------------------------------------------------- bisect
+# How the search works. Each step moves some suspects out (the test set T) and asks whether the problem is gone.
+# - Until the first "gone" answer, it assumes one file is to blame: "still there" rules T out (put back), and
+#   "gone" means the culprit is in T. That is the fastest search for the usual case.
+# - "Still there" can also mean TWO files each cause it, one in T and one not. So the search never says "none of
+#   them" without one test with EVERY suspect moved out; if that one is good, it narrows down from there.
+# - After the first "gone" answer it narrows down safely for any number of culprits: "still there" keeps T out
+#   of the way ("parked") and searches the rest; "gone" puts the rest back for good.
+# - When it names a culprit, everything else goes back. If the problem is STILL there, 'bad' carries on among
+#   the parked files, with the culprit kept in quarantine, until every cause is found.
 def instructions(dev, args):
     good, bad = command(args, "bisect", "good"), command(args, "bisect", "bad")
     if dev.kind == "kindle":
@@ -625,6 +703,13 @@ def command(args, *words):
 def state_path(args, dev): return os.path.join(prepared(args, dev.id), "bisect.json")
 
 
+def upgrade(st):
+    st.setdefault("mode", "halve" if st.get("none_possible") else "narrow")
+    for k in ("parked", "found", "dropped", "problems"): st.setdefault(k, [])
+    if st.get("culprit") and not st["found"] and st.get("phase") == "done": st["found"] = [st["culprit"]]
+    return st
+
+
 def total(st): return len(st["candidates"]) + (1 if st["none_possible"] else 0)
 
 
@@ -633,89 +718,145 @@ def plan(st):
     return st["candidates"][: total(st) // 2]
 
 
-def reach(dev, args, st, target, mover=None):
-    """Make the quarantine hold exactly `target` (of this session's files). Safe to repeat after a crash."""
-    mv = mover or Mover(dev, args, st["session"])
-    target, problems, dropped = set(target), [], []
-    for item in st["universe"]:
-        want_q = item["p"] in target
-        loc = mv.where(item)
-        try:
-            if want_q and loc == "orig": mv.move(item, True)
-            elif not want_q and loc == "quarantine": mv.move(item, False)
-            elif loc == "both":
-                problems.append(f"{item['p']}: a new copy appeared while the old one was in quarantine; both kept "
-                                f"(the old one is in {item['q']}).")
-                if item["p"] in st["candidates"]: dropped.append(item["p"])
-            elif loc == "gone" and item["p"] in st["candidates"]:
-                problems.append(f"{item['p']}: no longer there (something else removed it); left out of the search.")
-                dropped.append(item["p"])
-        except OSError as e:
-            if want_q:
-                problems.append(f"{item['p']}: could not be moved ({why(e)}); left out of the search.")
-                dropped.append(item["p"])
-            else:
-                problems.append(f"{item['p']}: could not be put back ({why(e)}); it is safe in {item['q']}.")
-    if dropped:
-        st["candidates"] = [c for c in st["candidates"] if c not in dropped]
-    st["test_set"] = [c for c in st["candidates"] if c in target and c not in dropped]
-    st.setdefault("problems", []).extend(problems)
-    mv.tidy()
-    return problems
+def settled(st):
+    C = st["candidates"]
+    return (st["none_possible"] and not C) or (not st["none_possible"] and len(C) <= 1)
+
+
+def decide(st):
+    """Choose the next step (sets phase and target) after an answer, or after files dropped out of the search."""
+    C, F = st["candidates"], st["found"]
+    if st["none_possible"] and not C:
+        rest = [u["p"] for u in st["universe"] if u["p"] not in F and u["p"] not in st["dropped"]]
+        if st.get("checked_all") or not rest or not st["history"]:
+            st["phase"], st["target"] = "finishing", list(F)
+            return
+        # every suspect was ruled out one at a time, which is only sure if ONE file is to blame: test once with
+        # all of them moved out before saying "none of them"
+        st.update(candidates=rest, none_possible=False, mode="narrow", check_all=True, checked_all=True, parked=[])
+        st["phase"], st["target"] = "moving", F + rest
+        return
+    if not st["none_possible"] and len(C) <= 1:
+        if C:
+            F.append(C[0]); st["candidates"] = []; st["open_problem"] = False
+        st["phase"], st["target"] = "finishing", list(F)
+        return
+    st["phase"], st["target"] = "moving", F + st["parked"] + plan(st)
 
 
 def answer(st, ans):
     T = set(st["test_set"])
-    st["history"].append({"step": st["step"], "moved": len(T), "left": len(st["candidates"]), "answer": ans,
-                          "at": when(time.time())})
-    if ans == "good":
-        st["candidates"] = [c for c in st["candidates"] if c in T]
-        st["none_possible"] = False
-    else:
-        st["candidates"] = [c for c in st["candidates"] if c not in T]
+    C = st["candidates"]
+    h = {"step": st["step"], "moved": len(T), "left": len(C), "answer": ans, "at": when(time.time())}
+    if st.get("check_all"): h["check"] = "all"
+    st["history"].append(h)
     st["step"] += 1
+    if st.pop("check_all", False):
+        if ans == "bad": st["candidates"] = []      # still there with every suspect out: none of them did it
+        return                                      # gone: it is among them; narrow down from "all out"
+    if ans == "good":
+        st["candidates"] = [c for c in C if c in T]
+        st["none_possible"], st["mode"] = False, "narrow"
+    else:
+        if st["mode"] == "narrow": st["parked"] += [c for c in C if c in T]
+        st["candidates"] = [c for c in C if c not in T]
 
 
-def finished(st):
-    return total(st) <= 1
+def reopen(st):
+    """Done, culprit in quarantine, but the problem is still there: carry on among the parked files."""
+    st["history"].append({"step": st["step"], "moved": len(st["found"]), "left": len(st["parked"]), "answer": "bad",
+                          "at": when(time.time()), "check": "culprit out"})
+    st["step"] += 1
+    st.update(candidates=st["parked"], parked=[], mode="narrow", none_possible=False, open_problem=True)
+    st.pop("finished", None); st.pop("confirmed", None)
+    decide(st)
+
+
+def reach(dev, args, st, target, mover=None):
+    """Make the quarantine hold exactly `target` (of this session's files). Safe to repeat after a crash."""
+    mv = mover or Mover(dev, args, st["session"])
+    target, problems, dropped = set(target), [], []
+    live = set(st["candidates"]) | set(st["parked"])
+    try:
+        for item in st["universe"]:
+            dev.check_present()
+            p = item["p"]
+            want_q = p in target
+            loc = mv.where(item)
+            try:
+                if want_q and loc == "orig": mv.move(item, True)
+                elif not want_q and loc == "quarantine": mv.move(item, False)
+                elif loc == "both" and p in live:
+                    problems.append(f"{p}: a new copy appeared while the old one was in quarantine; both kept "
+                                    f"(the old one is in {item['q']}).")
+                    dropped.append(p)
+                elif loc == "gone" and p in live:
+                    problems.append(f"{p}: no longer there (something else removed it); left out of the search.")
+                    dropped.append(p)
+            except OSError as e:
+                dev.check_present()   # unplugged just now: stop, don't blame the file
+                if e.errno in DEVICE_ERRORS: raise stopped(e)
+                if want_q:
+                    problems.append(f"{p}: could not be moved ({why(e)}); left out of the search.")
+                else:
+                    problems.append(f"{p}: could not be put back ({why(e)}); it is safe in {item['q']} and left "
+                                    "out of the search.")
+                if p in live: dropped.append(p)
+    finally:
+        mv.tidy()
+    if dropped:
+        st["candidates"] = [c for c in st["candidates"] if c not in dropped]
+        st["parked"] = [c for c in st["parked"] if c not in dropped]
+        st["dropped"] += [d for d in dropped if d not in st["dropped"]]
+    st["test_set"] = [c for c in st["candidates"] if c in target]
+    st["problems"].extend(problems)
+    return problems
 
 
 def steps_left(st):
-    return math.ceil(math.log2(total(st))) if total(st) > 1 else 0
+    n = math.ceil(math.log2(total(st))) if total(st) > 1 else 0
+    return n + (1 if st.get("check_all") else 0)
 
 
 def cmd_bisect(dev, args):
     act = args.action
     sp = state_path(args, dev)
     st = load_json(sp, "search state")
+    if st: upgrade(st)
     if act == "undo": return cmd_undo(dev, args)
-    if act == "start":
+    if act == "start" and not (st and st.get("phase") in ("moving", "finishing", "undoing")):
+        # (if the last command was stopped part-way, running start again finishes it, below)
         if st and st.get("phase") != "done":
             raise Plain(f"A search is already running on this device (step {st['step']}). Answer it with good or "
                         f"bad, see where it is with 'status', or stop it with:  {command(args, 'bisect', 'undo')}")
-        if st:
-            os.replace(sp, os.path.join(os.path.dirname(sp), f"bisect-{st['session']}.json"))
-            if st.get("culprit"):
-                say(f"Note: {st['culprit']} (found last time) is still in quarantine; 'undo' puts it back.")
         r = find_suspects(dev, args)
         cands = [x for x in r["suspects"] if x["movable"]]
         if not cands:
             say("There is nothing to test: no added or changed files outside the system were found.")
             for n in r["notes"]: say("Note: " + n)
             return 0
-        session = "search-" + time.strftime("%Y%m%d-%H%M%S")
+        session = "search-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         uni = [{"p": x["path"], "q": f"{qbase_for(dev, x['path'])}/{session}/{x['path']}", "tier": x["tier"]}
                for x in cands]
+        preflight(dev, args, session, [u["q"].split("/" + session + "/")[0] for u in uni])
+        if st:
+            os.replace(sp, os.path.join(os.path.dirname(sp), f"bisect-{st['session']}.json"))
+            if st.get("found"):
+                say(f"Note: {', '.join(st['found'])} (found last time) is still in quarantine; 'undo' puts it back.")
         st = {"format": FORMAT, "session": session, "kind": dev.kind, "started": when(time.time()),
               "universe": uni, "candidates": [u["p"] for u in uni], "none_possible": True, "test_set": [],
-              "step": 1, "history": [], "phase": "moving", "problems": []}
-        st["target"] = plan(st)
+              "step": 1, "history": [], "phase": "moving", "problems": [], "mode": "halve", "parked": [],
+              "found": [], "dropped": []}
+        decide(st)
         save_json(sp, st)
         for n in r["notes"]: say("Note: " + n)
-        say(f"Searching {len(uni):,} suspects. This takes at most {steps_left(st)} restarts.")
+        say(f"Searching {len(uni):,} suspects. This takes about {steps_left(st)} restarts.")
         return run_moves(dev, args, st, sp)
     if not st:
         raise Plain("No search is running on this device. Start one with:  " + command(args, "bisect", "start"))
+    if st.get("phase") == "undoing":
+        say("An undo was interrupted before it finished; finishing it now.")
+        return cmd_undo(dev, args)
     if st.get("phase") in ("moving", "finishing"):
         say("The last step was interrupted before it finished; finishing it now.")
         if act in ("good", "bad"):
@@ -723,44 +864,53 @@ def cmd_bisect(dev, args):
         return run_moves(dev, args, st, sp)
     if act == "status": return show_status(dev, args, st)
     if st["phase"] == "done":
+        if st["found"] and not st.get("open_problem") and not st.get("undone"):
+            if act == "bad":
+                say(f"The problem is still there with {', '.join(st['found'])} in quarantine, so something else is "
+                    "involved too. Carrying on (that file stays in quarantine).")
+                reopen(st); save_json(sp, st)
+                return run_moves(dev, args, st, sp)
+            st["confirmed"] = when(time.time()); save_json(sp, st)
+            say("Good: it works with " + ", ".join(st["found"]) + " in quarantine. The search is finished.")
+            say("If you want it back anyway:  " + command(args, "undo"))
+            return 0
         say("This search has finished.")
         return show_status(dev, args, st)
     # act is good or bad, phase is testing
     answer(st, act)
-    if finished(st):
-        st["phase"] = "finishing"
-        st["target"] = st["candidates"][:1] if not st["none_possible"] else []
-    else:
-        st["phase"] = "moving"
-        st["target"] = plan(st)
+    decide(st)
     save_json(sp, st)   # the answer is recorded before anything moves
     return run_moves(dev, args, st, sp)
 
 
 def run_moves(dev, args, st, sp, mover=None):
-    finishing = st["phase"] == "finishing"
-    before = len(st.get("problems", []))
-    reach(dev, args, st, st["target"], mover)
-    probs = st["problems"][before:]
-    if not finishing and finished(st):     # files dropped out while moving and that settled it
-        st["phase"], st["target"] = "finishing", (st["candidates"][:1] if not st["none_possible"] else [])
-        save_json(sp, st)
+    before = len(st["problems"])
+    for _ in range(len(st["universe"]) + 5):
         reach(dev, args, st, st["target"], mover)
-        probs = st["problems"][before:]
-        finishing = True
-    if finishing:
+        if st["phase"] == "finishing" or (st["test_set"] and not settled(st)): break
+        decide(st); save_json(sp, st)   # files dropped out of the search: plan the step again
+    probs = st["problems"][before:]
+    if st["phase"] == "finishing":
         st["phase"] = "done"
-        st["culprit"] = st["candidates"][0] if st["candidates"] and not st["none_possible"] else None
+        st["culprit"] = st["found"][0] if st["found"] else None
+        st["culprits"] = list(st["found"])
         st["finished"] = when(time.time())
     else:
         st["phase"] = "testing"
     save_json(sp, st)
-    for p in probs: say("Note: " + p)
-    if finishing: return show_result(dev, args, st)
-    say(f"\nStep {st['step']}: moved {len(st['test_set']):,} of the {len(st['candidates']):,} remaining suspects "
-        f"into quarantine (the folder {QDIR} on the device).")
-    if st["test_set"][:3]:
-        say("  For example: " + ", ".join(st["test_set"][:3]) + ("..." if len(st["test_set"]) > 3 else ""))
+    for p in probs[:8]: say("Note: " + p)
+    if len(probs) > 8: say(f"Note: ...and {len(probs) - 8:,} more like these ({command(args, 'bisect', 'status')} --json lists them).")
+    if st["phase"] == "done": return show_result(dev, args, st)
+    T, C, P, F = st["test_set"], st["candidates"], st["parked"], st["found"]
+    if st.get("check_all"):
+        say(f"\nStep {st['step']}: every remaining suspect ({len(T):,} files) is now in quarantine (the folder {QDIR} "
+            "on the device), to check whether the problem is among them at all.")
+    else:
+        say(f"\nStep {st['step']}: moved {len(T):,} of the {len(C):,} remaining suspects into quarantine (the folder "
+            f"{QDIR} on the device).")
+        if P: say(f"  {len(P):,} other suspects stay there too while the search narrows down.")
+        if T[:3]: say("  For example: " + ", ".join(T[:3]) + ("..." if len(T) > 3 else ""))
+    if F: say(f"  Found earlier and still in quarantine: {', '.join(F)}")
     say(f"  About {steps_left(st)} step(s) to go.\n")
     say(instructions(dev, args))
     return 0
@@ -768,28 +918,50 @@ def run_moves(dev, args, st, sp, mover=None):
 
 def show_result(dev, args, st):
     n = len(st["history"])
-    if st.get("culprit"):
-        item = next(u for u in st["universe"] if u["p"] == st["culprit"])
-        say(f"\nFound it after {n} step(s): {st['culprit']}")
-        say(f"Everything else has been put back. This one file stays in quarantine ({item['q']}), so the device "
-            "should work now.")
+    F = st.get("found") or []
+    mv = Mover(dev, args, st["session"])
+    stuck = [u for u in st["universe"] if u["p"] not in F and mv.where(u) in ("quarantine", "both")]
+    back = "Everything else has been put back" if not stuck else \
+        f"{len(stuck):,} other file(s) could not be put back yet (see the notes); run 'undo' to try again"
+    untested = len(st["dropped"])
+    if F and st.get("open_problem"):
+        say(f"\nAfter {n} step(s): with {', '.join(F)} in quarantine the problem is still there, and none of the other "
+            "suspects causes it on its own, so the rest of the problem is not caused by a suspect.")
+        say(f"{back}. {'It stays' if len(F) == 1 else 'They stay'} in quarantine.")
+        say("Next: run the full Scan & Fix, or the system-file check for program files.")
+        say("To put it back as well:  " + command(args, "undo"))
+    elif F:
+        item = {u["p"]: u for u in st["universe"]}
+        if len(F) == 1:
+            say(f"\nFound it after {n} step(s): {F[0]}")
+            say(f"{back}. This one file stays in quarantine ({item[F[0]]['q']}), so the device should work now.")
+        else:
+            say(f"\nFound {len(F)} files after {n} step(s); each one causes the problem on its own:")
+            for f in F: say(f"  {f}   (in quarantine: {item[f]['q']})")
+            say(f"{back}. These files stay in quarantine, so the device should work now.")
+        say("Check it once more. If the problem is STILL there, something else is involved too; carry on with:  "
+            + command(args, "bisect", "bad"))
         say("If you want it back anyway:  " + command(args, "undo"))
+    elif not n:
+        say("\nNothing could be tested: none of the suspects could be moved (see the notes above). " + back.replace(
+            "Everything else has", "Anything that was moved has") + ".")
     else:
         say(f"\nAfter {n} step(s): the problem is still there with every suspect moved out of the way, so it is "
-            "not caused by any of them. Everything has been put back.")
+            f"not caused by any of them. {back.replace('Everything else', 'Everything')}.")
         say("Next: run the full Scan & Fix, or the system-file check for program files.")
+    if untested: say(f"({untested:,} suspect(s) could not be moved and were not tested; see 'status --json'.)")
     return 0
 
 
 def show_status(dev, args, st):
     if getattr(args, "json", False):
-        say(json.dumps({k: st.get(k) for k in ("session", "phase", "step", "candidates", "test_set", "culprit",
-                                                 "history", "problems")}, indent=1))
+        say(json.dumps({k: st.get(k) for k in ("session", "phase", "mode", "step", "candidates", "test_set", "parked",
+                                                 "found", "culprit", "dropped", "history", "problems")}, indent=1))
         return 0
     if st["phase"] == "done": return show_result(dev, args, st)
     say(f"Search started {st['started']}: step {st['step']}, {len(st['candidates']):,} suspects left, "
         f"about {steps_left(st)} step(s) to go.")
-    say(f"In quarantine now for this test: {len(st['test_set']):,} files.")
+    say(f"In quarantine now for this test: {len(st['test_set']) + len(st['parked']) + len(st['found']):,} files.")
     for h in st["history"]:
         say(f"  step {h['step']}: {h['moved']:,} of {h['left']:,} moved out -> problem "
             + ("gone" if h["answer"] == "good" else "still there"))
@@ -799,6 +971,11 @@ def show_status(dev, args, st):
 
 
 # ---------------------------------------------------------------- undo
+def safe_rel(p):
+    return isinstance(p, str) and bool(p) and "\0" not in p and not p.startswith(("/", "\\")) and \
+        not re.match(r"[A-Za-z]:", p) and ".." not in re.split(r"[\\/]", p)
+
+
 def read_logs(dev, args):
     pairs = {}
     paths = [os.path.join(prepared(args, dev.id), "restore-log.jsonl")]
@@ -807,17 +984,17 @@ def read_logs(dev, args):
         try: sessions = os.listdir(top)
         except OSError: continue
         paths += [os.path.join(top, s, "restore-log.jsonl") for s in sessions]
-    bad = 0
     for p in paths:
         try:
             with open(p) as f:
                 for line in f:
                     try: e = json.loads(line)
-                    except ValueError: bad += 1; continue   # a line cut short by a power cut: harmless
-                    if e.get("op") == "move" and e.get("from") and e.get("to"):
-                        if ".." in e["from"].split("/") or ".." in e["to"].split("/") or QDIR not in e["to"]:
-                            continue   # never follow a log entry out of the device or its quarantine
-                        pairs[(e["from"], e["to"])] = e.get("session", "")
+                    except ValueError: continue   # a line cut short by a power cut: harmless
+                    if not isinstance(e, dict) or e.get("op") != "move": continue
+                    src, dst = e.get("from"), e.get("to")
+                    # never follow a log entry out of the device, or to anywhere but its quarantine folder
+                    if safe_rel(src) and safe_rel(dst) and QDIR in dst.split("/")[:-1]:
+                        pairs[(src, dst)] = str(e.get("session", ""))
         except OSError: pass
     return pairs
 
@@ -826,10 +1003,13 @@ def cmd_undo(dev, args):
     sp = state_path(args, dev)
     st = load_json(sp, "search state")
     if st and st.get("phase") != "done":
-        st["phase"] = "undoing"; save_json(sp, st)
+        st["phase"] = "undoing"
+        try: save_json(sp, st)
+        except Plain: pass   # a full or locked stick must not stop files going back
     pairs = read_logs(dev, args)
     restored, problems, sessions = 0, [], set()
     for (p, q), sess in sorted(pairs.items()):
+        dev.check_present()
         mv = Mover(dev, args, sess or "unknown")
         item = {"p": p, "q": q}
         loc = mv.where(item)
@@ -840,13 +1020,18 @@ def cmd_undo(dev, args):
             problems.append(f"{p}: there is a newer file in its place, so the old one was left in {q}.")
     for s in sessions: Mover(dev, args, s).tidy()
     if st:   # the search is over: keep its record on the stick under its own name
-        st.update(phase="done", undone=when(time.time()), culprit=None)
-        save_json(sp, st)
-        os.replace(sp, os.path.join(os.path.dirname(sp), f"bisect-{st['session']}.json"))
+        st.update(phase="done", undone=when(time.time()), culprit=None, culprits=[], found=[])
+        try:
+            save_json(sp, st)
+            os.replace(sp, os.path.join(os.path.dirname(sp), f"bisect-{st['session']}.json"))
+        except (Plain, OSError):
+            problems.append("the search record on the stick could not be updated (is it full?); the files "
+                            "themselves are handled as described here.")
     for p in problems: say("Note: " + p)
-    if restored: say(f"Put back {restored:,} file(s) where they were. Nothing is in quarantine any more.")
+    if restored and not problems: say(f"Put back {restored:,} file(s) where they were. Nothing is in quarantine any more.")
+    elif restored: say(f"Put back {restored:,} file(s) where they were.")
     elif not problems: say("Nothing to put back: no files from this device are in quarantine.")
-    if problems: say(f"{len(problems)} file(s) could not be put back automatically (see the notes above).")
+    if problems: say(f"{len(problems)} problem(s) (see the notes above). Run undo again after fixing them.")
     return 0 if not problems else 1
 
 
@@ -869,14 +1054,20 @@ def main(argv=None):
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--stick")
     ap.add_argument("--device")
+    for stream in (sys.stdout, sys.stderr):   # a file name the console can't show must not stop the tool
+        try: stream.reconfigure(errors="backslashreplace")
+        except Exception: pass
     try:
         args = ap.parse_args(argv)
         if args.command == "bisect" and not args.action:
             raise Plain("Say what to do: bisect <device> start | good | bad | status | undo")
         if args.days < 1: raise Plain("--days must be 1 or more.")
         dev = Device(args.root, args, create_id=args.command == "baseline")
-        return {"baseline": cmd_baseline, "suspects": cmd_suspects, "bisect": cmd_bisect, "undo": cmd_undo}[
-            args.command](dev, args)
+        try:
+            return {"baseline": cmd_baseline, "suspects": cmd_suspects, "bisect": cmd_bisect, "undo": cmd_undo}[
+                args.command](dev, args)
+        finally:
+            dev.close()   # let go of the device, so it can be ejected
     except Plain as e:
         say(str(e)); return 1
     except KeyboardInterrupt:

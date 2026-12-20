@@ -11,7 +11,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 limactl shell "$VM" -- bash -s "$SRC" <<'VMEOF'
 set -e
 SRC="$1"; W="$SRC/ScanAndFix/whatbroke.py"; T="$SRC/tests-whatbroke.py"
-IMG=/tmp/wb-kindle.img; MNT=/mnt/wbkindle; WORK=$(mktemp -d /tmp/wbtest.XXXX)
+IMG=/var/tmp/wb-kindle.img; MNT=/mnt/wbkindle; WORK=$(mktemp -d /var/tmp/wbtest.XXXX)   # not /tmp: a small RAM disk
 OPTS="loop,uid=$(id -u),gid=$(id -g),shortname=mixed,utf8"
 mountit()  { sudo mount -o "$OPTS" "$IMG" "$MNT"; }
 replug()   { sync; sudo umount "$MNT"; mountit; }
@@ -26,7 +26,8 @@ echo "== FAT32 image mounted at $MNT ($(findmnt -no FSTYPE "$MNT")), Python $(py
 
 echo; echo "== 1. Test suite, Kindle fixtures on FAT, replugged between every bisect step"
 WHATBROKE_FIXTURES="$MNT" REPLUG_CMD="sync; sudo umount $MNT && sudo mount -o $OPTS $IMG $MNT" \
-  python3 -W ignore "$T" 2>&1 | tail -n 18
+  python3 -W ignore "$T" > "$WORK/suite.log" 2>&1 && rc=0 || rc=$?
+tail -n 18 "$WORK/suite.log"; [ $rc = 0 ] || { echo "FAIL: the test suite failed"; exit 1; }
 
 echo; echo "== 2. Command line, killed mid-step, carried on, undone"
 STICK="$WORK/stick"; K="$MNT"
