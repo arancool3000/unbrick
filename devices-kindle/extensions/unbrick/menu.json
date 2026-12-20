@@ -1,0 +1,46 @@
+{
+ "items": [
+  {
+   "name": "Unbrick",
+   "priority": 0,
+   "items": [
+    {
+     "name": "Check this Kindle",
+     "priority": 1,
+     "action": "bin/unbrick.sh",
+     "params": "check"
+    },
+    {
+     "name": "Save a snapshot (do this while it works)",
+     "priority": 2,
+     "action": "bin/unbrick.sh",
+     "params": "snapshot"
+    },
+    {
+     "name": "What changed since the snapshot?",
+     "priority": 3,
+     "action": "bin/unbrick.sh",
+     "params": "changes"
+    },
+    {
+     "name": "Move recent changes aside (find what broke it)",
+     "priority": 4,
+     "action": "bin/unbrick.sh",
+     "params": "aside"
+    },
+    {
+     "name": "Put everything back",
+     "priority": 5,
+     "action": "bin/unbrick.sh",
+     "params": "undo"
+    },
+    {
+     "name": "Clear junk files (half-copied, empty)",
+     "priority": 7,
+     "action": "bin/unbrick.sh",
+     "params": "junk"
+    }
+   ]
+  }
+ ]
+}

@@ -508,7 +508,7 @@ const MORE=[
  ['selfhosted','Home server fixes','Websites, certificates, containers, databases, full disks and bad deploys on a server or Pi.',['Check','Fix','Undo'],'linux'],
  ['brokenfiles','Repair broken files','Documents, PDFs, photos, cut-off videos, zips and databases. Originals are never changed.',['Check','Fix']],
  ['deeprecover','Deep Recovery','Looks everywhere a lost file could still be: earlier versions, cloud and app copies, previews, memory, free space.',['Search'],null,'name'],
- ['kindle','Kindle and e-readers','Copies your books off first, then checks the drive and clears what makes it crash.',['Check','Fix']],
+ ['kindle','Kindle and e-readers','Copies your books off first, then checks the drive and clears what makes it crash. "Put on Kindle" adds Unbrick to a jailbroken Kindle\'s KUAL menu, so it can check itself.',['Check','Fix','Put on Kindle']],
  ['phones','Phones','iPhone and Android: the official recovery and restore steps, from this computer.',['Start'],'nix'],
  ['explain','Explain what went wrong','Reads the last serious errors and says what broke, in plain English. Works offline.',['Explain']],
  ['report','Report','Makes a colour-coded report of the last check, and a copy with your personal details removed for sharing.',['Make']],
@@ -518,7 +518,7 @@ function drawMore(){ const box=q('#morelist'); box.innerHTML='';
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
     let inp=null; if(field){ inp=el('input'); inp.placeholder='Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
     btns.forEach((b,i)=>{ const x=el('button','pill'+(i===0?' dark':''),b); x.style.marginRight='6px';
-      x.onclick=()=>go('tool',{id,what:{Check:'check',Fix:'fix',Undo:'undo'}[b]||'fix',name:inp?inp.value:''}); h.append(x); });
+      x.onclick=()=>go('tool',{id,what:{Check:'check',Fix:'fix',Undo:'undo','Put on Kindle':'undo'}[b]||'fix',name:inp?inp.value:''}); h.append(x); });
     box.append(c); }); }
 drawMore();
 

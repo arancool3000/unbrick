@@ -2004,7 +2004,7 @@ def cmd_unreadable(opts):
     return unreadable(dev, {})
 
 USAGE_CMDS = ("detect", "rescue", "checkdrive", "clean", "addons", "firmware", "putback", "baseline", "bisect",
-              "undo", "unreadable", "all")
+              "undo", "unreadable", "onboard", "all")
 
 def main(argv):
     if argv and argv[0] in ("-h", "--help", "help"):
@@ -2028,6 +2028,21 @@ def main(argv):
         if cmd == "all": return cmd_all(opts)
         if cmd == "undo": return cmd_undo(opts, pos[1] if len(pos) > 1 else None)
         if cmd == "unreadable": return cmd_unreadable(opts)
+        if cmd == "onboard":
+            # put Unbrick ON the Kindle: a KUAL extension (only for Kindles that already run KUAL). Never jailbreaks anything.
+            reader = need_reader(opts)
+            if reader.kind != "kindle": raise Stop("Unbrick-on-the-reader is only for Kindles that already have KUAL.")
+            if not os.path.isdir(os.path.join(reader.root, "extensions")):
+                raise Stop("This Kindle has no KUAL extensions folder, so it can't run Unbrick itself. Everything else still works from the computer.")
+            src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "devices-kindle", "extensions", "unbrick")
+            if not os.path.isdir(src): raise Stop("The Kindle add-on isn't on this stick yet.")
+            if MODE == "scan": say("  (scan only: would copy Unbrick into the Kindle's KUAL menu)"); return 0
+            dst = os.path.join(reader.root, "extensions", "unbrick")
+            if os.path.isdir(dst): shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            say(f"  {time.strftime('%H:%M:%S')} FIXED Unbrick is on the Kindle: eject it, open KUAL, and choose Unbrick.")
+            say("  First thing to do there: 'Save a snapshot' while the Kindle works.")
+            return 0
         if cmd == "bisect":
             reader = need_reader(opts)
             if MODE == "scan": say("  (scan only: the search moves add-ons, so it doesn't run)"); return 0

@@ -160,7 +160,7 @@ def tool_cmd(t, what, p):
             if v: a += ["--" + k, v]
         if len(a) == 2: raise Nope("Type at least part of the file's name, or pick a kind of file, so Deep Recovery knows what to look for.")
         return py("deeprecover.py", *a, env=env)
-    if t == "kindle": return py("devices/kindle.py", *(["detect"] if what == "check" else []), env=env)
+    if t == "kindle": return py("devices/kindle.py", *({"check": ["detect"], "undo": ["onboard"]}.get(what, [])), env={**env, "MODE": "auto"} if what == "undo" else env)
     if t == "phones":
         if OS == "Windows": raise Nope("Phone repair runs from a Mac or Linux computer for now.")
         return sh("phones.sh", env=env)
