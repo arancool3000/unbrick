@@ -133,7 +133,7 @@ menu_plain() {   # used only if whiptail is missing
   clear
   printf '\n  UNBRICK\n\n%s\n\n' "$1"
   printf '  1  Repair this computer\n  2  Check only (change nothing)\n  3  Connect to Wi-Fi\n  4  Read the last report\n'
-  printf '  5  Recover deleted files\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
+  printf '  5  Recover deleted files\n  w  Windows Recover\n  d  Copy or Restore a Whole Disk\n  m  Quick memory check\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
   printf '  Type a number and press Enter: '; read -r CHOICE
 }
 
@@ -145,12 +145,15 @@ main_menu() {
   Reports are saved $([ "$WRITABLE" = yes ] && echo "on the stick, in the Reports folder" || echo "in memory only (the stick is read-only)")"
     CHOICE=""
     if command -v whiptail >/dev/null; then
-      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 20 70 8 \
+      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 22 74 11 \
         1 "Repair this computer" \
         2 "Check only (change nothing)" \
         3 "Connect to Wi-Fi" \
         4 "Read the last report" \
         5 "Recover deleted files" \
+        w "Windows Recover (start-up, updates, drivers, Safe Mode)" \
+        d "Copy or Restore a Whole Disk" \
+        m "Quick memory check (10 minutes)" \
         6 "Command line (for experts)" \
         7 "Restart" \
         8 "Switch off" 2>&1 >/dev/tty)
@@ -161,6 +164,13 @@ main_menu() {
       3) wifi;;
       4) show_report;;
       5) recover_files;;
+      w|W) clear; STICK="$STICK" bash "$STICK/ScanAndFix/winrecover.sh";;
+      d|D) clear; STICK="$STICK" bash "$STICK/ScanAndFix/diskcopy.sh";;
+      m|M) clear; echo; echo "  Testing memory for about 10 minutes. Any error means a memory stick is faulty."; echo
+           mb=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) / 1024 * 7 / 10 ))
+           if timeout 600 memtester "${mb}M" 1 2>&1 | grep -E --line-buffered "FAILURE|Done|Loop"; then :; fi
+           echo; echo "  Finished. 'FAILURE' lines mean faulty memory; none means this part of memory is fine."
+           echo "  For a full test, restart and choose \"Test this computer's memory\" in the start menu."; pause;;
       6) command_line;;
       7) clear; echo; echo "  Restarting. Take the stick out if you want the computer to start normally."; sync; sleep 2; systemctl reboot; sleep 30;;
       8) clear; echo; echo "  Switching off."; sync; sleep 1; systemctl poweroff; sleep 30;;

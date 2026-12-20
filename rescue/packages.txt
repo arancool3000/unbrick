@@ -83,3 +83,5 @@ procps
 pciutils
 usbutils
 dmidecode
+memtester
+partclone
