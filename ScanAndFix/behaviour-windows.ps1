@@ -40,6 +40,7 @@ $ProgressPreference = 'SilentlyContinue'
 $POINTS = @{ mass = 60; mass_more = 30; backup = 70; persist = 30; unsigned = 20; script = 40; clip = 25; cpu = 20; net = 15 }
 $LEVEL = @{ protect = 30; freeze = 60; lockdown = 90 }
 $WINDOW = 600; $MASS_N = 12; $MASS_S = 20
+$MASS_SLOW = 30       # ...or 30 files within 10 minutes (ransomware that goes slowly to stay under the 20 s count)
 $StateDir = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Unbrick\behaviour'
 $QDir = Join-Path $Stick 'Quarantine\behaviour-windows'
 $ME = $PID
@@ -102,8 +103,61 @@ public static class UnbrickNative {
         {".avi", new[]{"0:52494646"}}, {".wav", new[]{"0:52494646"}}, {".mp3", new[]{"0:494433", "0:FFFB", "0:FFF3", "0:FFF2"}},
         {".flac", new[]{"0:664C6143"}}, {".ogg", new[]{"0:4F676753"}}, {".mkv", new[]{"0:1A45DFA3"}}, {".psd", new[]{"0:38425053"}},
         {".tif", new[]{"0:49492A", "0:4D4D002A"}}, {".tiff", new[]{"0:49492A", "0:4D4D002A"}}, {".sqlite", new[]{"0:53514C697465"}},
-        {".db", new[]{"0:53514C697465"}}, {".iso", new string[0]}, {".vhdx", new string[0]}, {".pst", new[]{"0:2142444E"}}
+        {".db", new[]{"0:53514C697465"}}, {".iso", new string[0]}, {".vhdx", new string[0]}, {".pst", new[]{"0:2142444E"}},
+        {".whl", new[]{"0:504B"}}, {".apk", new[]{"0:504B"}}, {".xpi", new[]{"0:504B"}}, {".nupkg", new[]{"0:504B"}}, {".vsix", new[]{"0:504B"}},
+        {".odp", new[]{"0:504B"}}, {".webm", new[]{"0:1A45DFA3"}}, {".m4v", new[]{"4:66747970"}}, {".3gp", new[]{"4:66747970"}},
+        {".wmv", new[]{"0:3026B275"}}, {".wma", new[]{"0:3026B275"}}, {".flv", new[]{"0:464C56"}}, {".zst", new[]{"0:28B52FFD"}},
+        {".cr2", new[]{"0:49492A"}}, {".nef", new[]{"0:4D4D002A", "0:49492A"}}, {".arw", new[]{"0:49492A"}}, {".dng", new[]{"0:49492A", "0:4D4D002A"}}
     };
+    static readonly HashSet<string> Text = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        ".txt", ".csv", ".tsv", ".md", ".json", ".xml", ".html", ".htm", ".log", ".py", ".js", ".ts", ".c", ".h", ".cpp", ".cs", ".java",
+        ".svg", ".tex", ".ini", ".yaml", ".yml", ".sql", ".eml", ".vcf", ".ics", ".bat", ".ps1", ".css", ".srt", ".reg"
+    };
+    static readonly HashSet<string> Other = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        ".bak", ".old", ".orig", ".tmp", ".lnk", ".url", ".ini", ".heif", ".mpg", ".mpeg", ".m2ts", ".jfif"
+    };
+    // a name a person or a normal program would give a file (photo.jpeg -> photo.jpg is a tidy-up; x.docx -> x.docx.locked is not)
+    public static bool Known(string ext) { return Magic.ContainsKey(ext) || Text.Contains(ext) || Natural.Contains(ext) || Other.Contains(ext); }
+    // a zip whose entries are password-protected (Qlocker-style: files moved into a password zip)
+    public static bool EncryptedZip(string path) {
+        byte[] b = new byte[8]; int n;
+        try { using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { n = f.Read(b, 0, 8); } }
+        catch { return false; }
+        return n == 8 && b[0] == 0x50 && b[1] == 0x4B && b[2] == 3 && b[3] == 4 && (b[6] & 1) == 1;
+    }
+    static uint Crc32(byte[] b, int off, int len) {
+        uint c = 0xFFFFFFFF;
+        for (int i = off; i < off + len; i++) { c ^= b[i]; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1; }
+        return ~c;
+    }
+    // the type header is right but what follows isn't (ransomware that keeps the first bytes so the type check passes)
+    static bool BrokenInside(string ext, byte[] b, int n) {
+        ext = ext.ToLowerInvariant();
+        if (ext == ".png") {
+            if (n < 20) return true;
+            long len = ((long)b[8] << 24) | ((long)b[9] << 16) | ((long)b[10] << 8) | b[11];
+            if (len > n - 20) return true;
+            uint want = ((uint)b[16 + len] << 24) | ((uint)b[17 + len] << 16) | ((uint)b[18 + len] << 8) | b[19 + len];
+            return Crc32(b, 12, (int)len + 4) != want;
+        }
+        if (ext == ".jpg" || ext == ".jpeg") {
+            if (n < 6) return true;
+            if (b[3] < 0xE0 && Array.IndexOf(new byte[]{0xDB, 0xC0, 0xC2, 0xC4, 0xDD, 0xFE}, b[3]) < 0) return true;
+            int at = 4 + (b[4] << 8 | b[5]);
+            return at + 1 < n && b[at] != 0xFF;
+        }
+        if (ext == ".pdf") {
+            string head = System.Text.Encoding.ASCII.GetString(b, 0, Math.Min(n, 2048));
+            return !System.Text.RegularExpressions.Regex.IsMatch(head, @"\d+\s+\d+\s+obj\s*(<<|\[)");
+        }
+        string[] m;
+        if (Magic.TryGetValue(ext, out m) && m.Length == 1 && m[0] == "0:504B" && n > 30 && b[2] == 3 && b[3] == 4) {
+            int len = b[26] | b[27] << 8;
+            if (len <= 0 || len >= 512 || 30 + len > n) return true;
+            for (int i = 30; i < 30 + len; i++) if (b[i] < 32 || b[i] > 126) return true;
+        }
+        return false;
+    }
     static readonly HashSet<string> Natural = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         ".gpg", ".pgp", ".age", ".asc", ".bin", ".dat", ".img", ".vmdk", ".vhd", ".qcow2", ".aac", ".opus", ".woff2", ".pack", ".idx",
         ".cab", ".msi", ".tmp", ".part", ".crdownload", ".partial", ".!ut", ".etl", ".edb", ".ost", ".kdbx", ".bitlocker"
@@ -128,13 +182,21 @@ public static class UnbrickNative {
         try { using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { n = f.Read(b, 0, b.Length); } }
         catch { return -1; }
         if (n < 512) return 0;
-        if (Entropy(b, n) < (n >= 4096 ? 7.5 : 7.0)) return 0;
         string ext = Path.GetExtension(path);
+        if (Text.Contains(ext)) {      // a text file is never random anywhere: also catches encrypting only every few KB
+            byte[] blk = new byte[4096];
+            for (int i = 0; i == 0 || i < n - 1023; i += 4096) {
+                int k = Math.Min(4096, n - i); Array.Copy(b, i, blk, 0, k);
+                if (Entropy(blk, k) > (k >= 4096 ? 7.5 : 7.0)) return 1;
+            }
+            return 0;
+        }
+        if (Entropy(b, n) < (n >= 4096 ? 7.5 : 7.0)) return 0;
         if (Natural.Contains(ext)) return 0;
         string[] m;
         if (Magic.TryGetValue(ext, out m)) {
             if (m.Length == 0) return 0;
-            foreach (string s in m) if (Starts(b, n, s)) return 0;
+            foreach (string s in m) if (Starts(b, n, s)) return BrokenInside(ext, b, n) ? 1 : 0;
             return 1;
         }
         return 1;
@@ -152,7 +214,7 @@ public class UnbrickWatch {
             w.IncludeSubdirectories = true; w.InternalBufferSize = 65536;
             w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
             w.Changed += (s, e) => Q.Enqueue("W|" + e.FullPath);
-            w.Created += (s, e) => Q.Enqueue("W|" + e.FullPath);
+            w.Created += (s, e) => Q.Enqueue("C|" + e.FullPath);
             w.Deleted += (s, e) => Q.Enqueue("D|" + e.FullPath);
             w.Renamed += (s, e) => Q.Enqueue("R|" + e.OldFullPath + "|" + e.FullPath);
             w.Error += (s, e) => Interlocked.Increment(ref Overflows);
@@ -180,6 +242,7 @@ function ConvertTo-HT($o) {
 function New-State { @{ allow = @(); known = @(); frozen = @{}; resumed = @{}; network_off = @(); snapshots = @(); cfa_before = '' } }
 function Load-State {
   $s = New-State
+  if ($script:UntrustedState -and $DryRun) { return $s }
   try {
     $f = Join-Path $StateDir 'state.json'
     if (Test-Path -LiteralPath $f) {
@@ -191,10 +254,34 @@ function Load-State {
   $s
 }
 function Protect-Folder([string]$d) {
-  # SYSTEM and Administrators only (well-known SIDs, so it works in every language); hidden + system attribute
+  # SYSTEM and Administrators only (well-known SIDs, so it works in every language); hidden + system attribute.
+  # Owner first, then every old permission dropped: a folder someone else made keeps no way back in.
   New-Item -ItemType Directory -Force -Path $d | Out-Null
-  & icacls.exe $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 2>&1 | Out-Null
+  & icacls.exe $d /setowner '*S-1-5-32-544' /T /C 2>&1 | Out-Null
+  & icacls.exe $d /reset /T /C 2>&1 | Out-Null
+  & icacls.exe $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C 2>&1 | Out-Null
   try { (Get-Item -LiteralPath $d -Force).Attributes = 'Directory, Hidden, System' } catch { }
+}
+function Test-StateTrusted([string]$d) {
+  # ProgramData lets any user make folders: a program could make Unbrick's folder first and write itself into the allow list
+  if (-not (Test-Path -LiteralPath $d)) { return $true }
+  try { $acl = Get-Acl -LiteralPath $d -ErrorAction Stop } catch { return $false }
+  $ok = @('S-1-5-18', 'S-1-5-32-544')
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $ok) { return $false }
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ([string]$r.AccessControlType -eq 'Allow' -and ([int]$r.FileSystemRights -band 0xD0156) -and $r.IdentityReference.Value -notin $ok) { return $false }
+  }
+  $true
+}
+$script:UntrustedState = $false
+function Confirm-StateDir {
+  if (Test-StateTrusted $StateDir) { return }
+  Say 'WARNING Unbrick''s notes folder on this PC was made or changed by another program: its allow list is ignored and the folder is locked again'
+  $script:UntrustedState = $true
+  if ($DryRun) { return }
+  $f = Join-Path $StateDir 'state.json'
+  try { if (Test-Path -LiteralPath $f) { Move-Item -LiteralPath $f -Destination (Join-Path $StateDir ('state.untrusted-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json')) -Force -ErrorAction Stop } } catch { }
+  Protect-Folder $StateDir
 }
 function Save-State($s) {
   if ($DryRun) { return }
@@ -259,35 +346,48 @@ function Get-Pearson([double[]]$a, [double[]]$b) {
 }
 
 # ------------------------------------------------------------------ file events -> scrambled / renamed counts
-function Read-FileBurst($watcher) {
-  # returns @{ n = scrambled+renamed files; bytes; exts }
+function Read-FileBurst($watcher, [double]$now) {
+  # returns @{ hits = files changed or renamed into scrambled data; fresh = brand-new scrambled files; gone; archives }
+  # A file made in the last minute and then written is still "new" (a download or a backup writing its own new files).
   $changed = New-Object 'System.Collections.Generic.HashSet[string]'; $renamed = New-Object 'System.Collections.Generic.HashSet[string]'
+  $gone = New-Object 'System.Collections.Generic.HashSet[string]'
   $item = $null
   while ($watcher.Q.TryDequeue([ref]$item)) {
     $f = $item.Split('|')
-    if ($f[0] -eq 'W') { [void]$changed.Add($f[1]) }
+    if ($f[0] -eq 'C') {      # really new (not an old file written over, which some systems also report as "created")
+      if (([DateTime]::UtcNow - [IO.File]::GetCreationTimeUtc($f[1])).TotalSeconds -lt 60) { $script:Created[$f[1]] = $now }
+      [void]$changed.Add($f[1])
+    }
+    elseif ($f[0] -eq 'W') { [void]$changed.Add($f[1]) }
+    elseif ($f[0] -eq 'D') { [void]$gone.Add($f[1]) }
     elseif ($f[0] -eq 'R') {
       $old = $f[1]; $new = $f[2]
-      if ($new.StartsWith($old + '.') -or [IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileNameWithoutExtension($old) -or
+      if ($script:Created.ContainsKey($old)) { $script:Created[$new] = $now }       # a new file getting its final name
+      elseif ($new.StartsWith($old + '.') -or [IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileNameWithoutExtension($old) -or
           [IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileName($old)) { [void]$renamed.Add($new) }
       [void]$changed.Add($new)
     }
   }
-  $bad = New-Object 'System.Collections.Generic.HashSet[string]'; $look = 0
+  foreach ($k in @($script:Created.Keys)) { if ($now - $script:Created[$k] -gt 60) { $script:Created.Remove($k) } }
+  $hits = @(); $fresh = @(); $archives = @(); $look = 0
   foreach ($p in $changed) {
     if ($look -ge 300) { break }
     if ($p -match '\\(AppData|\.git|node_modules|\$RECYCLE\.BIN)\\' -or (Test-Path -LiteralPath $p -PathType Container)) { continue }
     $look++
-    if ([UnbrickNative]::Scrambled($p) -eq 1) { [void]$bad.Add($p) }
+    $ext = [IO.Path]::GetExtension($p)
+    $bad = [UnbrickNative]::Scrambled($p) -eq 1
+    if ($ext -eq '.zip' -and [UnbrickNative]::EncryptedZip($p)) { $archives += $p }
+    $size = 0L; try { $size = (New-Object IO.FileInfo $p).Length } catch { }
+    if ($renamed.Contains($p) -and ($bad -or -not [UnbrickNative]::Known($ext))) { $hits += , @($p, $size) }
+    elseif ($bad -and $script:Created.ContainsKey($p)) { $fresh += , @($p, $size) }
+    elseif ($bad) { $hits += , @($p, $size) }
   }
-  $all = New-Object 'System.Collections.Generic.HashSet[string]'; $all.UnionWith($bad); $all.UnionWith($renamed)
-  $bytes = 0L; foreach ($p in $all) { try { $bytes += (New-Object IO.FileInfo $p).Length } catch { } }
-  $exts = @($all | Select-Object -First 50 | ForEach-Object { $e = [IO.Path]::GetExtension($_).ToLower(); if ($e) { $e } else { 'no extension' } } | Sort-Object -Unique | Select-Object -First 3)
-  @{ n = $all.Count; bytes = $bytes; exts = $exts }
+  @{ hits = $hits; fresh = $fresh; gone = @($gone); archives = $archives }
 }
 
 # ------------------------------------------------------------------ the engine
-$script:Procs = @{}; $script:Mass = New-Object System.Collections.ArrayList; $script:FBins = New-Object System.Collections.ArrayList
+$script:Procs = @{}; $script:FBins = New-Object System.Collections.ArrayList; $script:Created = @{}
+$script:Win = @{ hits = @{}; fresh = @{}; gone = @{}; arch = @{} }; $script:SlowArmed = 0; $script:Pending = $null      # path -> @(time, size): each file counts once
 $script:GlobalEvents = New-Object System.Collections.ArrayList; $script:LastSnapshot = 0; $script:SnapJob = $null
 $script:LockedDown = $false; $script:MassArmed = 0; $script:FirstRun = $false; $script:Parents = @{}
 $script:PersistSeen = $null; $script:ShadowCount = $null; $script:State = $null
@@ -297,11 +397,18 @@ function Get-Score($p, [double]$now) {
   foreach ($e in $keep) { [void]$p.events.Add($e) }
   $s = 0; foreach ($e in $p.events) { $s += $e[1] }; $s
 }
-function Test-Skip($p) {
-  $script:Parents.ContainsKey($p.pid) -or $p.pid -le 4 -or $p.name -match $SAFE_NAMES -or
-  ($script:State.allow -contains $p.ident) -or ($script:State.allow -contains $p.exe) -or $p.cmd -match 'behaviour-windows\.ps1'
+# Windows' own folder, minus its corners anyone can write to (malware hides there, under Windows' own names)
+function Test-WinOwn([string]$exe) {
+  ($exe -like "$env:SystemRoot\*") -and $exe -notmatch '(?i)\\Windows\\(Temp|Tasks|Tracing|debug|Registration\\CRMLog|System32\\(Tasks|spool\\(drivers\\color|PRINTERS)|Microsoft\\Crypto\\RSA\\MachineKeys|com\\dmp|FxsTmp)|SysWOW64\\(Tasks|com\\dmp|FxsTmp))\\'
 }
-function Test-New($p) { -not ($script:State.known -contains $p.ident) -and -not ($p.exe -like "$env:SystemRoot\*") }
+function Test-Skip($p) {
+  # a Windows name only counts for Windows' own program (malware calling itself svchost.exe is still scored); only this
+  # very script is skipped, not any program that merely mentions its name
+  $script:Parents.ContainsKey($p.pid) -or $p.pid -le 4 -or
+  ($p.name -match $SAFE_NAMES -and ($p.exe -notmatch '\\' -or (Test-WinOwn $p.exe) -or $p.exe -like "$env:ProgramData\Microsoft\Windows Defender\*" -or $p.exe -like "$env:ProgramFiles\Windows Defender\*")) -or
+  ($script:State.allow -contains $p.ident) -or ($script:State.allow -contains $p.exe) -or ($PSCommandPath -and $p.ident -eq "$($p.exe) $PSCommandPath")
+}
+function Test-New($p) { -not ($script:State.known -contains $p.ident) -and -not (Test-WinOwn $p.exe) }
 function Test-Has($p, [string]$kind) { foreach ($e in $p.events) { if ($e[2] -eq $kind) { return $true } }; $false }
 
 function Add-Points($p, [string]$kind, [int]$pts, [string]$why, [double]$now) {
@@ -451,6 +558,9 @@ function Get-Writers([double]$now, [double]$size) {
   $files = New-Object double[] 31
   foreach ($b in $script:FBins) { $i = [int][Math]::Floor($b[0]) - $secs; if ($i -ge 0 -and $i -le 30) { $files[$i] += $b[1] } }
   $hits = @{}
+  # rising and falling together means something only over several seconds: with one burst, any program that happened
+  # to write once at that moment would "match" perfectly
+  if (@($files | Where-Object { $_ -gt 0 }).Count -lt 3) { return @() }
   foreach ($p in @($script:Procs.Values)) {
     if ($p.writes.Count -lt 5 -or (Test-Skip $p)) { continue }
     $w = New-Object double[] 31
@@ -459,11 +569,13 @@ function Get-Writers([double]$now, [double]$size) {
       if ($i -ge 0 -and $i -le 30) { $w[$i] += [Math]::Max(0, $p.writes[$j][1] - $p.writes[$j - 1][1]) }
     }
     $sum = ($w | Measure-Object -Sum).Sum
-    if ($sum -lt [Math]::Max(100000, $size / 4) -or $sum -gt $size * 20) { continue }
+    # enough writing to matter and not wildly more than the scrambled files (a VM or a big download); no lower limit from
+    # their size: ransomware that encrypts only the first KBs of each file writes little
+    if ($sum -lt 50000 -or $sum -gt [Math]::Max($size, 1) * 20 -or @($w | Where-Object { $_ -gt 0 }).Count -lt 2) { continue }
     $best = 0.0
     for ($lag = 0; $lag -le 3; $lag++) { $r = Get-Pearson $w[0..(30 - $lag)] $files[$lag..30]; if ($r -gt $best) { $best = $r } }
-    if ($best -ge 0.5) {
-      $h = 2 * $best
+    if ($best -ge 0.6) {
+      $h = 2 * $best        # tie-breaks between programs that match: a new or unsigned program is the likelier culprit
       if (Test-New $p) { $h += 0.5 }
       if ((Get-SignClass $p.exe) -in 'unsigned', 'invalid') { $h += 0.5 }
       $hits[$p.pid] = $h
@@ -474,23 +586,56 @@ function Get-Writers([double]$now, [double]$size) {
   @($ranked | Select-Object -First 2 | ForEach-Object { $script:Procs[[int]$_.Key] })
 }
 
+function Get-Counted([double]$since) {
+  # distinct files scrambled since a time: changed or renamed ones, plus brand-new scrambled files only as far as originals
+  # vanished alongside them (a backup or a download writes new files but deletes nothing), plus every vanished file if a
+  # password zip appeared (files moved into an encrypted archive)
+  $h = 0; $size = 0.0; $fresh = 0; $gone = 0; $arch = $false
+  foreach ($v in $script:Win.hits.Values) { if ($v[0] -ge $since) { $h++; $size += $v[1] } }
+  foreach ($v in $script:Win.fresh.Values) { if ($v[0] -ge $since) { $fresh++; $size += $v[1] } }
+  foreach ($v in $script:Win.gone.Values) { if ($v[0] -ge $since) { $gone++ } }
+  foreach ($v in $script:Win.arch.Values) { if ($v[0] -ge $since) { $arch = $true } }
+  $explained = if ($arch) { $gone } else { [Math]::Min($fresh, $gone) }
+  @(($h + $explained), $size)
+}
 function On-Files($burst, [double]$now) {
-  if ($burst.n -le 0) { return }
-  [void]$script:FBins.Add(@($now, $burst.n)); while ($script:FBins.Count -gt 200) { $script:FBins.RemoveAt(0) }
-  [void]$script:Mass.Add(@($now, $burst.n, $burst.bytes))
-  while ($script:Mass.Count -and $now - $script:Mass[0][0] -gt $MASS_S) { $script:Mass.RemoveAt(0) }
-  $total = 0; $size = 0.0; foreach ($m in $script:Mass) { $total += $m[1]; $size += $m[2] }
-  if ($total -lt $MASS_N) { $script:MassArmed = 0; return }
-  if ($total -lt $script:MassArmed) { return }
-  $script:MassArmed = $total + $MASS_N
-  Say "ALERT $total files in your folders were rewritten into scrambled data or renamed in $MASS_S s ($($burst.exts -join ', '))"
+  if (-not ($burst.hits.Count + $burst.fresh.Count + $burst.gone.Count + $burst.archives.Count)) { return }
+  $before = (Get-Counted ($now - $MASS_S))[0]
+  foreach ($x in $burst.hits) { if (-not $script:Win.hits.ContainsKey($x[0])) { $script:Win.hits[$x[0]] = @($now, $x[1]) }; $script:Win.fresh.Remove($x[0]) }
+  foreach ($x in $burst.fresh) { if (-not $script:Win.fresh.ContainsKey($x[0])) { $script:Win.fresh[$x[0]] = @($now, $x[1]) } }
+  foreach ($x in $burst.gone) { if (-not $script:Win.gone.ContainsKey($x)) { $script:Win.gone[$x] = @($now, 0) } }
+  foreach ($x in $burst.archives) { $script:Win.arch[$x] = @($now, 0) }
+  foreach ($d in $script:Win.Values) { foreach ($k in @($d.Keys)) { if ($now - $d[$k][0] -gt $WINDOW) { $d.Remove($k) } } }
+  $c = Get-Counted ($now - $MASS_S); $total = $c[0]; $size = $c[1]
+  if ($total -gt $before) { [void]$script:FBins.Add(@($now, ($total - $before))); while ($script:FBins.Count -gt 200) { $script:FBins.RemoveAt(0) } }
+  $slow = Get-Counted ($now - $WINDOW)
+  if ($total -lt $MASS_N) { $script:MassArmed = 0 }
+  if ($slow[0] -lt $MASS_SLOW) { $script:SlowArmed = 0 }
+  if ($total -ge $MASS_N -and $total -ge $script:MassArmed) {
+    $script:MassArmed = $total + $MASS_N; $script:SlowArmed = $slow[0] + $MASS_SLOW; $what = "$total files in your folders were rewritten into scrambled data or renamed in $MASS_S s"
+  } elseif ($slow[0] -ge $MASS_SLOW -and $slow[0] -ge $script:SlowArmed) {
+    $script:SlowArmed = $slow[0] + $MASS_SLOW; $size = $slow[1]
+    $what = "$($slow[0]) files in your folders were rewritten into scrambled data or renamed in the last $($WINDOW / 60) minutes"
+  } else { return }
+  $exts = @(@($script:Win.hits.Keys) | Select-Object -Last 50 | ForEach-Object { $e = [IO.Path]::GetExtension($_).ToLower(); if ($e) { $e } else { 'no extension' } } | Sort-Object -Unique | Select-Object -First 3)
+  Say "ALERT $what$(if ($exts.Count) { " ($($exts -join ', '))" })"
   Invoke-Protect 'files are being scrambled' $now          # protect first: the shadow copy starts before anything else
   $who = @(Get-Writers $now $size)
-  if (-not $who.Count) { Add-Global $POINTS.mass 'no program could be pinned down for it' $now; return }
+  if ($who.Count) { Add-Blame $who $now }
+  elseif (-not $script:Pending) { $script:Pending = @($now, $size) }      # a program only seconds old has too little history: keep looking
+}
+function Add-Blame($who, [double]$now) {
   foreach ($p in $who) {
     if (Test-Has $p 'mass') { Add-Points $p 'mass' $POINTS.mass_more 'is still rewriting files' $now }
     else { Add-Points $p 'mass' $POINTS.mass 'is rewriting files in your folders' $now }
   }
+}
+function Step-Pending([double]$now) {
+  # keep trying to find who scrambled the files for 30 s; only then count it against nobody in particular
+  if (-not $script:Pending) { return }
+  $who = @(Get-Writers $now $script:Pending[1])
+  if ($who.Count) { $script:Pending = $null; Add-Blame $who $now }
+  elseif ($now - $script:Pending[0] -gt 30) { $script:Pending = $null; Add-Global $POINTS.mass 'no program could be pinned down for it' $now }
 }
 
 # ------------------------------------------------------------------ the three steps
@@ -537,7 +682,7 @@ function Invoke-Freeze($p, [double]$now) {
   $rc = [UnbrickNative]::Suspend($p.pid)
   if ($rc -ne 0) { Say "WARNING could not freeze '$($p.name)' (it is protected or has ended): cutting the network instead"; Invoke-Lockdown "'$($p.name)' could not be frozen"; return }
   $rules = @()
-  if ($p.exe -match '^[A-Za-z]:\\' -and -not ($p.exe -like "$env:SystemRoot\*")) {
+  if ($p.exe -match '^[A-Za-z]:\\' -and -not (Test-WinOwn $p.exe)) {
     foreach ($dir in 'Outbound', 'Inbound') {
       $n = "Unbrick-block-$($p.pid)-$dir"
       if (New-NetFirewallRule -Name $n -DisplayName "Unbrick: blocked $($p.name) ($dir)" -Program $p.exe -Direction $dir -Action Block -Profile Any) { $rules += $n }
@@ -547,7 +692,7 @@ function Invoke-Freeze($p, [double]$now) {
   Save-State $script:State
   Say "FIXED froze '$($p.name)' (process $($p.pid)): it can't do anything more. Nothing was deleted. Allow it: behaviour-windows.ps1 allow $($p.pid)"
   if ($rules.Count) { Say "FIXED its internet is blocked (firewall rule for that program)" }
-  elseif ($p.exe -like "$env:SystemRoot\*") { Say "its program is part of Windows, so its internet can't be blocked on its own: all network goes off if it scores higher" }
+  elseif (Test-WinOwn $p.exe) { Say "its program is part of Windows, so its internet can't be blocked on its own: all network goes off if it scores higher" }
   Save-Evidence $p
   Show-Warning "Unbrick froze '$($p.name)': it was behaving like malware. Nothing was deleted."
 }
@@ -631,6 +776,7 @@ function Start-Watch {
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
   if (-not $isAdmin -and -not $DryRun) { Say 'WARNING Live protection needs administrator rights to snapshot, freeze and cut the network: start it from the Unbrick app'; return 1 }
   if (-not (Load-Native)) { Say 'WARNING Windows could not prepare the behaviour watch (.NET is missing or blocked): run Windows Update, then start Live protection again'; return 1 }
+  Confirm-StateDir
   $script:State = Load-State; $script:FirstRun = -not @($script:State.known).Count; $script:Parents = Get-MyAncestors
   $roots = @(Get-WatchRoots); $w = New-Object UnbrickWatch; $ok = 0
   foreach ($r in $roots) { if ($w.Add($r)) { $ok++ } }
@@ -651,7 +797,7 @@ function Start-Watch {
           On-NewProcess $p $now
         }
       }
-      On-Files (Read-FileBurst $w) $now
+      On-Files (Read-FileBurst $w $now) $now
       if ($w.Overflows -gt $overflows) { $overflows = $w.Overflows; Say 'WARNING so many files changed at once that Windows dropped some notices: the next check catches up' }
       if (-not $NoClipboard) { $c = Get-Clipboard -Raw; if ($null -ne $c -and $c -ne $script:ClipPrev) { $script:ClipPrev = $c; $k = Test-ClipSwap $c $now
           if ($k) {
@@ -665,6 +811,7 @@ function Start-Watch {
         $script:State.known = @(@($script:State.known) + @($script:Procs.Values | Where-Object { $now - $_.seen -gt 3600 -and -not $_.events.Count } | ForEach-Object { $_.ident }) | Sort-Object -Unique)
         Save-State $script:State
       }
+      if ($tick % 2 -eq 0) { Step-Pending $now }
       Invoke-Escalate $now; Complete-Snapshot
       $rest = 1.0 - ((Now) - $now); if ($rest -gt 0) { Start-Sleep -Milliseconds ([int]($rest * 1000)) }
     }
@@ -691,6 +838,7 @@ function Get-FrozenEntry($s, [int]$id) {
 
 function Invoke-Action {
   if (-not (Load-Native)) { Say 'WARNING Windows could not prepare Unbrick''s helpers (.NET is missing or blocked): run Windows Update, then try again'; return 1 }
+  Confirm-StateDir
   $s = Load-State
   switch ($Action) {
     'status' {
@@ -753,7 +901,7 @@ function Invoke-SelfTest {
   $rnd = New-Object byte[] 20000; (New-Object Random 7).NextBytes($rnd)
   [IO.File]::WriteAllText((Join-Path $d 'a.txt'), ('hello world ' * 1000))
   [IO.File]::WriteAllBytes((Join-Path $d 'b.txt'), $rnd)
-  [IO.File]::WriteAllBytes((Join-Path $d 'c.jpg'), [byte[]](0xFF, 0xD8, 0xFF) + $rnd)
+  [IO.File]::WriteAllBytes((Join-Path $d 'c.jpg'), [byte[]](0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xFF, 0xDB) + $rnd)
   [IO.File]::WriteAllBytes((Join-Path $d 'd.jpg'), $rnd)
   [IO.File]::WriteAllBytes((Join-Path $d 'e.docx.locked'), $rnd)
   [IO.File]::WriteAllBytes((Join-Path $d 'f.gpg'), $rnd)
@@ -779,9 +927,46 @@ function Invoke-SelfTest {
   $w = New-Object UnbrickWatch; [void]$w.Add($lab); Start-Sleep -Milliseconds 300
   0..29 | ForEach-Object { $p = Join-Path $lab "lab-$_.txt"; $b = New-Object byte[] 9600; (New-Object Random $_).NextBytes($b); [IO.File]::WriteAllBytes($p, $b); Move-Item -LiteralPath $p -Destination "$p.locked" }
   Start-Sleep -Milliseconds 1500
-  $burst = Read-FileBurst $w; $w.Stop()
-  Check 'lab burst counted' ($burst.n -ge 25) $true
-  Check 'lab burst extension' ($burst.exts -join ',') '.locked'
+  $burst = Read-FileBurst $w 100; $w.Stop()
+  Check 'lab burst counted' ($burst.hits.Count -ge 25) $true
+  Check 'lab burst extension' ((@($burst.hits | ForEach-Object { [IO.Path]::GetExtension($_[0]) }) | Sort-Object -Unique) -join ',') '.locked'
+  # adversarial cases (tests-behaviour-adversarial.py has the same ones for the Mac engine)
+  $jfif = [byte[]](0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10) + [Text.Encoding]::ASCII.GetBytes('JFIF') + [byte[]](0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xFF, 0xDB, 0, 0x43) + $rnd
+  [IO.File]::WriteAllBytes((Join-Path $d 'g.jpg'), $jfif)
+  $kept = [byte[]]($jfif[0..15] + $rnd[0..9999]); [IO.File]::WriteAllBytes((Join-Path $d 'h.jpg'), $kept)
+  [IO.File]::WriteAllBytes((Join-Path $d 'i.pdf'), [Text.Encoding]::ASCII.GetBytes("%PDF-1.7`n1 0 obj`n<< >>`nendobj`n") + $rnd)
+  [IO.File]::WriteAllBytes((Join-Path $d 'j.pdf'), [Text.Encoding]::ASCII.GetBytes("%PDF-1.7`n%") + $rnd)
+  $txt = [Text.Encoding]::ASCII.GetBytes(('plain words ' * 20000)); [Array]::Copy($rnd, 0, $txt, 0, 4096); [IO.File]::WriteAllBytes((Join-Path $d 'k.txt'), $txt)
+  [IO.File]::WriteAllBytes((Join-Path $d 'l.zip'), [byte[]](0x50, 0x4B, 3, 4, 20, 0, 1, 0) + $rnd)
+  Check 'real-looking jpg' ([UnbrickNative]::Scrambled((Join-Path $d 'g.jpg'))) 0
+  Check 'jpg scrambled after its header' ([UnbrickNative]::Scrambled((Join-Path $d 'h.jpg'))) 1
+  Check 'real-looking pdf' ([UnbrickNative]::Scrambled((Join-Path $d 'i.pdf'))) 0
+  Check 'pdf scrambled after its header' ([UnbrickNative]::Scrambled((Join-Path $d 'j.pdf'))) 1
+  Check 'txt with only its first 4 KB scrambled' ([UnbrickNative]::Scrambled((Join-Path $d 'k.txt'))) 1
+  Check 'password zip' ([UnbrickNative]::EncryptedZip((Join-Path $d 'l.zip'))) $true
+  Check 'known .jpg' ([UnbrickNative]::Known('.jpg')) $true
+  Check 'odd .locked' ([UnbrickNative]::Known('.locked')) $false
+  $lab2 = Join-Path $d 'photos'; New-Item -ItemType Directory -Path $lab2 | Out-Null
+  0..19 | ForEach-Object { [IO.File]::WriteAllBytes((Join-Path $lab2 "p$_.jpeg"), $jfif) }
+  $w = New-Object UnbrickWatch; [void]$w.Add($lab2); Start-Sleep -Milliseconds 300
+  0..19 | ForEach-Object { Move-Item -LiteralPath (Join-Path $lab2 "p$_.jpeg") -Destination (Join-Path $lab2 "p$_.jpg") }   # a tidy-up, not ransomware
+  0..29 | ForEach-Object { [IO.File]::WriteAllBytes((Join-Path $lab2 ("chunk{0:x8}" -f $_)), $rnd) }                          # a backup writing new files
+  Start-Sleep -Milliseconds 1500
+  $burst = Read-FileBurst $w 200; $w.Stop()
+  Check 'renamed .jpeg to .jpg not counted' (@($burst.hits).Count) 0
+  Check 'new backup files are only new' (@($burst.fresh).Count) 30
+  $script:Win = @{ hits = @{}; fresh = @{}; gone = @{}; arch = @{} }
+  0..29 | ForEach-Object { $script:Win.fresh["c$_"] = @(200, 1000) }
+  Check 'new files alone are not mass scrambling' ((Get-Counted 190)[0]) 0
+  0..29 | ForEach-Object { $script:Win.gone["o$_"] = @(200, 0) }
+  Check 'new files replacing vanished ones are' ((Get-Counted 190)[0]) 30
+  $script:Win = @{ hits = @{}; fresh = @{}; gone = @{}; arch = @{} }
+  if (-not $env:SystemRoot) { $env:SystemRoot = 'C:\Windows' }
+  $script:State = New-State; $script:Parents = @{}
+  Check 'svchost.exe from Downloads is scored' (Test-Skip @{ pid = 999; name = 'svchost.exe'; exe = 'C:\Users\x\Downloads\svchost.exe'; ident = 'C:\Users\x\Downloads\svchost.exe' }) $false
+  Check 'svchost.exe from Windows\Temp is scored' (Test-Skip @{ pid = 999; name = 'svchost.exe'; exe = 'C:\Windows\Temp\svchost.exe'; ident = 'C:\Windows\Temp\svchost.exe' }) $false
+  Check 'the real svchost.exe is skipped' (Test-Skip @{ pid = 999; name = 'svchost.exe'; exe = 'C:\Windows\System32\svchost.exe'; ident = 'C:\Windows\System32\svchost.exe' }) $true
+  Check 'naming this script in arguments is not enough' (Test-Skip @{ pid = 999; name = 'evil.exe'; exe = 'C:\Users\x\evil.exe'; ident = 'C:\Users\x\evil.exe'; cmd = 'evil.exe behaviour-windows.ps1' }) $false
   Remove-Item -LiteralPath $d -Recurse -Force          # only the folder this test made
   if ($script:fail) { Say "WARNING selftest: $($script:fail) check(s) failed"; return 1 }
   Say 'FIXED selftest passed'; 0

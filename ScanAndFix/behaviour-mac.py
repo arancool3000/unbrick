@@ -30,7 +30,7 @@ Apple-approved apps get. Unbrick reacts within seconds instead, so the snapshot 
 macOS's firewall (pf) cannot block one program, so a frozen program's network is cut at step 3 (all network off).
 Nothing is ever deleted and nothing is ever killed automatically. Standard library only.
 """
-import os, sys, time, json, math, re, signal, subprocess, hashlib, ctypes, plistlib, threading, queue, pwd, collections
+import os, sys, time, json, math, re, signal, subprocess, hashlib, ctypes, plistlib, threading, queue, pwd, collections, zlib
 
 DRY = "--dry-run" in sys.argv
 ME = os.getpid()
@@ -39,6 +39,7 @@ POINTS = dict(mass=60, mass_more=30, backup=70, persist=30, unsigned=20, script=
 LEVEL = dict(protect=30, freeze=60, lockdown=90)
 WINDOW = 600          # points expire after 10 minutes
 MASS_N, MASS_S = 12, 20   # 12 scrambled/renamed files within 20 s = mass rewrite
+MASS_SLOW = 30            # ...or 30 within 10 minutes (ransomware that goes slowly to stay under the 20 s count)
 
 def say(t): print(time.strftime("%H:%M:%S ") + t, flush=True)
 def run(cmd, timeout=20, **k):
@@ -89,11 +90,12 @@ def pidpath(pid):
     return buf.value.decode(errors="replace") if LIBPROC.proc_pidpath(pid, buf, 4096) > 0 else ""
 
 def rusage(pid):
-    """(bytes written to disk so far, start time) or None. rusage_info_v2: 16-byte uuid then 64-bit counters."""
+    """(bytes written to disk so far, start time, CPU time of its ended child processes) or None.
+    rusage_info_v2: 16-byte uuid then 64-bit counters."""
     if not LIBPROC: return None
     buf = (ctypes.c_uint64 * 40)()
     if LIBPROC.proc_pid_rusage(pid, 2, ctypes.byref(buf)) != 0: return None
-    return buf[2 + 17], buf[2 + 8]          # ri_diskio_byteswritten, ri_proc_start_abstime
+    return buf[2 + 17], buf[2 + 8], buf[2 + 10] + buf[2 + 11]   # ri_diskio_byteswritten, ri_proc_start_abstime, ri_child_user+system_time
 
 INTERP = re.compile(r"^(python[0-9.]*|bash|sh|zsh|dash|ksh|tcsh|csh|fish|perl[0-9.]*|ruby|node|osascript|php|tclsh|pwsh|lua|deno|bun)$", re.I)
 PARENT_APPS = re.compile(r"/(Safari|Google Chrome|Firefox|Microsoft Edge|Brave Browser|Arc|Opera|Vivaldi|Chromium|Mail|"
@@ -103,13 +105,17 @@ SAFE_NAMES = {"kernel_task", "launchd", "WindowServer", "loginwindow", "Finder",
               "mdworker", "mdworker_shared", "backupd", "backupd-helper", "fseventsd", "cloudd", "bird", "photoanalysisd",
               "photolibraryd", "tmutil", "syspolicyd", "XProtect", "MRT", "softwareupdated", "installd", "trustd"}
 PROTECTED_DIRS = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/")
+SYSTEM_DIRS = PROTECTED_DIRS + ("/usr/bin/", "/bin/")      # all read-only (System Integrity Protection)
+SELF = os.path.realpath(__file__)
 BACKUP_DELETE = re.compile(r"\btmutil\s+(delete\w*|disable|thinlocalsnapshots|removedestination)\b|\bdiskutil\s+apfs\s+deleteSnapshot\b", re.I)
 def clean(t, n=60): return re.sub(r"[^\w .+@-]", "_", t or "?")[:n]   # nothing a program names itself can fake a log line
 TEMPISH = re.compile(r"^(/Users/[^/]+/Downloads/|/private/tmp/|/tmp/|/private/var/folders/|/var/folders/|/Users/Shared/)")
 
 class Proc:
-    __slots__ = ("pid", "ppid", "uid", "cpu", "args", "exe", "name", "ident", "seen", "start", "hot_since", "events", "level", "floor", "writes")
-    def __init__(s, pid): s.pid = pid; s.seen = time.time(); s.events = []; s.level = 0; s.floor = 0; s.hot_since = None; s.writes = collections.deque(maxlen=120); s.start = None
+    __slots__ = ("pid", "ppid", "uid", "cpu", "args", "exe", "name", "ident", "seen", "start", "hot_since", "events", "level", "floor", "writes", "kids")
+    def __init__(s, pid):
+        s.pid = pid; s.seen = time.time(); s.events = []; s.level = 0; s.floor = 0; s.hot_since = None; s.start = None
+        s.writes = collections.deque(maxlen=120); s.kids = collections.deque(maxlen=120)
     def score(s, now):
         s.events = [e for e in s.events if now - e[0] < WINDOW]
         return sum(e[1] for e in s.events)
@@ -125,6 +131,13 @@ def identity(exe, args):
             if not a.startswith("-"): return exe + " " + a
     return exe
 
+def thread_ids(pid):
+    """The thread numbers of a process (the number fs_usage prints after the program name)."""
+    if not LIBPROC: return set()
+    buf = (ctypes.c_uint64 * 1024)()
+    n = LIBPROC.proc_pidinfo(pid, 28, ctypes.c_uint64(0), ctypes.byref(buf), ctypes.sizeof(buf))   # PROC_PIDLISTTHREADIDS
+    return {buf[i] for i in range(max(0, n) // 8)}
+
 def ps_table():
     out = {}
     r = run(["ps", "-axww", "-o", "pid=,ppid=,uid=,pcpu=,args="])
@@ -139,15 +152,20 @@ def sign_class(path):
     """apple / developer / adhoc / unsigned / invalid / other (cached per file version)."""
     try: st = os.stat(path); key = (path, st.st_mtime_ns, st.st_size)
     except OSError: return "other"
-    if key in SIGN_CACHE: return SIGN_CACHE[key]
+    if key in SIGN_CACHE and (SIGN_CACHE[key][0] in ("apple", "developer") or time.time() - SIGN_CACHE[key][1] < 120):
+        return SIGN_CACHE[key][0]
     e = run(["codesign", "-dvv", path], timeout=10).stderr
+    if not e.strip(): return "other"          # codesign didn't answer in time: unknown, not "unsigned" (and asked again later)
     if "not signed at all" in e: c = "unsigned"
     elif "Signature=adhoc" in e: c = "adhoc"
     elif "Authority=Software Signing" in e or "Authority=Apple Mac OS Application Signing" in e: c = "apple"
     elif "Authority=Developer ID Application" in e: c = "developer"
     else: c = "other"
-    if c in ("developer", "other", "adhoc") and run(["codesign", "--verify", path], timeout=15).returncode != 0: c = "invalid"
-    SIGN_CACHE[key] = c; return c
+    if c in ("developer", "other", "adhoc"):
+        v = run(["codesign", "--verify", path], timeout=15)
+        if v.returncode != 0 and not v.stderr.strip(): return c if c != "developer" else "other"   # timed out: unknown
+        if v.returncode != 0: c = "invalid"
+    SIGN_CACHE[key] = (c, time.time()); return c   # a bad result is checked again after 2 minutes (an app mid-update)
 
 def pearson(a, b):
     n = len(a)
@@ -174,7 +192,19 @@ MAGIC = {".pdf": [(0, b"%PDF")], ".png": [(0, b"\x89PNG")], ".jpg": [(0, b"\xff\
          ".rar": [(0, b"Rar!")], ".dmg": [], ".xz": [(0, b"\xfd7zXZ")], ".bz2": [(0, b"BZh")], ".webp": [(0, b"RIFF")],
          ".mp3": [(0, b"ID3"), (0, b"\xff\xfb"), (0, b"\xff\xf3"), (0, b"\xff\xf2")], ".flac": [(0, b"fLaC")], ".ogg": [(0, b"OggS")],
          ".tif": [(0, b"II*"), (0, b"MM\x00*")], ".tiff": [(0, b"II*"), (0, b"MM\x00*")], ".psd": [(0, b"8BPS")],
-         ".sqlite": [(0, b"SQLite format 3")], ".db": [(0, b"SQLite format 3")], ".jar": [(0, b"PK")], ".ipa": [(0, b"PK")]}
+         ".sqlite": [(0, b"SQLite format 3")], ".db": [(0, b"SQLite format 3")], ".jar": [(0, b"PK")], ".ipa": [(0, b"PK")],
+         ".whl": [(0, b"PK")], ".apk": [(0, b"PK")], ".xpi": [(0, b"PK")], ".nupkg": [(0, b"PK")], ".vsix": [(0, b"PK")],
+         ".ods": [(0, b"PK")], ".odp": [(0, b"PK")], ".sketch": [(0, b"PK")], ".kmz": [(0, b"PK")],
+         ".mkv": [(0, b"\x1aE\xdf\xa3")], ".webm": [(0, b"\x1aE\xdf\xa3")], ".avi": [(0, b"RIFF")], ".wav": [(0, b"RIFF")],
+         ".m4v": [(4, b"ftyp")], ".3gp": [(4, b"ftyp")], ".avif": [(4, b"ftyp")], ".cr3": [(4, b"ftyp")], ".m4b": [(4, b"ftyp")],
+         ".wmv": [(0, b"0&\xb2u")], ".wma": [(0, b"0&\xb2u")], ".flv": [(0, b"FLV")], ".aiff": [(0, b"FORM")], ".aif": [(0, b"FORM")],
+         ".doc": [(0, b"\xd0\xcf\x11\xe0")], ".xls": [(0, b"\xd0\xcf\x11\xe0")], ".ppt": [(0, b"\xd0\xcf\x11\xe0")],
+         ".msg": [(0, b"\xd0\xcf\x11\xe0")], ".rtf": [(0, b"{\\rtf")], ".zst": [(0, b"\x28\xb5\x2f\xfd")],
+         ".cr2": [(0, b"II*")], ".nef": [(0, b"MM\x00*"), (0, b"II*")], ".arw": [(0, b"II*")], ".dng": [(0, b"II*"), (0, b"MM\x00*")],
+         ".raf": [(0, b"FUJIFILM")], ".orf": [(0, b"IIRO"), (0, b"IIRS"), (0, b"II*")], ".rw2": [(0, b"IIU")]}
+TEXTISH = {".txt", ".csv", ".tsv", ".md", ".json", ".xml", ".html", ".htm", ".log", ".py", ".js", ".ts", ".c", ".h", ".cpp",
+           ".java", ".swift", ".svg", ".tex", ".ini", ".yaml", ".yml", ".sql", ".eml", ".vcf", ".ics", ".sh", ".css", ".srt"}
+KNOWN_EXT = set(MAGIC) | TEXTISH | {".bak", ".old", ".orig", ".tmp", ".heif", ".mpg", ".mpeg", ".ts", ".m2ts", ".nef", ".rtfd"}
 NATURALLY_RANDOM = {".gpg", ".pgp", ".age", ".asc", ".bin", ".dat", ".dmg", ".sparseimage", ".iso", ".img", ".vmdk", ".qcow2",
                     ".aac", ".opus", ".woff2", ".pack", ".idx", ".keychain-db", ".cache", ".tmp", ".part", ".crdownload", ".download"}
 SKIP_DIRS = {"Library", "node_modules", ".git", ".Trash", "__pycache__", "Quarantine", "Vault"}
@@ -187,25 +217,55 @@ def entropy(b):
 
 DATALESS = 0x40000000   # SF_DATALESS: the file or folder lives in the cloud; touching its contents downloads it
 
+def broken_inside(ext, b):
+    """The file type header is right but what follows it isn't (ransomware that keeps the first bytes so the type
+    check passes). Only for types whose second structure is easy and certain to check."""
+    if ext == ".png":      # the first chunk's checksum (IHDR, or Apple's CgBI) must be right
+        n = int.from_bytes(b[8:12], "big")
+        return n > len(b) - 20 or b[16 + n:20 + n] != zlib.crc32(b[12:16 + n]).to_bytes(4, "big")
+    if ext in (".jpg", ".jpeg"):
+        if len(b) < 6 or b[3] < 0xe0 and b[3] not in (0xdb, 0xc0, 0xc2, 0xc4, 0xdd, 0xfe): return True
+        n = 4 + int.from_bytes(b[4:6], "big")
+        return n + 1 < len(b) and b[n] != 0xff
+    if ext == ".pdf": return not re.search(rb"\d+\s+\d+\s+obj\s*(<<|\[)", b[:2048])     # the first object follows the header
+    if MAGIC.get(ext) == [(0, b"PK")] and b[2:4] == b"\x03\x04":
+        n = int.from_bytes(b[26:28], "little"); name = b[30:30 + n]
+        return not (0 < n < 512 and all(32 <= c < 127 for c in name))
+    return False
+
 def scrambled(path):
     """Random-looking contents that its name says shouldn't be random (what encryption leaves behind)."""
     try:
         if os.lstat(path).st_flags & DATALESS: return False
         with open(path, "rb") as f: b = f.read(65536)
     except OSError: return False
-    if len(b) < 512 or entropy(b) < (7.5 if len(b) >= 4096 else 7.0): return False
+    if len(b) < 512: return False
     ext = os.path.splitext(path)[1].lower()
+    if ext in TEXTISH:   # a text file is never random anywhere: also catches encrypting only every few KB
+        return any(entropy(b[i:i + 4096]) > (7.5 if len(b) - i >= 4096 else 7.0) for i in range(0, max(1, len(b) - 1023), 4096))
+    if entropy(b) < (7.5 if len(b) >= 4096 else 7.0): return False
     if ext in NATURALLY_RANDOM: return False
-    if ext in MAGIC: return not any(b[o:o + len(m)] == m for o, m in MAGIC[ext]) if MAGIC[ext] else False
-    return True        # random data under an unknown name (x.docx.locked, x.encrypted, x.txt ...)
+    if ext in MAGIC:
+        if not MAGIC[ext]: return False
+        return not any(b[o:o + len(m)] == m for o, m in MAGIC[ext]) or broken_inside(ext, b)
+    return True        # random data under an unknown name (x.docx.locked, x.encrypted, ...)
+
+def encrypted_zip(path):
+    """A zip whose entries are password-protected (Qlocker-style: files moved into a password zip)."""
+    try:
+        with open(path, "rb") as f: b = f.read(8)
+    except OSError: return False
+    return len(b) == 8 and b[:4] == b"PK\x03\x04" and b[6] & 1 == 1
 
 class FileWatch(threading.Thread):
     """Polls modification times in the users' folders (FSEvents isn't reachable from the standard library)."""
     CAP = 250_000
     def __init__(self, roots, out):
-        super().__init__(daemon=True); self.roots = roots; self.out = out; self.prev = None; self.blocked = set()
+        super().__init__(daemon=True); self.roots = roots; self.out = out; self.prev = None; self.blocked = set(); self.capped = False
     def walk(self):
-        cur = {}; stack = [r for r in self.roots if os.path.isdir(r)]
+        # Documents first (the roots are in order of importance): if there are too many files to watch them all, a
+        # flood of junk files elsewhere can't push the important folders out
+        cur = {}; stack = [r for r in reversed(self.roots) if os.path.isdir(r)]
         while stack and len(cur) < self.CAP:
             d = stack.pop()
             try: it = os.scandir(d)
@@ -241,13 +301,21 @@ class FileWatch(threading.Thread):
                 changed = [p for p, v in cur.items() if p in self.prev and self.prev[p][0] != v[0]]
                 gone = [p for p in self.prev if p not in cur]
                 gone_set = set(gone); gone_stem = {os.path.splitext(p)[0] for p in gone}
-                renamed = [p for p in new if os.path.splitext(p)[0] in gone_set or os.path.splitext(p)[0] in gone_stem]
-                look = (renamed + changed + new)[:300]
-                bad = [p for p in dict.fromkeys(look) if cur.get(p, (0, 0))[1] >= 512 and scrambled(p)]
-                n = len(set(bad) | set(renamed))
-                exts = sorted({os.path.splitext(p)[1].lower()[:12] or "no extension" for p in (bad + renamed)[:50]})[:3]
-                nbytes = sum(cur[p][1] for p in set(bad) | set(renamed) if p in cur)
-                if n or gone: self.out.put(("files", time.time(), n, len(gone), exts, nbytes))
+                renamed = {p for p in new if os.path.splitext(p)[0] in gone_set or os.path.splitext(p)[0] in gone_stem}
+                hits, fresh, archives = [], [], []
+                for p in list(dict.fromkeys(list(renamed) + changed + new))[:300]:
+                    bad = cur.get(p, (0, 0))[1] >= 512 and scrambled(p)
+                    ext = os.path.splitext(p)[1].lower()
+                    if ext == ".zip" and encrypted_zip(p): archives.append(p)
+                    # a changed file turned random; a renamed one counts if it turned random or got an odd new ending
+                    # (photo.jpeg -> photo.jpg is a tidy-up, report.docx -> report.docx.locked is not)
+                    if (p in renamed and (bad or ext not in KNOWN_EXT)) or (p not in renamed and p in self.prev and bad): hits.append(p)
+                    elif bad: fresh.append(p)       # a brand-new random file: only suspicious if originals vanish
+                if hits or fresh or gone or archives:
+                    self.out.put(("files", time.time(), [(p, cur[p][1]) for p in hits], [(p, cur[p][1]) for p in fresh],
+                                  gone, archives))
+            if len(cur) >= self.CAP and not self.capped:
+                self.capped = True; self.out.put(("capped", len(cur)))
             self.prev = cur
             time.sleep(max(1.0, (time.time() - t0) * 1.5))
 
@@ -262,43 +330,60 @@ def addr_kind(t):
     return None
 
 class ClipSwap:
-    """Feed it clipboard text; returns the address type when an address was replaced by a different one within 3 s.
+    """Feed it clipboard text; returns the address type when an address was replaced by a different one within 3 s,
+    or when the clipboard changed twice between two looks and now holds an address (a clipper swaps the address a
+    split second after it is copied, far quicker than a once-a-second look can see: the change counter still shows it).
     Only a hash of the text is kept, never the text."""
-    def __init__(s): s.last = None
-    def feed(s, text, now):
+    def __init__(s): s.last = None; s.looked = None
+    def feed(s, text, now, count=None):
+        """Call it at every look (count: the clipboard's change counter, if known)."""
         h = hashlib.sha256(text.encode(errors="replace")).hexdigest(); k = addr_kind(text)
+        looked, s.looked = s.looked, (now, count)
+        jumped = count is not None and looked and looked[1] is not None and count - looked[1] >= 2 and now - looked[0] <= 2.5
+        if s.last and s.last[0] == h: return k if jumped else None   # same text, but copied and swapped again in between
         prev, s.last = s.last, (h, k, now)
-        if prev and prev[0] != h and k and prev[1] == k and now - prev[2] <= 3: return k
-        return None
+        if not prev or not k: return None
+        if prev[1] == k and now - prev[2] <= 3: return k
+        return k if jumped else None
 
+# the clipboard's text and its change counter in one look (osascript is part of macOS); pbpaste if that fails
+CLIP_JS = ("ObjC.import('AppKit'); var pb = %s; pb.changeCount + '\\n' + (ObjC.unwrap(pb.stringForType($.NSPasteboardTypeString)) || '')")
 def clipboard_reader():
     uid = os.stat("/dev/console").st_uid if os.path.exists("/dev/console") else os.getuid()
-    if os.geteuid() == 0 and uid != 0:
-        user = pwd.getpwuid(uid).pw_name
-        return ["launchctl", "asuser", str(uid), "sudo", "-u", user, "pbpaste"]
-    return ["pbpaste"]
+    lab = re.sub(r"[^\w-]", "", os.environ.get("UNBRICK_LAB_PASTEBOARD", ""))     # tests only: a private pasteboard, never the person's
+    board = f"$.NSPasteboard.pasteboardWithName('{lab}')" if lab else "$.NSPasteboard.generalPasteboard"
+    pre = ["launchctl", "asuser", str(uid), "sudo", "-u", pwd.getpwuid(uid).pw_name] if os.geteuid() == 0 and uid != 0 else []
+    return pre + ["osascript", "-l", "JavaScript", "-e", CLIP_JS % board], pre + ["pbpaste"]
 
 class ClipWatch(threading.Thread):
-    def __init__(s, out): super().__init__(daemon=True); s.out = out; s.cmd = clipboard_reader(); s.sw = ClipSwap(); s.prev = None
+    def __init__(s, out):
+        super().__init__(daemon=True); s.out = out; s.cmd, s.fallback = clipboard_reader(); s.sw = ClipSwap(); s.js_fails = 0
     def run(s):
         try: s.watch()
         except Exception: s.out.put(("died", "the clipboard watch"))
+    def look(s):
+        if s.js_fails < 3:      # after three failures in a row, plain pbpaste only (the 3 s rule still works)
+            r = run(s.cmd, timeout=3)
+            if r.returncode == 0 and r.stdout[:1].isdigit():
+                s.js_fails = 0; n, _, t = r.stdout.partition("\n"); return int(n), t[:-1] if t.endswith("\n") else t
+            s.js_fails += 1
+        return None, run(s.fallback, timeout=3).stdout
     def watch(s):
         while True:
-            t = run(s.cmd, timeout=3).stdout
-            if t != s.prev:
-                s.prev = t; k = s.sw.feed(t, time.time())
-                if k: s.out.put(("clip", k))
+            n, t = s.look()
+            k = s.sw.feed(t, time.time(), n)
+            if k: s.out.put(("clip", k))
             time.sleep(1.0)
 
 # ---------------------------------------------------------------- the engine
 class Engine:
     def __init__(self, stick, roots, state, clipboard=True):
         self.stick = stick; self.roots = roots; self.st = state; self.q = queue.Queue()
-        self.procs = {}; self.mass = collections.deque(); self.fbins = collections.deque(maxlen=200); self.global_events = []; self.global_level = 0
+        self.procs = {}; self.fbins = collections.deque(maxlen=200); self.global_events = []; self.global_level = 0
         self.last_snapshot = 0; self.snap_proc = None; self.locked_down = False; self.network_warned = False
         self.allow = set(state.data["allow"]); self.known = set(state.data["known"]); self.first_run = not self.known
-        self.persist_seen = None; self.snapcount = None; self.mass_armed = 0; self.clipboard = clipboard
+        self.persist_seen = None; self.snapcount = None; self.mass_armed = 0; self.slow_armed = 0; self.clipboard = clipboard
+        self.hits = {}; self.fresh = {}; self.gone = {}; self.arch = {}; self.pending = None     # path -> (time, size): each file counts once
         self.parents = self.my_ancestors()
         self.qdir = os.path.join(stick, "Quarantine", "behaviour-mac")
 
@@ -314,15 +399,23 @@ class Engine:
         for pid in list(self.procs):
             if pid not in t: del self.procs[pid]
         for pid, (ppid, uid, cpu, args) in t.items():
-            p = self.procs.get(pid)
+            p = self.procs.get(pid); ru = rusage(pid)
+            if p is not None and ru and p.start is not None and ru[1] != p.start: p = None      # the number was reused
+            old = None
+            if p is not None and args != p.args:
+                exe = pidpath(pid) or args.split()[0]
+                if exe != p.exe or identity(exe, args) != p.ident: old, p = p, None   # it turned into another program (exec)
+                else: p.args = args
             if p is None:
                 p = self.procs[pid] = Proc(pid); p.exe = pidpath(pid) or args.split()[0]; p.args = args
                 p.ident = identity(p.exe, args)
                 p.name = clean(os.path.basename(p.exe) + (" " + os.path.basename(p.ident[len(p.exe) + 1:]) if p.ident != p.exe else "")); p.ppid = ppid; p.uid = uid
-                p.cpu = cpu; self.on_new(p, t, now)
+                p.cpu = cpu
+                if old:     # same process, new program: it keeps its points and its history, and is judged afresh
+                    p.events, p.level, p.floor, p.writes, p.kids, p.start = old.events, old.level, old.floor, old.writes, old.kids, old.start
+                self.on_new(p, t, now)
             p.ppid, p.cpu = ppid, cpu
-            ru = rusage(pid)
-            if ru: p.writes.append((now, ru[0])); p.start = ru[1]
+            if ru: p.writes.append((now, ru[0])); p.start = ru[1]; p.kids.append((now, ru[2]))
             self.check_cpu(p, now)
         if self.first_run:
             self.known |= {p.ident for p in self.procs.values()}; self.first_run = False
@@ -332,8 +425,11 @@ class Engine:
         return p.ident not in self.known and not p.exe.startswith(PROTECTED_DIRS + ("/usr/bin/", "/bin/"))
 
     def skip(self, p):
-        return p.pid in self.parents or p.pid <= 1 or p.name in SAFE_NAMES or p.ident in self.allow or p.exe in self.allow \
-            or "behaviour-mac.py" in p.args
+        # a macOS name only counts from macOS's own (read-only) folders: malware calling itself 'mdworker' is still scored;
+        # and only this very script is skipped, not any program that merely mentions its name in its arguments
+        return p.pid in self.parents or p.pid <= 1 or p.ident in self.allow or p.exe in self.allow \
+            or (p.name in SAFE_NAMES and (p.exe.startswith(SYSTEM_DIRS) or not p.exe.startswith("/"))) \
+            or (p.ident != p.exe and os.path.realpath(p.ident[len(p.exe) + 1:]) == SELF)
 
     def ancestors(self, p, table, n=4):
         out = []; pid = p.ppid
@@ -426,64 +522,127 @@ class Engine:
         self.global_events.append((now, pts)); say(f"WARNING {why} (+{pts})")
 
     # -- mass rewrites
+    def counted(self, since):
+        """Distinct files scrambled since a time: changed or renamed ones, plus brand-new random files only as far as
+        originals vanished alongside them (a backup or a download writes new files but deletes nothing), plus every
+        vanished file if a password zip appeared (files moved into an encrypted archive)."""
+        hits = [v for v in self.hits.values() if v[0] >= since]
+        fresh = sum(1 for v in self.fresh.values() if v[0] >= since)
+        gone = sum(1 for v in self.gone.values() if v[0] >= since)
+        arch = any(v[0] >= since for v in self.arch.values())
+        explained = gone if arch else min(fresh, gone)
+        return len(hits) + explained, sum(v[1] for v in hits) + sum(v[1] for v in self.fresh.values() if v[0] >= since)
+
     def on_files(self, ev, now):
-        _, t, n, gone, names, nbytes = ev
-        if not n: return
-        self.fbins.append((t, n)); self.mass.append((t, n, nbytes))
-        while self.mass and now - self.mass[0][0] > MASS_S: self.mass.popleft()
-        total = sum(x[1] for x in self.mass); size = sum(x[2] for x in self.mass)
-        if total < MASS_N: self.mass_armed = 0; return
-        if total < self.mass_armed: return
-        self.mass_armed = total + MASS_N
-        what = f"{total} files in your folders were rewritten into scrambled data or renamed in {MASS_S} s ({', '.join(names)})"
-        say(f"ALERT {what}")
+        _, t, hits, fresh, gone, archives = ev
+        before = self.counted(now - MASS_S)[0]
+        for p, size in hits: self.hits.setdefault(p, (t, size)); self.fresh.pop(p, None)
+        for p, size in fresh: self.fresh.setdefault(p, (t, size))
+        for p in gone: self.gone.setdefault(p, (t, 0))
+        for p in archives: self.arch[p] = (t, 0)
+        for d in (self.hits, self.fresh, self.gone, self.arch):
+            for p in [p for p, v in d.items() if now - v[0] > WINDOW]: del d[p]
+        total, size = self.counted(now - MASS_S)
+        if total > before: self.fbins.append((t, total - before))
+        slow, slow_size = self.counted(now - WINDOW)
+        if total < MASS_N: self.mass_armed = 0
+        if slow < MASS_SLOW: self.slow_armed = 0
+        if total >= MASS_N and total >= self.mass_armed:
+            self.mass_armed = total + MASS_N; self.slow_armed = slow + MASS_SLOW      # one alert, not two, for the same files
+            what = f"{total} files in your folders were rewritten into scrambled data or renamed in {MASS_S} s"
+        elif slow >= MASS_SLOW and slow >= self.slow_armed:
+            self.slow_armed = slow + MASS_SLOW; size = slow_size
+            what = f"{slow} files in your folders were rewritten into scrambled data or renamed in the last {WINDOW // 60} minutes"
+        else: return
+        names = sorted({os.path.splitext(p)[1].lower()[:12] or "no extension" for p in list(self.hits)[-50:]})[:3]
+        say(f"ALERT {what}" + (f" ({', '.join(names)})" if names else ""))
         self.protect("files are being scrambled", now)          # protect first: the snapshot starts before anything else
         who = self.writers(now, size)
-        if not who:
-            self.global_add(POINTS["mass"], "no program could be pinned down for it", now); return
+        if who: self.blame(who, now)
+        elif not self.pending: self.pending = (now, size)    # a program only seconds old has too little history: keep looking
+
+    def blame(self, who, now):
         for p in who:
             first = not p.has("mass")
             self.add(p, "mass", POINTS["mass"] if first else POINTS["mass_more"],
                      "is rewriting files in your folders" if first else "is still rewriting files", now)
+
+    def follow_up(self, now):
+        """Keep trying to find who scrambled the files for 30 s; only then count it against nobody in particular."""
+        if not self.pending: return
+        t, size = self.pending
+        who = self.writers(now, size)
+        if who: self.pending = None; self.blame(who, now)
+        elif now - t > 30:
+            self.pending = None; self.global_add(POINTS["mass"], "no program could be pinned down for it", now)
 
     def inside(self, path): return any(path == r or path.startswith(r + "/") for r in self.roots)
 
     def writers(self, now, size):
         """Who did it. Best evidence first:
           1. (administrator only) fs_usage: which programs are touching files in the watched folders right now
-          2. lsof: which programs have a file open in them
+          2. lsof: which programs have one of the scrambled files, or a file next to them, open for writing
+             (not merely a document open to read, or a Terminal sitting in that folder)
           3. a program whose disk writing rises and falls with the scrambling, second by second, and adds up to
              about the size of the scrambled files (Chrome or a cloud drive writing a lot at the same time don't match)
+          4. a program whose short-lived child processes come and go with the scrambling (one process per file)
         Parts of macOS are never blamed (a VM or Spotlight writes a lot, but can't be frozen safely anyway)."""
         cand = lambda p: p and not self.skip(p) and not p.exe.startswith(PROTECTED_DIRS)
-        hits = collections.Counter()
+        hits = collections.Counter(); why = collections.defaultdict(list)
+        recent = {p for p, v in self.hits.items() if now - v[0] <= MASS_S} | {p for p, v in self.fresh.items() if now - v[0] <= MASS_S}
+        dirs = {os.path.dirname(p) for p in recent}
         if os.geteuid() == 0:
             r = run(["fs_usage", "-w", "-f", "filesys", "-t", "2"], timeout=10)
+            threads = {}
             for line in r.stdout.splitlines():
-                m = re.search(r"\s(/\S.*?)\s+[\d.]+\s*W?\s+(.+)\.\d+$", line)
-                if m and self.inside(m.group(1).strip()):
-                    for p in self.procs.values():
-                        if p.name[:16] == clean(m.group(2).strip())[:16] or os.path.basename(p.exe)[:16] == m.group(2).strip()[:16]: hits[p.pid] += 3
-        pid = None
-        for line in run(["lsof", "-nP", "-w", "-Fpn"], timeout=20).stdout.splitlines():
-            if line.startswith("p"): pid = int(line[1:])
-            elif line.startswith("n") and self.inside(line[1:]): hits[pid] += 2
+                m = re.search(r".*\s(/\S.*?)\s+[\d.]+\s*W?\s+(.+)\.(\d+)$", line)   # the last path (WrData lines start with /dev/diskN)
+                if not m or not self.inside(m.group(1).strip()): continue
+                cmd, tid = m.group(2).strip()[:16], int(m.group(3))
+                same = [p for p in self.procs.values() if os.path.basename(p.exe)[:16] == cmd or p.name[:16] == clean(cmd)]
+                # fs_usage names the program ("Python", "node", "bash"), not the process: many can share a name, so the
+                # thread number says which one it was
+                mine = [p for p in same if tid in threads.setdefault(p.pid, thread_ids(p.pid))] if len(same) > 1 else same
+                for p in mine or same: hits[p.pid] += 3 / len(mine or same)
+                for p in mine or same: why[p.pid].append("fs_usage")
+        pid = fd = mode = None
+        for line in run(["lsof", "-nP", "-w", "-Fpfan"], timeout=20).stdout.splitlines():
+            k, v = line[:1], line[1:]
+            if k == "p": pid = int(v); fd = mode = None
+            elif k == "f": fd = v
+            elif k == "a": mode = v
+            elif k == "n" and fd and fd[:1].isdigit():
+                if v in recent: hits[pid] += 3; why[pid].append("open")
+                elif mode in ("w", "u") and os.path.dirname(v) in dirs: hits[pid] += 1.5; why[pid].append("open nearby")
         secs = range(int(now) - 30, int(now) + 1)
         fb = collections.Counter()
         for t, n in self.fbins: fb[int(t)] += n
         files = [fb[x] for x in secs]
+        def series(samples):
+            b = collections.Counter()
+            for (t0, c0), (t1, c1) in zip(samples, list(samples)[1:]): b[int(t1)] += max(0, c1 - c0)
+            return [b[x] for x in secs]
+        # rising and falling together means something only over several seconds: with one burst of files, any program
+        # that happened to write once at that moment would "match" perfectly
+        enough = sum(1 for x in files if x) >= 3
         for p in self.procs.values():
-            if len(p.writes) < 5 or not cand(p): continue
-            wb = collections.Counter()
-            for (t0, c0), (t1, c1) in zip(p.writes, list(p.writes)[1:]): wb[int(t1)] += max(0, c1 - c0)
-            w = [wb[x] for x in secs]
-            if sum(w) < max(100_000, size // 4) or sum(w) > size * 20: continue
-            r = max(pearson(w[:len(w) - lag], files[lag:]) for lag in range(4))
-            if r >= 0.5: hits[p.pid] += 2 * r
-        for pid in hits:   # tie-breaks: a new or unsigned program is the likelier culprit
+            if len(p.writes) < 5 or not cand(p) or not enough: continue
+            w = series(p.writes)
+            # enough writing to matter, and not wildly more than the scrambled files (a VM or a big download writing GBs);
+            # no lower limit from their size: ransomware that encrypts only the first KBs of each file writes little
+            if sum(w) >= 50_000 and sum(w) <= max(size, 1) * 20 and sum(1 for x in w if x) >= 2:
+                r = max(pearson(w[:len(w) - lag], files[lag:]) for lag in range(4))
+                if r >= 0.6: hits[p.pid] += 2 * r; why[p.pid].append(f"writes r={r:.2f} x{sum(w) / max(size, 1):.1f}")
+            k = series(p.kids)
+            if sum(1 for x in k if x) >= 3:
+                r = max(pearson(k[:len(k) - lag], files[lag:]) for lag in range(4))
+                if r >= 0.75: hits[p.pid] += 2 * r; why[p.pid].append(f"child processes r={r:.2f}")
+        for pid in list(hits):   # tie-breaks between programs with real evidence: a new or unsigned program is the likelier culprit
             p = self.procs.get(pid)
-            if p and self.is_new(p): hits[pid] += 0.5
-            if p and sign_class(p.exe) in ("unsigned", "adhoc", "invalid"): hits[pid] += 0.5
+            if not p or hits[pid] < 1.2: continue
+            if self.is_new(p): hits[pid] += 0.5
+            if sign_class(p.exe) in ("unsigned", "adhoc", "invalid"): hits[pid] += 0.5
+        if os.environ.get("UNBRICK_DEBUG"):
+            for pid, h in hits.most_common(6): say(f"debug candidate {self.procs[pid].name if pid in self.procs else pid}: {h:.2f} {why[pid]}")
         ranked = [(self.procs.get(pid), h) for pid, h in hits.most_common() if h >= 1.5]
         ranked = [(p, h) for p, h in ranked if cand(p)]
         if len(ranked) > 1 and ranked[0][1] >= 1.5 * ranked[1][1]: ranked = ranked[:1]
@@ -601,6 +760,7 @@ class Engine:
                 try: ev = self.q.get_nowait()
                 except queue.Empty: break
                 if ev[0] == "files": self.on_files(ev, now)
+                elif ev[0] == "capped": say(f"WARNING there are too many files to watch them all ({ev[1]}): Documents, Desktop and Pictures are watched first")
                 elif ev[0] == "baseline": say(f"watching {ev[1]} files in your folders")
                 elif ev[0] == "blocked": say(f"WARNING macOS won't let Unbrick see {tidy(ev[1])}: give it Full Disk Access (System Settings > Privacy & Security)")
                 elif ev[0] == "died": say(f"WARNING {ev[1]} stopped: start Live protection again")
@@ -614,6 +774,7 @@ class Engine:
             if tick % 600 == 0:   # programs that behaved for an hour become known
                 self.known |= {p.ident for p in self.procs.values() if now - p.seen > 3600 and not p.events}
                 self.st.data["known"] = sorted(self.known); self.st.save()
+            if tick % 2 == 0: self.follow_up(now)
             self.escalate(now); self.snapshot_done()
             time.sleep(max(0.0, 1.0 - (time.time() - now)))
         say("behaviour watch stopped")
