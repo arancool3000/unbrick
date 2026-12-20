@@ -6,8 +6,12 @@ Works on Windows (bundled Python), Mac, Linux and Raspberry Pi with only the Pyt
 
 Security: listens on 127.0.0.1 only, on a random port, and every request must carry a random token that
 only the page opened by this program knows, so no website can trigger repairs on this computer.
+
+No raw errors: every input is checked before a job starts (a plain reason comes back if it can't), and a
+job's output is cleaned on the way to the page: Python tracebacks and shell error lines become one
+plain-English line saying what went wrong and what to do next.
 """
-import http.server, urllib.request, json, os, platform, queue, secrets, shutil, socketserver, subprocess, sys, threading, urllib.parse, webbrowser
+import http.server, urllib.request, json, os, platform, queue, re, secrets, shutil, socketserver, subprocess, sys, threading, urllib.parse, webbrowser
 
 def _find_stick():
     """The folder holding ScanAndFix/. In the packaged app that's wherever the app sits on the stick."""
@@ -19,97 +23,298 @@ def _find_stick():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")
 TOKEN = os.environ.get("UNBRICK_TOKEN") or secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
+PY = "python3" if getattr(sys, "frozen", False) else sys.executable
 JOBS = {}   # job id -> {"q": Queue, "proc": Popen, "done": bool, "rc": int}
 
+class Nope(Exception):
+    """A plain-English reason a job can't start. Shown to the person exactly as written."""
+
+# tools other parts of the stick provide; if one isn't there yet the person gets this name in a plain line
+TOOL_NAMES = {"drivetools.py": "Drive tools", "guardian-unix.sh": "Guardian", "selfcheck.py": "Stick check",
+              "servermode.sh": "Server mode", "recover.sh": "Recover files", "protect-heal.sh": "Protect & heal",
+              "live-migrate.sh": "Live Migrate", "activerepair.sh": "ActiveRepair", "live.py": "Live protection",
+              "unlock.py": "Unlock", "analyze-ransomware.py": "Unlock (expert)", "guardian.ps1": "Guardian",
+              "ransomware.ps1": "Ransomware check"}
+ADMIN_PY = {"drivetools.py"}          # python tools that need admin rights in dev mode (bash tools always get them)
+DRIVE_SUBS = ("info", "health", "capacity", "speed", "inspect", "fixunreadable", "wipe")
+DRIVE_RISKY = ("capacity", "fixunreadable", "wipe")   # these write over the drive: typed confirmation first
+
+def need(script):
+    """Path of a stick tool, or a plain 'not on this stick yet' if it's missing."""
+    path = os.path.join(HERE, script)
+    if not os.path.isfile(path):
+        raise Nope(f"{TOOL_NAMES.get(script, 'This tool')} is not on this stick yet. A newer stick will have it; everything else still works.")
+    return path
+
 def sh(script, *args, env=None, stdin=None):
-    return ["bash", os.path.join(HERE, script), *args], env, stdin
+    return ["bash", need(script), *args], env, stdin
 
 def ps(script, *args):
-    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, script), *args], None, None
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", need(script), *args], None, None
+
+def py(script, *args, env=None, stdin=None):
+    return [PY, need(script), *args], env, stdin
 
 def scan_cmd(mode):
     if OS == "Windows": return ps("windows-scan-fix.ps1", "-Mode", mode)
     script = "Mac - Scan and Fix.command" if OS == "Darwin" else "Linux and Pi - Scan and Fix.sh"
     return sh(script, env={"MODE": mode})
 
+# ---- input checks: everything the page sends is checked here before anything runs ----
+def choice(p, key, allowed, default=None):
+    val = str(p.get(key) or default or "").strip().lower()
+    if val not in allowed: raise Nope("That option isn't available. Go back a step and pick one of the buttons.")
+    return val
+
+def clean_text(s, n=200):
+    """Free text (search words): printable characters only, limited length."""
+    return "".join(c for c in str(s or "") if c.isprintable())[:n].strip()
+
+def check_drive(dev, use="read"):
+    """The drive must be one the drive picker showed and still be plugged in. use: read / recover / erase."""
+    dev = str(dev or "").strip()
+    if not dev: raise Nope("Pick a drive first: click one of the drive cards.")
+    d = next((x for x in drives() if x.get("dev") == dev), None)
+    if not d: raise Nope("That drive isn't plugged in any more. Plug it back in, press Refresh and pick it again.")
+    if d.get("stick") and use in ("recover", "erase"):
+        raise Nope("That's the Unbrick stick itself. Pick the drive you want to work on instead."
+                   if use == "erase" else "That's the Unbrick stick itself, and found files are saved onto it. Pick another drive.")
+    if d.get("system") and use == "erase":
+        raise Nope("That's the disk this computer runs from, so Unbrick won't erase or rewrite it. Pick another drive.")
+    return d
+
+def check_folder(f):
+    f = str(f or "").strip()
+    if not f: raise Nope("Pick a folder first: click one of the folder cards, or Browse.")
+    f = os.path.abspath(os.path.expanduser(f))
+    if not os.path.isdir(f): raise Nope("That folder isn't there any more. Pick it again from the list.")
+    if os.path.dirname(f) == f: raise Nope("That's a whole disk. Pick a folder inside it, like Documents.")
+    real, stick = os.path.realpath(f), os.path.realpath(STICK)
+    if real == stick or real.startswith(stick + os.sep) or stick.startswith(real + os.sep):
+        raise Nope("That folder holds the Unbrick stick. Pick a folder on this computer, like Documents.")
+    return f
+
+def check_file(f, what, optional=False):
+    f = str(f or "").strip()
+    if not f:
+        if optional: return ""
+        raise Nope(f"Fill in {what} first.")
+    f = os.path.abspath(os.path.expanduser(f))
+    if not os.path.isfile(f): raise Nope(f"Couldn't find {what} at that path. Check the spelling, or use the plain Unlock button.")
+    return f
+
+def check_types(s):
+    words = str(s or "").lower().split()
+    if any(not re.fullmatch(r"[a-z0-9]{1,8}", w) for w in words): raise Nope("Pick the kinds of file with the buttons.")
+    return " ".join(dict.fromkeys(words))
+
+def homes():
+    return [h for h in (["/home/" + d for d in os.listdir("/home")] if os.path.isdir("/home") else []) +
+            (["/Users/" + d for d in os.listdir("/Users") if d not in ("Shared",)] if os.path.isdir("/Users") else []) +
+            ([os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")] if OS == "Windows" else []) if os.path.isdir(h)]
+
 def build(action, p):
-    """Turn a button press into a command. Inputs come from the page's form fields."""
+    """Turn a button press into a command, after checking its inputs. Raises Nope with a plain reason."""
     if action in ("auto", "scan"): return scan_cmd(action)
-    if action == "protect": return sh("protect-heal.sh", "protect", p.get("folder", ""))
-    if action == "heal":    return sh("protect-heal.sh", "heal", p.get("folder", ""))
+    if action in ("protect", "heal"):
+        if OS == "Windows": raise Nope("Protect & heal runs on Mac, Linux and Raspberry Pi for now.")
+        return sh("protect-heal.sh", action, check_folder(p.get("folder")))
     if action == "recover":
-        return sh("recover.sh", env={"RS_DEV": p.get("drive", ""), "RS_QUERY": p.get("query", ""), "RS_TYPES": p.get("types", "")})
-    if action == "live" and OS == "Linux": return [sys.executable if not getattr(sys, "frozen", False) else "python3", os.path.join(HERE, "live.py"), STICK], None, None
-    if action == "activerepair": return sh("activerepair.sh", p.get("what", "status"), p.get("dest", ""))
+        if OS == "Windows": raise Nope("Recovering from Windows itself isn't ready yet. Restart the PC from the stick and use PhotoRec in Hiren's BootCD PE.")
+        d = check_drive(p.get("drive"), "recover")
+        return sh("recover.sh", env={"RS_DEV": d["dev"], "RS_QUERY": clean_text(p.get("query")), "RS_TYPES": check_types(p.get("types"))})
+    if action == "live":
+        if OS != "Linux": raise Nope("Live protection runs on Linux and Raspberry Pi for now.")
+        return py("live.py", STICK)
+    if action == "activerepair":
+        if OS != "Linux": raise Nope("ActiveRepair is for a Raspberry Pi or Linux server. Run Unbrick on that computer.")
+        return sh("activerepair.sh", choice(p, "what", ("status", "on", "off"), "status"), clean_text(p.get("dest"), 300))
     if action == "migrate":
-        if p.get("confirm") != "MIGRATE": return None
-        return sh("live-migrate.sh", p.get("drive", ""), stdin="MIGRATE\nn\n")
-    if action == "guardian" and OS == "Windows": return ps("guardian.ps1", "install")
-    if action == "ransomware" and OS == "Windows": return ps("ransomware.ps1", "-Mode", "ask")
+        if OS != "Linux": raise Nope("Live Migrate moves a running Raspberry Pi or Linux system. Run Unbrick on that computer.")
+        d = check_drive(p.get("drive"), "erase")
+        if str(p.get("confirm") or "").strip().upper() != "MIGRATE": raise Nope("Type MIGRATE in the box to confirm the drive may be erased.")
+        return sh("live-migrate.sh", d["dev"], stdin="MIGRATE\nn\n")
+    if action in ("guardian", "ransomware"):
+        if OS != "Windows": raise Nope("That one is for Windows. On this computer use Guardian under Repair.")
+        return ps("guardian.ps1", "install") if action == "guardian" else ps("ransomware.ps1", "-Mode", "ask")
+    if action == "guardian-unix":
+        if OS == "Windows": raise Nope("On Windows, use the Guardian button under Repair.")
+        return sh("guardian-unix.sh", choice(p, "what", ("install", "uninstall", "status"), "status"))
+    if action == "servermode":
+        if OS == "Windows": raise Nope("Server mode is for Mac, Linux and Raspberry Pi.")
+        return sh("servermode.sh", choice(p, "what", ("on", "off", "status"), "status"))
+    if action == "selfcheck":
+        return py("selfcheck.py", choice(p, "what", ("verify", "update"), "verify"))
+    if action == "drivetools":
+        sub = choice(p, "what", DRIVE_SUBS)
+        need("drivetools.py")
+        d = check_drive(p.get("drive"), "erase" if sub in DRIVE_RISKY else "read")
+        if sub not in DRIVE_RISKY: return py("drivetools.py", sub, d["dev"])
+        typed = str(p.get("confirm") or "").strip()
+        if typed.lower() != d["confirm"].lower(): raise Nope(f"To be safe, type the drive's name exactly as shown: {d['confirm']}")
+        # the typed name goes along too, in case the tool asks again
+        return py("drivetools.py", sub, d["dev"], env={"UNBRICK_CONFIRM": d["confirm"]}, stdin=d["confirm"] + "\n")
     if action == "decrypt" and not p.get("encrypted"):
         # beginner path: no boxes filled -> unlock everything it can find, automatically
-        homes = [h for h in (["/home/" + d for d in os.listdir("/home")] if os.path.isdir("/home") else []) +
-                 (["/Users/" + d for d in os.listdir("/Users") if d not in ("Shared",)] if os.path.isdir("/Users") else []) +
-                 ([os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")] if OS == "Windows" else []) if os.path.isdir(h)]
-        return [sys.executable if not getattr(sys, "frozen", False) else "python3", os.path.join(HERE, "unlock.py"), STICK] + homes, None, None
+        return py("unlock.py", STICK, *homes())
     if action == "decrypt":
-        a = [sys.executable, os.path.join(HERE, "analyze-ransomware.py"), "--encrypted", p.get("encrypted", "")]
-        for k in ("original", "binary"):
-            if p.get(k): a += [f"--{k}", p[k]]
-        if p.get("folder"): a += ["--decrypt-dir", p["folder"]]
-        return a, None, None
+        a = ["--encrypted", check_file(p.get("encrypted"), "the locked file")]
+        for k, what in (("original", "the original file"), ("binary", "the ransomware program")):
+            f = check_file(p.get(k), what, optional=True)
+            if f: a += [f"--{k}", f]
+        if p.get("folder"):
+            d = os.path.abspath(os.path.expanduser(str(p["folder"]).strip()))
+            if not os.path.isdir(d): raise Nope("Couldn't find the folder to unlock. Check the spelling.")
+            a += ["--decrypt-dir", d]
+        return py("analyze-ransomware.py", *a)
     if action == "disks":
         if OS == "Windows": return ["powershell", "-NoProfile", "-Command", "Get-Disk | Format-Table -AutoSize; Get-Volume | Format-Table -AutoSize"], None, None
         return (["diskutil", "list"] if OS == "Darwin" else ["lsblk", "-o", "NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL"]), None, None
-    return None
+    raise Nope("That button doesn't do anything on this computer.")
 
-import re
 # a line that means "something is still wrong" (the same words the scan scripts print)
 # (old kernel-log lines are history, not a live problem, so they don't count: an unfinished disk repair does)
 PROBLEM = re.compile(r"FOUND:|changed file|missing file|could not unlock|repair incomplete|WARNING: the virus scan|unpacked but not yet configured|could not restart|still differ", re.I)
 
+# ---- turning raw errors into plain English ----
+TOOL_ERR = re.compile(r"^(?:/\S*/)?[a-z][\w.+-]*(?:: line \d+)?: ")      # "bash: line 3: ...", "sudo: ...", "rm: ..."
+ERR_WORDS = re.compile(r"command not found|no such file|permission denied|operation not permitted|not permitted|password is required|"
+                       r"terminal is required|no tty present|read-only file system|no space left|resource busy|device busy|cannot |can't |"
+                       r"error:|errno|unrecognized|invalid option|illegal option|syntax error|unbound variable|killed|segmentation fault|"
+                       r"not a directory|is a directory|bad substitution|unexpected|unable to", re.I)
+CRASH = re.compile(r"^(Killed|Segmentation fault|Bus error|Abort trap|Illegal instruction)\b")   # the shell's note when a program dies
+GENERIC = "This step hit an unexpected problem and stopped. Try again; if it happens again, this tool may not work on this computer yet."
+
+def plain(msg):
+    """One raw error line -> one plain-English line with what to do next."""
+    m = msg.lower()
+    if "password is required" in m or "terminal is required" in m or "no tty present" in m or "sudo" in m and "not allowed" in m:
+        return "Unbrick needs admin rights for this. Close Unbrick, open it again and enter your password when asked."
+    if "command not found" in m or "modulenotfounderror" in m or "importerror" in m:
+        return "A program this step needs isn't installed on this computer, so it couldn't run."
+    if "permission denied" in m or "not permitted" in m or "permissionerror" in m:
+        return ("The computer refused access to something this step needs. On a Mac, allow Unbrick under System Settings > "
+                "Privacy & Security > Full Disk Access; elsewhere, open Unbrick with admin rights. Then try again.")
+    if "no space left" in m: return "A disk is full, so nothing more could be written. Free some space and try again."
+    if "read-only file system" in m: return "The disk is read-only right now, so nothing could be written to it. Check its lock switch, or run Repair first."
+    if "busy" in m: return "The drive is in use. Close any windows or programs using it, then try again."
+    if "no such file" in m or "filenotfounderror" in m or "not a directory" in m:
+        return "Something this step needs wasn't found. Check the drive is still plugged in and try again."
+    if "killed" in m or "memoryerror" in m: return "The computer ran low on memory and the step was stopped. Close other programs and try again."
+    if "input/output error" in m or "i/o error" in m: return "The drive couldn't be read properly. It may be failing: copy off anything important first."
+    if "keyboardinterrupt" in m or "broken pipe" in m: return ""
+    if "invalid choice" in m or "unrecognized arguments" in m or "error: argument" in m or "the following arguments are required" in m:
+        return "This tool didn't understand the request; the stick's tools may be out of step with the app. Try Settings > Check the stick > Update."
+    return GENERIC
+
+class Cleaner:
+    """Sits between a job's output and the page. Normal lines pass through untouched."""
+    def __init__(self, q): self.q, self.tb, self.gap, self.said, self.last = q, False, False, set(), ""
+    def say(self, text):
+        if text and text not in self.said: self.said.add(text); self.q.put(text)
+        if text: self.last = text
+    def feed(self, line):
+        s = line.strip()
+        if self.gap and not s: return                                  # blank lines a traceback leaves behind
+        self.gap = False
+        if s.startswith("Traceback (most recent call last)"): self.tb = True; return
+        if s.startswith(("During handling of the above exception", "The above exception was the direct cause")): return
+        if self.tb:
+            if not s or line[:1] in (" ", "\t", "|", "+"): return      # the frames of the traceback
+            self.tb = False; self.gap = True; self.say(plain(s)); return   # its last line: "SomeError: message"
+        if s.lower().startswith("usage:"):
+            self.say("This tool wasn't given what it needs. Go back a step, check your choices and try again."); return
+        if s.startswith("sudo: unable to resolve host") or (TOOL_ERR.match(s) and ": warning: " in s.lower()): return   # harmless noise
+        if CRASH.match(s): self.say(plain("killed") if s.startswith("Killed") else GENERIC); return
+        if TOOL_ERR.match(s) and ERR_WORDS.search(s): self.say(plain(s)); return
+        self.q.put(line)
+
 def run_once(job, cmd, env, stdin):
-    q = JOBS[job]["q"]; e = dict(os.environ, **(env or {})); problems = 0
+    """Run one command, streaming cleaned lines to the page. Returns (exit code, problems seen, last plain error)."""
+    q = JOBS[job]["q"]; e = dict(os.environ, **(env or {})); problems = 0; clean = Cleaner(q)
     # dev mode on Mac/Linux: the launcher asked for the password once (sudo -v); keep_sudo keeps it fresh
-    if OS != "Windows" and os.geteuid() != 0 and cmd[0] == "bash" and shutil.which("sudo"):
+    admin = cmd[0] == "bash" or (cmd[0] == PY and len(cmd) > 1 and os.path.basename(cmd[1]) in ADMIN_PY)
+    if OS != "Windows" and os.geteuid() != 0 and admin and shutil.which("sudo"):
         cmd = ["sudo", "-n", "env"] + [f"{k}={v}" for k, v in (env or {}).items()] + cmd
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
                              env=e, cwd=HERE, bufsize=1, text=True, errors="replace")
         JOBS[job]["proc"] = p
-        if stdin: p.stdin.write(stdin); p.stdin.close()
+        if stdin:
+            try: p.stdin.write(stdin); p.stdin.close()
+            except OSError: pass                      # the tool didn't want any input
         for line in p.stdout:
-            line = line.rstrip("\n"); q.put(line)
+            line = line.rstrip("\n")
             if PROBLEM.search(line): problems += 1
+            clean.feed(line)
         rc = p.wait()
+    except FileNotFoundError:
+        clean.say("A program this step needs isn't installed on this computer, so it couldn't run."); rc = 127
     except Exception as ex:
-        q.put(f"could not start: {ex}"); rc = 1
-    return rc, problems
+        clean.say(plain(f"{type(ex).__name__}: {ex}") or GENERIC); rc = 1
+    return rc, problems, clean.last
+
+FAIL = "It stopped before finishing. The lines above show how far it got. Try again, or use Check only to look without changing anything."
 
 def run(job, cmd, env, stdin, action=""):
     """'auto' doesn't stop at one pass: repair, look again, repair whatever came back, up to 3 rounds,
-    then a final look that changes nothing. Markers in [[...]] drive the app's narration, not the log."""
-    q = JOBS[job]["q"]
-    if action != "auto":
-        rc, _ = run_once(job, cmd, env, stdin); JOBS[job].update(done=True, rc=rc); q.put(None); return
-    rc = 0; found = still = 1
-    for n in range(1, 4):
-        q.put(f"[[pass {n}]]")
-        rc, found = run_once(job, cmd, env, stdin)
-        if JOBS[job].get("stopped"): break
-        q.put(f"[[pass-result {n} {found}]]")
-        if found == 0: break
-        vcmd, venv, _ = scan_cmd("scan")          # look again without changing anything
-        q.put("[[verify]]")
-        rc, still = run_once(job, vcmd, venv, None)
-        q.put(f"[[verify-result {still}]]")
-        if still == 0: break
-    # healthy now? use the moment to store what a future disaster would need (Linux/Pi for now)
-    if not JOBS[job].get("stopped") and OS == "Linux" and (found == 0 or still == 0):
-        q.put("[[prepare]]")
-        run_once(job, ["bash", os.path.join(HERE, "prepare.sh")], env, None)
-    q.put("[[finished]]")
-    JOBS[job].update(done=True, rc=rc); q.put(None)
+    then a final look that changes nothing. Markers in [[...]] drive the app's narration, not the log.
+    Whatever happens, the job ends with a plain line, never a crash."""
+    q = JOBS[job]["q"]; rc = 1
+    try:
+        if action != "auto":
+            rc, _, last = run_once(job, cmd, env, stdin)
+            if rc != 0 and not JOBS[job].get("stopped"): q.put(f"[[fail {last or FAIL}]]")
+            return
+        rc = 0; found = still = 1; last = ""
+        for n in range(1, 4):
+            q.put(f"[[pass {n}]]")
+            rc, found, last = run_once(job, cmd, env, stdin)
+            if JOBS[job].get("stopped"): break
+            q.put(f"[[pass-result {n} {found}]]")
+            if found == 0: break
+            vcmd, venv, _ = scan_cmd("scan")          # look again without changing anything
+            q.put("[[verify]]")
+            rc, still, last = run_once(job, vcmd, venv, None)
+            q.put(f"[[verify-result {still}]]")
+            if still == 0: break
+        # healthy now? use the moment to store what a future disaster would need (Linux/Pi for now)
+        if not JOBS[job].get("stopped") and OS == "Linux" and (found == 0 or still == 0) and os.path.isfile(os.path.join(HERE, "prepare.sh")):
+            q.put("[[prepare]]")
+            run_once(job, ["bash", os.path.join(HERE, "prepare.sh")], env, None)
+        if rc != 0 and not JOBS[job].get("stopped"): q.put(f"[[fail {last or FAIL}]]")
+        q.put("[[finished]]")
+    except Nope as ex:
+        q.put(f"[[fail {ex}]]"); rc = 1
+    except Exception:
+        q.put(f"[[fail {GENERIC}]]"); rc = 1
+    finally:
+        JOBS[job].update(done=True, rc=rc); q.put(None)
+
+def _whole_disk_of(path):
+    """The device of the disk holding a folder (used to mark the Unbrick stick in the drive picker)."""
+    try:
+        if OS == "Darwin":
+            src = subprocess.run(["df", path], capture_output=True, text=True, timeout=10).stdout.splitlines()[-1].split()[0]
+            m = re.match(r"/dev/(disk\d+)", src); return "/dev/" + m.group(1) if m else None
+        if OS == "Linux":
+            src = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "-T", path], capture_output=True, text=True, timeout=10).stdout.strip()
+            parent = subprocess.run(["lsblk", "-n", "-o", "PKNAME", src], capture_output=True, text=True, timeout=10).stdout.split()
+            return "/dev/" + parent[0] if parent else src or None
+        drive = os.path.splitdrive(os.path.abspath(path))[0].rstrip(":")
+        if len(drive) == 1:
+            n = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Partition -DriveLetter {drive}).DiskNumber"],
+                               capture_output=True, text=True, timeout=20).stdout.strip()
+            return f"\\\\.\\PhysicalDrive{n}" if n.isdigit() else None
+    except Exception:
+        return None
+    return None
+
+def _confirm_word(name, dev):
+    """What the person types to confirm a risky drive job: the drive's first name, or its device name."""
+    n = (name or "").split(",")[0].strip()
+    if not n or n == "Unnamed" or len(n) > 32 or not n.isprintable(): n = re.split(r"[\\/]", dev)[-1]
+    return n
 
 def drives():
     """Every disk in plain words for the drive picker: what it is, its name, size, where it's plugged in."""
@@ -119,10 +324,10 @@ def drives():
     try:
         if OS == "Darwin":
             import plistlib
-            pl = plistlib.loads(subprocess.run(["diskutil", "list", "-plist", "physical"], capture_output=True).stdout)
+            pl = plistlib.loads(subprocess.run(["diskutil", "list", "-plist", "physical"], capture_output=True, timeout=30).stdout)
             for d in pl.get("AllDisksAndPartitions", []):
                 dev = "/dev/" + d["DeviceIdentifier"]
-                info = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", dev], capture_output=True).stdout)
+                info = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", dev], capture_output=True, timeout=30).stdout)
                 names = [p.get("VolumeName") for p in d.get("Partitions", []) if p.get("VolumeName")]
                 ext = not info.get("Internal", True)
                 out.append({"dev": dev, "name": ", ".join(names) or info.get("MediaName", "Unnamed"),
@@ -130,12 +335,12 @@ def drives():
                             "size": gb(d.get("Size")), "model": info.get("MediaName", ""), "external": ext,
                             "system": any(p.get("Content", "").startswith("Apple_APFS") and not ext for p in d.get("Partitions", []))})
         elif OS == "Linux":
-            j = json.loads(subprocess.run(["lsblk", "-J", "-b", "-d", "-o", "NAME,SIZE,MODEL,TRAN,RM,TYPE,VENDOR"], capture_output=True, text=True).stdout)
-            root = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+            j = json.loads(subprocess.run(["lsblk", "-J", "-b", "-d", "-o", "NAME,SIZE,MODEL,TRAN,RM,TYPE,VENDOR"], capture_output=True, text=True, timeout=30).stdout)
+            root = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True, timeout=10).stdout.strip()
             for d in j.get("blockdevices", []):
                 if d.get("type") != "disk": continue
                 dev = "/dev/" + d["name"]; ext = d.get("tran") == "usb" or str(d.get("rm")) in ("1", "True")
-                lab = subprocess.run(["lsblk", "-n", "-o", "LABEL", dev], capture_output=True, text=True).stdout.split()
+                lab = subprocess.run(["lsblk", "-n", "-o", "LABEL", dev], capture_output=True, text=True, timeout=10).stdout.split()
                 out.append({"dev": dev, "name": ", ".join(lab) or (d.get("model") or "Unnamed").strip(),
                             "kind": ("SD card" if d["name"].startswith("mmcblk") else "USB drive") if ext else "This computer's own disk",
                             "size": gb(d.get("size")), "model": " ".join(filter(None, [(d.get("vendor") or "").strip(), (d.get("model") or "").strip()])),
@@ -144,15 +349,82 @@ def drives():
             ps = ("Get-Disk | ForEach-Object { $d=$_; [pscustomobject]@{n=$d.Number; size=$d.Size; model=$d.FriendlyName; bus=[string]$d.BusType; "
                   "boot=$d.IsBoot; vols=((Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | "
                   "ForEach-Object { if($_.FileSystemLabel){$_.FileSystemLabel}else{$_.DriveLetter} }) -join ', ')} } | ConvertTo-Json")
-            j = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout or "[]")
+            j = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=60).stdout or "[]")
             for d in (j if isinstance(j, list) else [j]):
                 ext = d.get("bus") in ("USB", "SD", "MMC")
                 out.append({"dev": f"\\\\.\\PhysicalDrive{d['n']}", "name": d.get("vols") or d.get("model") or "Unnamed",
                             "kind": ("SD card" if d.get("bus") in ("SD", "MMC") else "USB drive") if ext else "This computer's own disk",
                             "size": gb(d.get("size")), "model": d.get("model", ""), "external": ext, "system": bool(d.get("boot"))})
-    except Exception as ex:
-        out.append({"error": str(ex)})
-    return sorted(out, key=lambda d: (not d.get("external", False), d.get("dev", "")))
+    except Exception:
+        return [{"error": "Couldn't list the drives on this computer just now. Unplug and replug the drive, then press Refresh."}]
+    mine = _whole_disk_of(STICK)
+    for d in out:
+        d["stick"] = bool(mine) and d["dev"] == mine
+        if d["stick"]: d["kind"] = "The Unbrick stick"
+        d["confirm"] = _confirm_word(d["name"], d["dev"])
+    return sorted(out, key=lambda d: (not d.get("external", False), d.get("stick", False), d.get("dev", "")))
+
+# ---- folders for Protect & heal: common ones as cards, plus a simple browser so nobody types a path ----
+def user_home():
+    return os.environ.get("UNBRICK_USER_HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
+
+def folders():
+    h = user_home(); out = []
+    for label, sub in (("Documents", "Documents"), ("Desktop", "Desktop"), ("Pictures", "Pictures"), ("Home folder", "")):
+        p = os.path.join(h, sub) if sub else h
+        if os.path.isdir(p): out.append({"label": label, "path": p})
+    return out
+
+def browse(path):
+    path = os.path.abspath(os.path.expanduser(str(path or "").strip() or user_home()))
+    if not os.path.isdir(path): return {"error": "That folder isn't there any more.", "path": user_home(), "dirs": []}
+    parent = os.path.dirname(path); parent = parent if parent != path else None
+    try:
+        names = sorted((n for n in os.listdir(path) if not n.startswith((".", "$")) and os.path.isdir(os.path.join(path, n))), key=str.lower)
+    except OSError:
+        return {"error": "This computer won't let Unbrick look inside that folder. Pick another one.", "path": path, "parent": parent, "dirs": []}
+    return {"path": path, "parent": parent, "dirs": names[:400]}
+
+# ---- settings, kept on the stick so they travel with it ----
+SETTINGS = os.path.join(STICK, "settings.json")
+DEFAULTS = {"live_at_startup": False, "server_mode": False}
+
+def _read_settings_file():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f: d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def load_settings():
+    d = _read_settings_file(); s = dict(DEFAULTS)
+    s.update({k: d[k] for k in DEFAULTS if isinstance(d.get(k), type(DEFAULTS[k]))})
+    return s
+
+def save_settings(changes):
+    if not isinstance(changes, dict): raise Nope("Those settings couldn't be read. Try again.")
+    d = _read_settings_file()                   # keep keys other tools may have stored
+    for k, val in changes.items():
+        if k in DEFAULTS and isinstance(val, type(DEFAULTS[k])): d[k] = val
+    tmp = SETTINGS + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f: json.dump(d, f, indent=2); f.write("\n")
+        os.replace(tmp, SETTINGS)
+        uid = os.environ.get("UNBRICK_UID")
+        if uid and hasattr(os, "chown"):
+            try: os.chown(SETTINGS, int(uid), -1)
+            except (OSError, ValueError): pass
+    except OSError:
+        raise Nope("Couldn't save settings: the stick may be full or locked. Check its lock switch and try again.")
+    return load_settings()
+
+def capabilities():
+    """What this computer and this stick can do, so the page can label tools that aren't here yet."""
+    has = lambda f: os.path.isfile(os.path.join(HERE, f))
+    nix = OS != "Windows"
+    return {"os": OS, "live": OS == "Linux", "migrate": OS == "Linux", "recover": nix, "protect": nix,
+            "drivetools": has("drivetools.py"), "guardian_unix": nix and has("guardian-unix.sh"),
+            "selfcheck": has("selfcheck.py"), "servermode": nix and has("servermode.sh")}
 
 def facts():
     """Real numbers about this computer for the overview screen. Anything that can't be read is left out."""
@@ -173,18 +445,20 @@ def facts():
             import ctypes; up = ctypes.windll.kernel32.GetTickCount64() / 1000
         f["uptime_h"] = round(up / 3600, 1)
     except Exception: pass
-    def count(path, pred=lambda n: True):
-        p = os.path.join(STICK, path); return sum(1 for n in os.listdir(p) if pred(n)) if os.path.isdir(p) else 0
-    f["reports"] = count("Reports", lambda n: n.endswith(".txt") and "-ai" not in n)
-    f["quarantined"] = sum(len(fs) for _, _, fs in os.walk(os.path.join(STICK, "Quarantine")) if fs) if os.path.isdir(os.path.join(STICK, "Quarantine")) else 0
-    f["protected"] = count("Protected", lambda n: not n.startswith("."))
-    f["learned"] = sum(1 for _ in open(os.path.join(STICK, "Learned", "cases.jsonl"))) if os.path.isfile(os.path.join(STICK, "Learned", "cases.jsonl")) else 0
-    rs = sorted(n for n in os.listdir(os.path.join(STICK, "Reports")) if n.endswith(".txt") and "-ai" not in n) if os.path.isdir(os.path.join(STICK, "Reports")) else []
-    mine = [n for n in rs if n.startswith(f["name"])]
-    if mine:
-        last = open(os.path.join(STICK, "Reports", mine[-1]), encoding="utf-8", errors="replace").read()
-        f["last_check"] = mine[-1][len(f["name"]) + 1:-4].replace("_", " ")
-        f["last_found"] = sum(1 for l in last.splitlines() if any(k in l for k in ("FOUND:", "WARNING", "changed file", "missing file", "still failing", "EXT4-fs error")))
+    try:
+        def count(path, pred=lambda n: True):
+            p = os.path.join(STICK, path); return sum(1 for n in os.listdir(p) if pred(n)) if os.path.isdir(p) else 0
+        f["reports"] = count("Reports", lambda n: n.endswith(".txt") and "-ai" not in n)
+        f["quarantined"] = sum(len(fs) for _, _, fs in os.walk(os.path.join(STICK, "Quarantine")) if fs) if os.path.isdir(os.path.join(STICK, "Quarantine")) else 0
+        f["protected"] = count("Protected", lambda n: not n.startswith("."))
+        f["learned"] = sum(1 for _ in open(os.path.join(STICK, "Learned", "cases.jsonl"))) if os.path.isfile(os.path.join(STICK, "Learned", "cases.jsonl")) else 0
+        rs = sorted(n for n in os.listdir(os.path.join(STICK, "Reports")) if n.endswith(".txt") and "-ai" not in n) if os.path.isdir(os.path.join(STICK, "Reports")) else []
+        mine = [n for n in rs if n.startswith(f["name"])]
+        if mine:
+            last = open(os.path.join(STICK, "Reports", mine[-1]), encoding="utf-8", errors="replace").read()
+            f["last_check"] = mine[-1][len(f["name"]) + 1:-4].replace("_", " ")
+            f["last_found"] = sum(1 for l in last.splitlines() if any(k in l for k in ("FOUND:", "WARNING", "changed file", "missing file", "still failing", "EXT4-fs error")))
+    except Exception: pass
     f["guardian"] = os.path.isdir(os.path.join(os.environ.get("ProgramData", ""), "RepairStickGuardian")) if OS == "Windows" else None
     f["activerepair"] = os.path.isfile("/etc/activerepair.conf") if OS == "Linux" else None
     return f
@@ -195,77 +469,114 @@ class H(http.server.BaseHTTPRequestHandler):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(b)
+    def js(self, obj): self.ok(json.dumps(obj))
+    def oops(self):
+        """Any unexpected failure while answering the page: a plain JSON line, never a Python error page."""
+        try: self.js({"error": "Something went wrong inside Unbrick. Try again; if it keeps happening, close Unbrick and open it again."})
+        except Exception: pass
     def do_GET(self):
+        try: self._get()
+        except (BrokenPipeError, ConnectionResetError): pass      # the page went away mid-answer
+        except Exception: self.oops()
+    def do_POST(self):
+        try: self._post()
+        except (BrokenPipeError, ConnectionResetError): pass
+        except Nope as ex: self.js({"error": str(ex)})
+        except Exception: self.oops()
+    def _get(self):
         u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
         if qs.get("t") != TOKEN: self.send_error(403); return
         if u.path == "/":
             html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             self.ok(html, "text/html; charset=utf-8")
         elif u.path == "/drives":
-            self.ok(json.dumps(drives()))
+            self.js(drives())
+        elif u.path == "/folders":
+            self.js(folders())
+        elif u.path == "/browse":
+            self.js(browse(qs.get("path")))
+        elif u.path == "/settings":
+            self.js({"settings": load_settings(), "can": capabilities()})
         elif u.path == "/info":
-            self.ok(json.dumps(facts()))
+            self.js(facts())
         elif u.path in ("/logo.svg", "/logo.png"):
-            self.ok(open(os.path.join(STICK, "brand", "unbrick-icon-1024.png"), "rb").read(), "image/png")
+            f = os.path.join(STICK, "brand", "unbrick-icon-1024.png")
+            if os.path.isfile(f): self.ok(open(f, "rb").read(), "image/png")
+            else: self.send_error(404)
         elif u.path == "/reports":
             d = os.path.join(STICK, "Reports"); fs = sorted((f for f in os.listdir(d) if f.endswith(".txt")), reverse=True) if os.path.isdir(d) else []
-            self.ok(json.dumps(fs[:30]))
+            self.js(fs[:30])
         elif u.path == "/report":
             f = os.path.join(STICK, "Reports", os.path.basename(qs.get("f", "")))
-            self.ok(open(f, encoding="utf-8", errors="replace").read() if os.path.isfile(f) else "", "text/plain; charset=utf-8")
+            self.ok(open(f, encoding="utf-8", errors="replace").read() if os.path.isfile(f) else "That report isn't on the stick any more.", "text/plain; charset=utf-8")
         elif u.path == "/stream":
-            j = JOBS.get(qs.get("job"));
+            j = JOBS.get(qs.get("job"))
             if not j: self.send_error(404); return
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
             while True:
                 line = j["q"].get()
                 if line is None:
-                    self.wfile.write(f"event: done\ndata: {j['rc']}\n\n".encode()); self.wfile.flush(); break
+                    j["q"].put(None)    # a reconnecting page sees the end too
+                    self.wfile.write(f"event: done\ndata: {j.get('rc', 1)}\n\n".encode()); self.wfile.flush(); break
                 self.wfile.write(("data: " + json.dumps(line) + "\n\n").encode()); self.wfile.flush()
         else: self.send_error(404)
-    def do_POST(self):
+    def _post(self):
         u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
         if qs.get("t") != TOKEN: self.send_error(403); return
-        p = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 2) or b"{}")
+        try:
+            n = min(int(self.headers.get("Content-Length") or 0), 1_000_000)
+            p = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        except ValueError:
+            p = None
+        if not isinstance(p, dict): raise Nope("The app sent something Unbrick couldn't read. Try again.")
         if u.path == "/run":
-            c = build(p.get("action", ""), p)
-            if not c: self.ok(json.dumps({"error": "That isn't available here, or a required box is empty."})); return
+            action = str(p.get("action") or "")
+            c = build(action, p)            # raises Nope with a plain reason if it can't run
             job = secrets.token_hex(6); JOBS[job] = {"q": queue.Queue(), "done": False}
-            threading.Thread(target=run, args=(job, *c), kwargs={"action": p.get("action", "")}, daemon=True).start()
-            self.ok(json.dumps({"job": job}))
+            threading.Thread(target=run, args=(job, *c), kwargs={"action": action}, daemon=True).start()
+            self.js({"job": job})
         elif u.path == "/stop":
             j = JOBS.get(p.get("job"))
             if j: j["stopped"] = True
-            if j and j.get("proc"): j["proc"].terminate()
-            self.ok("{}")
+            if j and j.get("proc"):
+                try: j["proc"].terminate()
+                except OSError: pass
+            self.js({})
+        elif u.path == "/settings":
+            self.js({"settings": save_settings(p), "can": capabilities()})
         elif u.path == "/keep":
             # put recovered files on the person's Desktop (the helper runs as admin, so it is told whose Desktop)
-            home = os.environ.get("UNBRICK_USER_HOME") or os.path.expanduser("~")
-            name = "Recovered by Unbrick"; dest = os.path.join(home, "Desktop", name); os.makedirs(dest, exist_ok=True)
-            rec = os.path.realpath(os.path.join(STICK, "Recovered"))
-            for f in p.get("files", [])[:50]:
-                src = os.path.realpath(f)
+            home = user_home()
+            name = "Recovered by Unbrick"; dest = os.path.join(home, "Desktop", name)
+            try: os.makedirs(dest, exist_ok=True)
+            except OSError: raise Nope("Couldn't make a folder on your Desktop. Your files are safe on the stick, in Recovered.")
+            rec = os.path.realpath(os.path.join(STICK, "Recovered")); copied = 0
+            for f in (p.get("files") or [])[:50]:
+                src = os.path.realpath(str(f))
                 if src.startswith(rec + os.sep) and os.path.isfile(src):   # only files this stick recovered
-                    shutil.copy2(src, os.path.join(dest, os.path.basename(src)))
+                    try: shutil.copy2(src, os.path.join(dest, os.path.basename(src))); copied += 1
+                    except OSError: pass
             uid = os.environ.get("UNBRICK_UID")
             if uid and hasattr(os, "chown"):
                 for root, dirs, fs in os.walk(dest):
                     for n in [root] + [os.path.join(root, x) for x in fs]:
                         try: os.chown(n, int(uid), -1)
-                        except OSError: pass
-            self.ok(json.dumps({"dir": dest, "name": name}))
+                        except (OSError, ValueError): pass
+            self.js({"dir": dest, "name": name, "copied": copied})
         elif u.path == "/quit":
-            self.ok("{}"); threading.Thread(target=self.server.shutdown, daemon=True).start()
+            self.js({}); threading.Thread(target=self.server.shutdown, daemon=True).start()
         else: self.send_error(404)
 
-class S(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = True
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    def handle_error(self, request, client_address): pass     # never print a traceback for a dropped connection
 
 def keep_sudo():
     import time
     while True:
         subprocess.run(["sudo", "-n", "-v"], capture_output=True); time.sleep(60)
 
-if __name__ == "__main__":
+def main():
     # --serve PORTFILE : the admin helper. Runs the repair engine with admin rights, no window.
     # (default, packaged app): the window. Asks for admin rights the native way, starts the helper, shows the UI.
     # --no-browser / --browser : the old dev modes.
@@ -276,7 +587,7 @@ if __name__ == "__main__":
         srv.serve_forever()
     elif "--no-browser" in sys.argv or "--browser" in sys.argv:
         if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
-        srv = S(("127.0.0.1", int(os.environ.get("UNBRICK_PORT", "0"))), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
+        srv = S(("127.0.0.1", int(os.environ.get("UNBRICK_PORT", "0") or 0)), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
         if "--browser" in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
         else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
         srv.serve_forever()
@@ -294,13 +605,16 @@ if __name__ == "__main__":
         elif OS == "Darwin":  # the Mac's own password dialog; the helper keeps running in the background
             line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + " ".join(shlex.quote(c) for c in cmd) + " >/dev/null 2>&1 &"
             script = f'do shell script {json.dumps(line)} with prompt "Unbrick needs your password to check and repair this Mac." with administrator privileges'
-            if subprocess.run(["osascript", "-e", script]).returncode != 0: sys.exit(0)   # cancelled
+            if subprocess.run(["osascript", "-e", script], capture_output=True).returncode != 0: sys.exit(0)   # cancelled
             helper = None
         else:                 # Linux: the desktop's own admin prompt
             helper = subprocess.Popen(["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
         for _ in range(1200):   # up to 2 minutes: the person may still be typing their password
             if os.path.exists(portfile): break
             time.sleep(0.1)
+        else:
+            print("Unbrick couldn't start its repair helper (no admin rights were given). Open Unbrick again and enter your password when asked.")
+            sys.exit(1)
         port = open(portfile).read().strip()
         url = f"http://127.0.0.1:{port}/?t={TOKEN}" + ("&preview=1" if os.environ.get("UNBRICK_PREVIEW") else "")
         def bye():
@@ -319,6 +633,22 @@ if __name__ == "__main__":
             prof = os.path.join(tempfile.gettempdir(), "unbrick-window")
             for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser"):
                 if shutil.which(b):
-                    subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"]); bye(); break
+                    subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); bye(); break
             else:
                 webbrowser.open(url); print(f"Unbrick is open at {url}. Close this window to stop."); input()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        pass
+    except SystemExit:
+        raise
+    except OSError as ex:
+        print("Unbrick couldn't start: " + (plain(str(ex)) if plain(str(ex)) != GENERIC else
+              "a file or network port it needs is unavailable. Close any other copy of Unbrick and try again."))
+        sys.exit(1)
+    except Exception:
+        print("Unbrick couldn't start because of an unexpected problem. Close it and open it again; if that fails, restart the computer.")
+        sys.exit(1)

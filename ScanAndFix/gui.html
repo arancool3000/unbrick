@@ -14,13 +14,14 @@ button{font:inherit;color:inherit}
 .rb:hover{background:var(--soft);color:var(--ink)}.rb.on{background:var(--soft);color:var(--ink)}
 .rb[data-tip]:hover::after{content:attr(data-tip);position:absolute;left:42px;top:50%;transform:translateY(-50%);white-space:nowrap;background:var(--ink);color:var(--bg);font-size:12px;padding:4px 8px;border-radius:6px;z-index:5}
 .rail .spacer{flex:1}
-svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .bar{display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);font-size:13.5px;min-width:0}
 .bar .t{font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bar .sp{flex:1}
 .bar.left{border-right:1px solid var(--line)}
 .chip{font-size:12px;color:var(--ink3)}
-.pill{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:550;cursor:pointer}
+.pill{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:550;cursor:pointer;white-space:nowrap}
 .pill:hover{background:var(--soft)}.pill.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}.pill.dark:hover{opacity:.88}
+.pill:disabled{opacity:.35;cursor:not-allowed}.pill.dark:disabled:hover{opacity:.35}.pill:disabled:hover{background:var(--bg)}.pill.dark:disabled:hover{background:var(--ink)}
 .feed{border-right:1px solid var(--line);overflow:auto;padding:18px 18px 30px}
 .voice{font-size:17px;font-weight:600;letter-spacing:-.01em;margin:2px 0 14px;min-height:24px}
 .voice .cur{display:inline-block;width:2px;height:1em;background:var(--ink);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(1) infinite}
@@ -35,7 +36,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .ev{color:var(--ink3);font-size:13.5px;padding:2px 0}.ev b{color:var(--ink2);font-weight:500}
 .ev .ok{color:var(--add)}.ev .no{color:var(--del)}.ev .wa{color:var(--warn)}
 .ev.now b::after{content:"\2026"}
-.say{margin:14px 0 4px;color:var(--ink)}
+.say{margin:14px 0 4px;color:var(--ink)}.say.bad{color:var(--warn)}
 .empty{color:var(--ink3);font-size:13.5px}
 details{margin-top:14px}summary{color:var(--ink3);font-size:12.5px;cursor:pointer}
 pre{background:var(--soft);border-radius:10px;padding:10px 12px;font:12px/1.55 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;max-height:320px;overflow:auto;color:var(--ink2)}
@@ -48,19 +49,51 @@ dl{display:grid;grid-template-columns:170px 1fr;margin:0;border-top:1px solid va
 dt,dd{margin:0;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px}dt{color:var(--ink3)}
 dd.wa{color:var(--warn)}dd.ok{color:var(--add)}
 .tool{padding:14px 0;border-bottom:1px solid var(--line)}.tool:first-of-type{border-top:1px solid var(--line)}
-.tool .h{display:flex;align-items:center;gap:8px}.tool b{font-weight:600;flex:1}.tool p{margin:4px 0 0;color:var(--ink2);font-size:13.5px}
+.tool .h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.tool b{font-weight:600;flex:1}.tool p{margin:4px 0 0;color:var(--ink2);font-size:13.5px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;margin-top:10px}
 input{font:inherit;font-size:13.5px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);outline:none;width:100%}
 input:focus{border-color:var(--ink3)}
 .rep{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px;cursor:pointer}.rep:hover{color:var(--link)}.rep span{color:var(--ink3)}
 .hide{display:none!important}
+/* step-by-step: numbered steps, later ones wait until the earlier one is answered */
+.step{padding:16px 0;border-top:1px solid var(--line)}
+.step .sh{display:flex;align-items:center;gap:10px;font-weight:600}.step .sh .sp{flex:1}
+.step .num{width:22px;height:22px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;font-size:12px;font-weight:600;color:var(--ink2);flex:none}
+.step.done .num{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.step.off{opacity:.4;pointer-events:none}.step.off .body{display:none}
+.step .body{margin:12px 0 0 32px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.card{border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;background:var(--bg);text-align:left;display:flex;gap:10px;align-items:flex-start;min-width:0}
+.card:hover{background:var(--soft)}.card.sel{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.card:disabled{opacity:.45;cursor:not-allowed}.card:disabled:hover{background:var(--bg)}
+.card svg.i{margin-top:2px;color:var(--ink2)}.card div{min-width:0}
+.card b{display:block;font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card span{display:block;color:var(--ink3);font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.card .why{color:var(--warn)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chipb{border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13px;cursor:pointer;background:var(--bg)}.chipb:hover{background:var(--soft)}
+.chipb.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.note{color:var(--ink3);font-size:12.5px;margin:8px 0 0}.note.wa{color:var(--warn)}.note:empty{display:none}
+.tag{font-size:11px;font-weight:500;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:1px 8px;white-space:nowrap;vertical-align:middle}
+h1 .tag{margin-left:8px}
+.confirm{margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}.confirm p{margin:0 0 6px;font-size:13.5px}
+.browser{margin-top:10px;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.browser .top{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--soft)}
+.browser .path{flex:1;font-size:12.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+.browser .list{max-height:240px;overflow:auto}
+.browser .row{display:flex;align-items:center;gap:8px;padding:7px 12px;border:0;border-bottom:1px solid var(--line);background:none;width:100%;text-align:left;cursor:pointer;font-size:13.5px}
+.browser .row:hover{background:var(--soft)}.browser .bot{display:flex;justify-content:flex-end;padding:8px 10px}
+.sw{width:36px;height:22px;border-radius:999px;border:0;background:var(--line);position:relative;cursor:pointer;flex:none;padding:0}
+.sw i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:left .15s}
+.sw[aria-checked=true]{background:var(--ink)}.sw[aria-checked=true] i{left:17px;background:var(--bg)}
+.sw:disabled{opacity:.4;cursor:not-allowed}
 .overlay{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column;justify-content:center;padding:0 10vw}
 .overlay .n{font-size:clamp(120px,22vw,260px);font-weight:600;letter-spacing:-.06em;line-height:.9;font-variant-numeric:tabular-nums;margin-left:-.05em}
 .overlay .h{font-size:20px;font-weight:600;margin:16px 0 4px}
 .overlay p{color:var(--ink2);margin:0 0 22px;max-width:50ch}
 .overlay .row{display:flex;gap:8px}.overlay .pill{padding:9px 18px;font-size:14px}
 .overlay .line{height:2px;background:var(--line);max-width:420px;margin-bottom:22px}.overlay .line i{display:block;height:100%;background:var(--ink);width:100%;transition:width 1s linear}
-@media (max-width:820px){.app{grid-template-columns:52px 1fr;grid-template-rows:44px auto 1fr}.feed{grid-column:2;border-right:0;border-bottom:1px solid var(--line);max-height:45vh}.bar.left{display:none}.detail{grid-column:2;padding:20px 16px}}
+@media (max-width:820px){.app{grid-template-columns:52px 1fr;grid-template-rows:44px auto 1fr}.feed{grid-column:2;border-right:0;border-bottom:1px solid var(--line);max-height:45vh}.bar.left{display:none}.detail{grid-column:2;padding:20px 16px}.step .body{margin-left:0}}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute">
  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></symbol>
@@ -72,28 +105,36 @@ input:focus{border-color:var(--ink3)}
  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+ <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 14h.01M10 14h7"/></symbol>
+ <symbol id="i-usb" viewBox="0 0 24 24"><rect x="7" y="9" width="10" height="12" rx="2"/><path d="M9 9V3h6v6M11 5.5h.01M13 5.5h.01"/></symbol>
+ <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+ <symbol id="i-browse" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2"/><path d="M3.5 7.5v10a2 2 0 0 0 2 2h5"/><circle cx="16.5" cy="16" r="3"/><path d="m18.7 18.2 2 2"/></symbol>
+ <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+ <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
 </svg>
 
 <section class="overlay" id="count">
   <div class="n" id="secs">10</div>
   <div class="h">Automatic repair starts in <span id="secs2">10</span> s</div>
-  <p>Disk check, system files, services, network, virus scan. Risky steps still ask first.</p>
+  <p id="countp">Disk check, system files, services, network, virus scan. Risky steps still ask first.</p>
   <div class="line"><i id="arc"></i></div>
-  <div class="row"><button class="pill dark" onclick="stopCount();go('auto')">Start now</button><button class="pill" onclick="stopCount()">Let me choose</button></div>
+  <div class="row"><button class="pill dark" onclick="stopCount();go('auto')">Start now</button><button class="pill" onclick="choose()">Let me choose</button></div>
 </section>
 
 <div class="app">
   <nav class="rail">
-    <img src="/logo.png?t=__TOKEN__" alt="Unbrick">
+    <img src="/logo.png?t=__TOKEN__" alt="Unbrick" onerror="this.style.visibility='hidden'">
     <button class="rb on" data-v="home" data-tip="This computer"><svg class="i"><use href="#i-home"/></svg></button>
     <button class="rb" data-v="repair" data-tip="Repair"><svg class="i"><use href="#i-fix"/></svg></button>
     <button class="rb win-only" data-v="ransom" data-tip="Ransomware"><svg class="i"><use href="#i-lock"/></svg></button>
     <button class="rb" data-v="recover" data-tip="Recover files"><svg class="i"><use href="#i-undo"/></svg></button>
     <button class="rb" data-v="protect" data-tip="Protect &amp; heal"><svg class="i"><use href="#i-layers"/></svg></button>
+    <button class="rb" data-v="drives" data-tip="Drive tools"><svg class="i"><use href="#i-disk"/></svg></button>
     <button class="rb" data-v="unlock" data-tip="Unlock files"><svg class="i"><use href="#i-key"/></svg></button>
     <button class="rb nix-only" data-v="server" data-tip="SD cards &amp; servers"><svg class="i"><use href="#i-server"/></svg></button>
     <button class="rb" data-v="reports" data-tip="Reports"><svg class="i"><use href="#i-clock"/></svg></button>
     <div class="spacer"></div>
+    <button class="rb" data-v="settings" data-tip="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
     <button class="rb" data-tip="Close Unbrick" onclick="quit()"><svg class="i"><use href="#i-x"/></svg></button>
   </nav>
 
@@ -111,81 +152,189 @@ input:focus{border-color:var(--ink3)}
       <h2>On this stick</h2><dl id="stick"></dl>
       <div class="tray" id="tray"></div>
     </div>
+
     <div class="page view hide" data-v="repair" data-t="Repair">
       <h1>Repair</h1><p class="sub">Disk, system files, services, crash history, network, viruses.</p>
       <div class="tool"><div class="h"><b>Repair</b><button class="pill dark" onclick="go('auto')">Run</button></div><p>Safe fixes run without asking. Flagged files go to quarantine first.</p></div>
       <div class="tool"><div class="h"><b>Check only</b><button class="pill" onclick="go('scan')">Run</button></div><p>Report only. Nothing is changed.</p></div>
-      <div class="tool nix-only"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer and fixes damage the moment it happens: deleted or changed system files, viruses, locked files, crashing services, disk errors.</p></div>
+      <div class="tool nix-only" data-need="live" data-why="Linux and Raspberry Pi only"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer and fixes damage the moment it happens: deleted or changed system files, viruses, locked files, crashing services, disk errors.</p></div>
+      <div class="tool nix-only" data-need="guardian_unix"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian-unix',{what:'status'})">Status</button><button class="pill" onclick="go('guardian-unix',{what:'uninstall'})">Remove</button><button class="pill dark" onclick="go('guardian-unix',{what:'install'})">Install</button></div><p>Stays on this computer after the stick is unplugged and keeps watch for damage and ransomware. Remove takes it off again.</p></div>
       <div class="tool win-only"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian')">Install</button></div><p>Stays on this PC: Defender hardened, ransomware tripwire, Vault copies on the stick.</p></div>
     </div>
+
     <div class="page view hide" data-v="ransom" data-t="Ransomware">
       <h1>Ransomware</h1><p class="sub">Looks for encrypted files and ransom notes, then lists every recovery route.</p>
       <button class="pill dark" onclick="go('ransomware')">Check this PC</button>
     </div>
+
     <div class="page view hide" data-v="recover" data-t="Recover files">
-      <div class="tray" id="tray2"></div><h1>Recover deleted files</h1><p class="sub">Recovered files are written to the stick, never to the drive being searched.</p>
-      <div class="tool"><div class="h"><b>Drive and search</b><button class="pill" onclick="go('disks')">List drives</button><button class="pill dark" onclick="go('recover',{drive:v('rdrive'),query:v('rquery'),types:v('rtypes')})">Recover</button></div>
-        <div class="fields"><input id="rdrive" placeholder="/dev/disk4"><input id="rquery" placeholder="Name or words inside"><input id="rtypes" placeholder="jpg pdf (optional)"></div></div>
+      <div class="tray" id="tray2"></div>
+      <h1 data-need="recover" data-why="Mac, Linux and Raspberry Pi">Recover deleted files</h1><p class="sub">Three steps. Found files are copied to the stick, never onto the drive being searched.</p>
+      <div class="step" id="rs1"><div class="sh"><span class="num">1</span>Which drive were the files on?<span class="sp"></span><button class="pill" onclick="renderDrives(true)">Refresh</button></div>
+        <div class="body"><div class="cards" id="rcards"></div><p class="note">Just plugged it in? Press Refresh.</p></div></div>
+      <div class="step off" id="rs2"><div class="sh"><span class="num">2</span>What did you lose?</div>
+        <div class="body"><div class="chips" id="rchips"></div>
+          <div class="fields"><input id="rquery" maxlength="200" placeholder="Words from its name or inside it (optional), e.g. wedding speech" oninput="recUpdate()"></div>
+          <p class="note">Spelling doesn't have to be exact.</p></div></div>
+      <div class="step off" id="rs3"><div class="sh"><span class="num">3</span>Go</div>
+        <div class="body"><p class="sub" id="rsum" style="margin:0 0 6px"></p><p class="note wa" id="rwarn"></p>
+          <button class="pill dark" style="margin-top:10px" onclick="doRecover()">Recover my files</button></div></div>
     </div>
+
     <div class="page view hide" data-v="protect" data-t="Protect &amp; heal">
-      <h1>Protect &amp; heal</h1><p class="sub">Fingerprints a folder and stores 10% repair data on the stick. Heal rebuilds damaged files offline.</p>
-      <div class="tool"><div class="h"><b>Folder</b><button class="pill" onclick="go('protect',{folder:v('pfolder')})">Protect</button><button class="pill dark" onclick="go('heal',{folder:v('pfolder')})">Heal</button></div>
-        <div class="fields"><input id="pfolder" placeholder="/home/Aran"></div></div>
+      <h1 data-need="protect" data-why="Mac, Linux and Raspberry Pi">Protect &amp; heal</h1><p class="sub">Fingerprints a folder and stores 10% repair data on the stick. Heal rebuilds damaged files later, offline.</p>
+      <div class="step" id="ps1"><div class="sh"><span class="num">1</span>Which folder?</div>
+        <div class="body"><div class="cards" id="pcards"></div>
+          <div class="browser hide" id="pbrowse"><div class="top"><button class="pill" id="pup" onclick="browseUp()" title="Up one folder"><svg class="i" style="width:14px;height:14px;vertical-align:-2px"><use href="#i-up"/></svg> Up</button><span class="path" id="ppath"></span></div>
+            <p class="note wa" id="perr" style="margin:8px 12px"></p><div class="list" id="plist"></div>
+            <div class="bot"><button class="pill dark" onclick="useBrowsed()">Use this folder</button></div></div></div></div>
+      <div class="step off" id="ps2"><div class="sh"><span class="num">2</span>Protect or heal <span id="pname" style="font-weight:500;color:var(--ink2)"></span></div>
+        <div class="body">
+          <div class="tool"><div class="h"><b>Protect</b><button class="pill dark" onclick="go('protect',{folder:PROT.folder})">Protect</button></div><p>Do this while everything works. Run it again after big changes.</p></div>
+          <div class="tool"><div class="h"><b>Heal</b><button class="pill" onclick="go('heal',{folder:PROT.folder})">Heal</button></div><p>Finds files that changed or broke since you protected the folder, and rebuilds them.</p></div>
+        </div></div>
     </div>
+
+    <div class="page view hide" data-v="drives" data-t="Drive tools">
+      <h1 data-need="drivetools">Drive tools</h1><p class="sub">For a USB drive, SD card or disk: what it is, how healthy and fast it is, whether it's fake, and fixes for one that won't open.</p>
+      <div class="step" id="ds1"><div class="sh"><span class="num">1</span>Pick a drive<span class="sp"></span><button class="pill" onclick="renderDrives(true)">Refresh</button></div>
+        <div class="body"><div class="cards" id="dcards"></div></div></div>
+      <div class="step off" id="ds2"><div class="sh"><span class="num">2</span>What should Unbrick do with <span id="dname" style="font-weight:500;color:var(--ink2)"></span>?</div>
+        <div class="body">
+          <div class="tool"><div class="h"><b>About this drive</b><button class="pill" onclick="dtRun('info')">Show</button></div><p>What it is, how it's formatted and how full it is.</p></div>
+          <div class="tool"><div class="h"><b>Health</b><button class="pill" onclick="dtRun('health')">Check</button></div><p>Reads the drive's own health report and warns if it's wearing out.</p></div>
+          <div class="tool"><div class="h"><b>Speed</b><button class="pill" onclick="dtRun('speed')">Test</button></div><p>Measures how fast it reads and writes.</p></div>
+          <div class="tool"><div class="h"><b>Look inside</b><button class="pill" onclick="dtRun('inspect')">Inspect</button></div><p>Looks over its layout and files without changing anything.</p></div>
+          <h2>These change the drive</h2><p class="note wa" id="drblock"></p>
+          <div class="risky">
+            <div class="tool"><div class="h"><b>Real size</b><button class="pill" onclick="dtRisky('capacity')">Test</button></div><p>Catches fake drives that claim more space than they have. Writes test data across the drive.</p></div>
+            <div class="tool"><div class="h"><b>Fix unreadable drive</b><button class="pill" onclick="dtRisky('fixunreadable')">Fix</button></div><p>Makes a drive the computer can't open usable again. Files on it may be lost, so try Recover files first.</p></div>
+            <div class="tool"><div class="h"><b>Wipe</b><button class="pill" onclick="dtRisky('wipe')">Wipe</button></div><p>Erases everything on the drive for good, ready to reuse or give away.</p></div>
+          </div>
+          <div class="confirm hide" id="dconfirm"><p id="dcwhat"></p><p>To be sure it's the right drive, type <b id="dcword"></b> below.</p>
+            <div class="fields"><input id="dctype" autocomplete="off" spellcheck="false" oninput="dtUpdate()" onkeydown="if(event.key==='Enter'&&!q('#dcgo').disabled)dtConfirm()"></div>
+            <div style="display:flex;gap:8px;margin-top:10px"><button class="pill dark" id="dcgo" onclick="dtConfirm()" disabled>Go ahead</button><button class="pill" onclick="DT.risky=null;dtUpdate()">Cancel</button></div></div>
+        </div></div>
+    </div>
+
     <div class="page view hide" data-v="unlock" data-t="Unlock files">
       <h1>Unlock encrypted files</h1><p class="sub">Finds locked files on this computer and unlocks every one it can prove came back right, using your reference files, the Vault and any keys caught from the ransomware. Just press Unlock.</p>
       <button class="pill dark" onclick="go('decrypt')" style="margin-bottom:22px">Unlock</button>
       <details><summary>Expert: pick the files yourself</summary>
-      <div class="tool"><div class="h"><b>Files</b><button class="pill dark" onclick="go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')})">Analyse</button></div>
+      <div class="tool"><div class="h"><b>Files</b><button class="pill dark" onclick="expertUnlock()">Analyse</button></div>
         <div class="fields"><input id="denc" placeholder="Locked file"><input id="dorig" placeholder="Original from the Vault"><input id="dfold" placeholder="Folder to unlock"><input id="dbin" placeholder="Ransomware program (optional)"></div></div></details>
     </div>
+
     <div class="page view hide" data-v="server" data-t="SD cards &amp; servers">
       <h1>SD cards &amp; servers</h1><p class="sub">For a Raspberry Pi or Linux server on a worn card.</p>
       <div class="tool"><div class="h"><b>ActiveRepair</b><button class="pill" onclick="go('activerepair',{what:'status'})">Status</button><button class="pill" onclick="go('activerepair',{what:'off'})">Off</button><button class="pill dark" onclick="go('activerepair',{what:'on',dest:v('adest')})">On</button></div>
         <p>Logs and temp files in RAM, swap off, card watched every 10 minutes, hourly backups.</p><div class="fields"><input id="adest" placeholder="Backup to user@host:/path (optional)"></div></div>
-      <div class="tool"><div class="h"><b>Live Migrate</b><button class="pill" onclick="go('disks')">List drives</button><button class="pill dark" onclick="go('migrate',{drive:v('mdrive'),confirm:v('mconf')})">Migrate</button></div>
-        <p>Copies the running system to a USB drive and boots from it. The USB drive is erased.</p><div class="fields"><input id="mdrive" placeholder="/dev/sda"><input id="mconf" placeholder="Type MIGRATE"></div></div>
+      <div class="tool" data-need="migrate" data-why="Raspberry Pi and Linux only"><div class="h"><b>Live Migrate</b></div>
+        <p>Copies the running system to a USB drive and boots from it. The old card is left as it is. The USB drive is erased.</p>
+        <div class="step" id="ms1" style="margin-top:10px"><div class="sh"><span class="num">1</span>Pick the new USB drive<span class="sp"></span><button class="pill" onclick="renderDrives(true)">Refresh</button></div>
+          <div class="body"><div class="cards" id="mcards"></div></div></div>
+        <div class="step off" id="ms2"><div class="sh"><span class="num">2</span>Confirm</div>
+          <div class="body"><p class="sub" style="margin:0 0 8px">Everything on <b id="mname"></b> will be erased. Type MIGRATE to go ahead.</p>
+            <div class="fields"><input id="mconf" autocomplete="off" spellcheck="false" placeholder="MIGRATE" oninput="migUpdate()"></div>
+            <button class="pill dark" id="mgo" style="margin-top:10px" disabled onclick="go('migrate',{drive:MIG.drive.dev,confirm:v('mconf')})">Migrate</button></div></div>
+      </div>
     </div>
+
     <div class="page view hide" data-v="reports" data-t="Reports">
       <h1>Reports</h1><p class="sub">Saved on the stick.</p><div id="reports"></div>
+    </div>
+
+    <div class="page view hide" data-v="settings" data-t="Settings">
+      <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
+      <h2>When Unbrick opens</h2>
+      <div class="tool" data-need="live" data-why="Linux and Raspberry Pi only"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
+        <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
+      <h2>This stick</h2>
+      <div class="tool" data-need="selfcheck"><div class="h"><b>Check the stick</b><button class="pill" onclick="go('selfcheck',{what:'verify'})">Verify</button><button class="pill" onclick="go('selfcheck',{what:'update'})">Update</button></div>
+        <p>Verify makes sure the stick's own tools are complete and undamaged. Update brings them up to date.</p></div>
+      <h2>Advanced</h2>
+      <div class="tool nix-only" data-need="servermode"><div class="h"><b>Server mode</b><button class="pill" onclick="go('servermode',{what:'status'})">Status</button><button class="sw" id="swserver" role="switch" aria-checked="false" aria-label="Server mode" onclick="toggleServer()"><i></i></button></div>
+        <p>For a server or Raspberry Pi with no screen: Unbrick keeps checking and repairing it on its own, without this window.</p></div>
+      <p class="note" id="setnote"></p>
     </div>
   </section>
 </div>
 <script>
-const T='__TOKEN__', OS='__OS__'.replace('macOS','Darwin'), q=s=>document.querySelector(s), v=id=>q('#'+id).value.trim();
+const T='__TOKEN__', OS='__OS__'.replace('macOS','Darwin'), q=s=>document.querySelector(s), v=id=>(q('#'+id)?q('#'+id).value:'').trim();
+const PREVIEW=new URLSearchParams(location.search).has('preview');
+function el(tag,cls,text){ const e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
+// every call to the helper goes through here: a failure comes back as {error:"plain words"}, never as an exception
+const LOST="Unbrick's repair helper isn't answering. Close Unbrick and open it again.";
+async function api(path,body){
+  try{
+    const r=await fetch(path+(path.includes('?')?'&':'?')+'t='+T, body===undefined?{}:{method:'POST',body:JSON.stringify(body)});
+    if(!r.ok) return {error:r.status===404?'That isn\'t on this stick yet.':LOST};
+    return (r.headers.get('content-type')||'').includes('json') ? await r.json() : await r.text();
+  }catch(e){ return {error:LOST}; }
+}
+let softShown=false;
+function soft(){ if(softShown) return; softShown=true; ev('<span class="wa">Part of this screen didn\'t update. Your computer is fine; if buttons stop working, close Unbrick and open it again.</span>'); }
+window.addEventListener('error',e=>{ e.preventDefault(); soft(); });
+window.addEventListener('unhandledrejection',e=>{ e.preventDefault(); soft(); });
+
 document.querySelectorAll(OS==='Windows'?'.nix-only':'.win-only').forEach(e=>e.classList.add('hide'));
 document.querySelectorAll('.rb[data-v]').forEach(b=>b.onclick=()=>show(b.dataset.v));
 function show(n){document.querySelectorAll('.rb[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===n));
-  document.querySelectorAll('.view').forEach(x=>{x.classList.toggle('hide',x.dataset.v!==n); if(x.dataset.v===n) q('#dtitle').innerHTML=x.dataset.t;});}
-const PREVIEW=new URLSearchParams(location.search).has('preview');
+  document.querySelectorAll('.view').forEach(x=>{x.classList.toggle('hide',x.dataset.v!==n); if(x.dataset.v===n) q('#dtitle').innerHTML=x.dataset.t;});
+  if(['recover','drives','server'].includes(n)) renderDrives(false);
+  if(n==='protect') loadFolders();
+  if(n==='settings') loadSettings();}
 let left=10, timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.width=left*10+'%'; if(left<=0){stopCount();go('auto');}},1000);
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
-document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) stopCount(); },{once:true});
+function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
+document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true});
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
-  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen'};
-let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[];
-const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
+  drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick'};
+const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
+  'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},
+  selfcheck:{verify:'Check the stick is complete',update:'Update the stick'},activerepair:{on:'Turn ActiveRepair on',off:'Turn ActiveRepair off',status:'Is ActiveRepair on?'}};
+const INFO=['disks','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck'];   // their output IS the answer
+let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[], running=false, stoppedByUser=false, failMsg='', errs=0;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function ev(html,cls=''){const d=document.createElement('div'); d.className='ev '+cls; d.innerHTML=html; q('#feed').append(d); q('#feed').scrollTop=1e9; return d;}
 function closeStep(){ if(cur){ cur.el.classList.remove('now'); cur.el.innerHTML=`<b>${esc(cur.verb)}</b> ${Math.max(1,Math.round((Date.now()-cur.t)/1000))}s`+(cur.note?' · '+cur.note:''); cur=null; } }
+function say(text,bad){ const p=el('p','say'+(bad?' bad':''),text); q('#feed').append(p); q('#feed').scrollTop=1e9; }
+function title(action,extra){ return (ASK_SUB[action]&&ASK_SUB[action][extra.what])||ASK[action]||'Unbrick'; }
+function startFeed(action,extra){ raw=[]; seenProblem=0; vq=[]; voiceEl=null; tally={fixed:0,found:0,warn:0}; t0=Date.now(); cur=null;
+  q('#feed').innerHTML=''; const a=el('div','ask',title(action,extra)); q('#feed').append(a); q('#ftitle').textContent=title(action,extra); }
 async function go(action,extra={}){
-  stopCount(); if(es) es.close();
-  const r=await (await fetch('/run?t='+T,{method:'POST',body:JSON.stringify({action,...extra})})).json();
-  if(r.error){alert(r.error);return;}
-  job=r.job; raw=[]; seenProblem=0; vq=[]; voiceEl=null; tally={fixed:0,found:0,warn:0}; t0=Date.now(); cur=null;
-  q('#feed').innerHTML=''; const a=document.createElement('div'); a.className='ask'; a.textContent=ASK[action]||action; q('#feed').append(a);
-  q('#ftitle').textContent=ASK[action]||action; q('#fstate').textContent='Working'; q('#stopbtn').classList.remove('hide');
+  stopCount();
+  if(running){ if(!confirm('Something is still running. Stop it and start this instead?')) return false; await stopJob(); }
+  if(es){ es.close(); es=null; } running=false; q('#stopbtn').classList.add('hide');
+  const r=await api('/run',{action,...extra});
+  startFeed(action,extra);
+  if(!r||r.error||!r.job){ say((r&&r.error)||'That couldn\'t start. Try again.',true); q('#fstate').textContent='Not started'; return false; }
+  job=r.job; running=true; stoppedByUser=false; failMsg=''; errs=0;
+  q('#fstate').textContent='Working'; q('#stopbtn').classList.remove('hide');
   es=new EventSource('/stream?t='+T+'&job='+job);
-  es.onmessage=e=>line(JSON.parse(e.data));
-  es.addEventListener('done',e=>{es.close(); closeStep(); q('#stopbtn').classList.add('hide');
-    const secs=Math.round((Date.now()-t0)/1000), ok=e.data==='0';
-    const parts=[tally.fixed&&`${tally.fixed} fixed`, tally.found&&`${tally.found} flagged`, tally.warn&&`${tally.warn} to look at`].filter(Boolean);
-    const INFO=['disks','activerepair','decrypt','migrate','recover','protect','heal'].includes(action);   // their output IS the answer
-    if(INFO){ const pr=document.createElement('pre'); pr.textContent=raw.join('\n'); q('#feed').append(pr); }
-    else { const p=document.createElement('p'); p.className='say'; p.textContent=(parts.length?parts.join(', ')+'.':(ok?'Nothing needed fixing.':'Stopped before finishing.'))+` Took ${secs}s.`; q('#feed').append(p);
-      const d=document.createElement('details'); d.innerHTML='<summary>Full log</summary><pre></pre>'; d.querySelector('pre').textContent=raw.join('\n'); q('#feed').append(d); }
-    q('#fstate').textContent=ok?'Done':'Ended with errors'; loadFacts(); loadReports();
-    if(action==='recover') showRecovered(raw);
-    if(action==='scan') voice(tally.found+tally.warn? 'Found a few things. Say the word and I\'ll fix them.' : 'Everything looks healthy.');});
+  es.onmessage=e=>{ let t; try{ t=JSON.parse(e.data); }catch(_){ return; } line(String(t)); };
+  es.onerror=()=>{ if(!running) return; if(++errs<4 && es.readyState!==EventSource.CLOSED) return;   // brief hiccup: the browser reconnects by itself
+    es.close(); running=false; closeStep(); q('#stopbtn').classList.add('hide'); q('#fstate').textContent='Lost touch';
+    say("Lost touch with Unbrick's repair helper, so this screen stopped updating. Close Unbrick and open it again; anything that finished is under Reports.",true); };
+  es.addEventListener('done',e=>finish(action,extra,e.data));
+  return true;
+}
+function finish(action,extra,rc){
+  es.close(); running=false; closeStep(); q('#stopbtn').classList.add('hide');
+  const secs=Math.round((Date.now()-t0)/1000), ok=rc==='0';
+  const parts=[tally.fixed&&`${tally.fixed} fixed`, tally.found&&`${tally.found} flagged`, tally.warn&&`${tally.warn} to look at`].filter(Boolean);
+  if(failMsg) raw=raw.filter(l=>l.trim()!==failMsg);   // said once, below, not twice
+  if(INFO.includes(action)){ if(raw.length){ const pr=el('pre',null,raw.join('\n')); q('#feed').append(pr); } else if(ok) say('Done.'); }
+  else { say((parts.length?parts.join(', ')+'.':(ok?'Nothing needed fixing.':(stoppedByUser?'Stopped before finishing.':'')))+` Took ${secs}s.`);
+    const d=document.createElement('details'); d.innerHTML='<summary>Full log</summary><pre></pre>'; d.querySelector('pre').textContent=raw.join('\n'); q('#feed').append(d); }
+  if(failMsg && !stoppedByUser) say(failMsg,true);
+  else if(!ok && !stoppedByUser && INFO.includes(action)) say('It stopped before finishing. The lines above show how far it got. Try again.',true);
+  q('#fstate').textContent=ok?'Done':(stoppedByUser?'Stopped':'Didn\'t finish'); loadFacts(); loadReports();
+  if(action==='recover') showRecovered(raw);
+  if(action==='scan') voice(tally.found+tally.warn? 'Found a few things. Say the word and I\'ll fix them.' : 'Everything looks healthy.');
+  if(action==='servermode' && extra.what!=='status' && !ok && !stoppedByUser) saveSetting('server_mode', extra.what!=='on');   // it didn't switch: show it as it is
+  if(action==='auto' && pendingLive){ pendingLive=false; setTimeout(()=>go('live'),1500); }
 }
 function line(t){
   const s=t.trim(); if(narrate(s)) return; raw.push(t); let m;
@@ -211,6 +360,7 @@ function nextVoice(){ if(!vq.length){vbusy=false;return;} vbusy=true; const t=vq
 const PICK=a=>a[Math.floor(Math.random()*a.length)];
 function narrate(s){
   let m;
+  if((m=s.match(/^\[\[fail (.*)\]\]$/))){ failMsg=m[1]; return true; }
   if((m=s.match(/^\[\[pass (\d+)\]\]$/))){ if(m[1]==='1') voice(PICK([`Hello, ${pcName}. Let's have a look.`,`Right then, ${pcName}. Let's see what's going on.`])); else voice('Going round again.'); return true; }
   if((m=s.match(/^\[\[pass-result (\d+) (\d+)\]\]$/))){ const n=+m[2]; if(!n) voice(PICK(['Nothing wrong. Nice.','All clear. Carry on.'])); else voice(n>4?`That was ${n} things. Checking they stay fixed.`:'Fixed. Making sure it stays that way.'); return true; }
   if(s==='[[verify]]') return true;
@@ -222,6 +372,112 @@ function narrate(s){
   else if(/repaired$|running again|all system files match/.test(s)) { if(tally.fixed===2) voice("Don't worry, I've got this."); }
   return false;
 }
+
+// ---- drive cards: every tool that needs a drive picks it here, nobody types a device name ----
+let DRIVES=null, drivesAt=0; const PICKERS={};
+function picker(id,why,onPick){ PICKERS[id]={why,onPick,sel:null}; }
+async function getDrives(force){
+  if(force||!DRIVES||Date.now()-drivesAt>15000){ const r=await api('/drives'); DRIVES=Array.isArray(r)?r:[{error:(r&&r.error)||'Couldn\'t list the drives just now. Press Refresh.'}]; drivesAt=Date.now(); }
+  return DRIVES; }
+async function renderDrives(force){ for(const id in PICKERS){ const b=q('#'+id); if(b&&!b.children.length) b.append(el('p','note','Looking for drives…')); }
+  const ds=await getDrives(force); for(const id in PICKERS) drawPicker(id,ds); }
+function drawPicker(id,ds){
+  const P=PICKERS[id], box=q('#'+id); if(!box) return; box.innerHTML='';
+  const err=ds.find(d=>d.error), list=ds.filter(d=>d.dev);
+  if(P.sel && !list.some(d=>d.dev===P.sel)){ P.sel=null; P.onPick(null); }      // it was unplugged
+  if(err){ box.append(el('p','note wa',err.error)); return; }
+  if(!list.length){ box.append(el('p','note','No drives found. Plug one in and press Refresh.')); return; }
+  list.forEach(d=>{ const why=P.why?P.why(d):null, b=el('button','card'+(P.sel===d.dev?' sel':'')); b.type='button';
+    b.innerHTML=`<svg class="i"><use href="#i-${d.external?'usb':'disk'}"/></svg><div></div>`;
+    const t=b.lastChild; t.append(el('b',null,d.name), el('span',null,[d.size,d.kind].filter(Boolean).join(' · ')));
+    if(d.model && d.model!==d.name) t.append(el('span',null,d.model));
+    if(why){ b.disabled=true; t.append(el('span','why',why)); }
+    else b.onclick=()=>{ P.sel=d.dev; drawPicker(id,ds); P.onPick(d); };
+    box.append(b); });
+}
+function stepState(id,state){ const s=q('#'+id); s.classList.toggle('off',state==='off'); s.classList.toggle('done',state==='done'); }
+
+// ---- Recover: drive -> what you lost -> go ----
+const KINDS=[['all','Everything',''],['photos','Photos','jpg png gif tif bmp'],['docs','Documents','pdf doc zip txt'],['video','Videos','mov mkv riff'],['music','Music','mp3 flac riff']];   // PhotoRec's own type names
+const REC={drive:null,kinds:new Set(['all'])};
+picker('rcards',d=>d.stick?'Found files are saved here, so it can\'t search itself':null,d=>{REC.drive=d; recUpdate();});
+function drawChips(){ const box=q('#rchips'); box.innerHTML='';
+  KINDS.forEach(([k,label])=>{ const b=el('button','chipb'+(REC.kinds.has(k)?' on':''),label); b.type='button';
+    b.onclick=()=>{ if(k==='all') REC.kinds=new Set(['all']); else { REC.kinds.delete('all'); REC.kinds.has(k)?REC.kinds.delete(k):REC.kinds.add(k); if(!REC.kinds.size) REC.kinds.add('all'); } drawChips(); recUpdate(); };
+    box.append(b); }); }
+function recUpdate(){
+  const d=REC.drive; stepState('rs1',d?'done':''); stepState('rs2',d?'':'off'); stepState('rs3',d?'':'off'); if(!d) return;
+  const k=KINDS.filter(([key])=>key!=='all'&&REC.kinds.has(key)).map(x=>x[1].toLowerCase());
+  const what=k.length?k.join(', ').replace(/, ([^,]*)$/,' and $1'):'every kind of file', words=v('rquery');
+  q('#rsum').textContent=`Search ${d.name} (${d.size}) for ${what}${words?` matching "${words}"`:''}. Found files are saved on the stick, and the best matches are copied to a folder on your Desktop. A big drive can take an hour or more.`;
+  q('#rwarn').textContent=d.system?'This is the disk this computer runs from. Use the computer as little as possible while it searches, so nothing writes over your files.':'';
+}
+function doRecover(){ if(!REC.drive) return;
+  const types=[...new Set(KINDS.filter(([key])=>key!=='all'&&REC.kinds.has(key)).flatMap(x=>x[2].split(' ')))].join(' ');
+  go('recover',{drive:REC.drive.dev,query:v('rquery'),types}); }
+
+// ---- Live Migrate: drive -> type MIGRATE ----
+const MIG={drive:null};
+picker('mcards',d=>d.stick?'The Unbrick stick':(d.system?'This computer runs from it':null),d=>{MIG.drive=d; q('#mconf').value=''; migUpdate();});
+function migUpdate(){ const d=MIG.drive; stepState('ms1',d?'done':''); stepState('ms2',d?'':'off'); q('#mname').textContent=d?`${d.name} (${d.size})`:'';
+  q('#mgo').disabled=!(d && v('mconf').toUpperCase()==='MIGRATE'); }
+
+// ---- Drive tools: drive -> what to do (risky ones need the drive's name typed) ----
+const DT={drive:null,risky:null};
+const RISKY_TXT={capacity:'Real size test: writes test data across the whole drive. Anything on it may be erased.',fixunreadable:'Fix unreadable drive: rebuilds the drive so it opens again. Files on it may be lost.',wipe:'Wipe: erases everything on the drive for good.'};
+picker('dcards',null,d=>{DT.drive=d; DT.risky=null; dtUpdate();});
+function dtUpdate(){ const d=DT.drive; stepState('ds1',d?'done':''); stepState('ds2',d?'':'off'); q('#dname').textContent=d?`${d.name} (${d.size})`:'';
+  const blocked=d?(d.stick?'This is the Unbrick stick, so these are switched off for it.':(d.system?'This computer runs from this disk, so these are switched off for it.':'')):'';
+  q('#drblock').textContent=blocked; document.querySelectorAll('#ds2 .risky .pill').forEach(b=>b.disabled=!!blocked);
+  const showC=!!(d&&DT.risky&&!blocked); q('#dconfirm').classList.toggle('hide',!showC);
+  if(showC){ q('#dcword').textContent=d.confirm; q('#dcwhat').textContent=RISKY_TXT[DT.risky]; q('#dcgo').disabled=v('dctype').toLowerCase()!==String(d.confirm).toLowerCase(); } }
+function dtRun(sub){ if(DT.drive) go('drivetools',{what:sub,drive:DT.drive.dev}); }
+function dtRisky(sub){ DT.risky=sub; q('#dctype').value=''; dtUpdate(); q('#dctype').focus(); }
+function dtConfirm(){ if(DT.drive&&DT.risky) go('drivetools',{what:DT.risky,drive:DT.drive.dev,confirm:v('dctype')}); }
+
+// ---- Protect & heal: a common folder, or browse to one ----
+const PROT={folder:null,browsing:null,parent:null};
+async function loadFolders(){ const fs=await api('/folders'), box=q('#pcards'); box.innerHTML='';
+  (Array.isArray(fs)?fs:[]).forEach(f=>{ const b=el('button','card'); b.type='button'; b.dataset.path=f.path;
+    b.innerHTML='<svg class="i"><use href="#i-folder"/></svg><div></div>'; b.lastChild.append(el('b',null,f.label),el('span',null,f.path));
+    b.onclick=()=>{ PROT.folder=f.path; q('#pbrowse').classList.add('hide'); protUpdate(); }; box.append(b); });
+  const o=el('button','card'); o.type='button'; o.id='pother'; o.innerHTML='<svg class="i"><use href="#i-browse"/></svg><div></div>';
+  o.lastChild.append(el('b',null,'Another folder'),el('span',null,'Browse this computer')); o.onclick=()=>openBrowser(PROT.folder); box.append(o);
+  if(fs&&fs.error) box.append(el('p','note wa',fs.error));
+  protUpdate(); }
+async function openBrowser(path){ q('#pbrowse').classList.remove('hide');
+  const r=await api('/browse'+(path?'?path='+encodeURIComponent(path):'')); if(!r||typeof r!=='object'){ q('#perr').textContent=LOST; return; }
+  if(r.path){ PROT.browsing=r.path; PROT.parent=r.parent||null; }
+  q('#ppath').textContent='\u200e'+(PROT.browsing||''); q('#pup').disabled=!PROT.parent; q('#perr').textContent=r.error||'';
+  const list=q('#plist'); list.innerHTML='';
+  (r.dirs||[]).forEach(n=>{ const b=el('button','row'); b.type='button'; b.innerHTML='<svg class="i"><use href="#i-folder"/></svg>'; b.append(el('span',null,n));
+    b.onclick=()=>openBrowser(PROT.browsing.replace(/[\\/]+$/,'')+(PROT.browsing.includes('\\')&&!PROT.browsing.includes('/')?'\\':'/')+n); list.append(b); });
+  if(!(r.dirs||[]).length && !r.error) list.append(el('p','note','No folders inside this one.')); }
+function browseUp(){ if(PROT.parent) openBrowser(PROT.parent); }
+function useBrowsed(){ if(!PROT.browsing) return; PROT.folder=PROT.browsing; q('#pbrowse').classList.add('hide'); protUpdate(); }
+function protUpdate(){ const f=PROT.folder; let matched=false;
+  document.querySelectorAll('#pcards .card[data-path]').forEach(c=>{ const on=c.dataset.path===f; c.classList.toggle('sel',on); if(on) matched=true; });
+  const o=q('#pother'); if(o){ o.classList.toggle('sel',!!f&&!matched); o.querySelector('span').textContent=(f&&!matched)?f:'Browse this computer'; }
+  stepState('ps1',f?'done':''); stepState('ps2',f?'':'off'); q('#pname').textContent=f?f.split(/[\\/]/).filter(Boolean).pop()||f:''; }
+
+function expertUnlock(){ if(!v('denc')){ startFeed('decrypt',{}); say('Fill in the locked file first, or use the plain Unlock button above.',true); q('#fstate').textContent='Not started'; return; }
+  go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')}); }
+
+// ---- Settings (kept in settings.json on the stick) ----
+let SET={live_at_startup:false,server_mode:false}, CAN={}, pendingLive=false;
+function setSw(id,on){ const s=q('#'+id); if(s) s.setAttribute('aria-checked',on?'true':'false'); }
+function drawSettings(){ setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); }
+async function loadSettings(){ const r=await api('/settings'); if(r&&r.settings){ SET=r.settings; CAN=r.can||{}; } drawSettings(); applyCan(); return r; }
+async function saveSetting(k,val){ const r=await api('/settings',{[k]:val});
+  if(r&&r.settings){ SET=r.settings; drawSettings(); q('#setnote').textContent='Saved on the stick.'; return true; }
+  drawSettings(); q('#setnote').textContent=(r&&r.error)||'Couldn\'t save that setting. Try again.'; return false; }
+function toggleLive(){ saveSetting('live_at_startup',!SET.live_at_startup); }
+async function toggleServer(){ const on=!SET.server_mode; setSw('swserver',on); if(await go('servermode',{what:on?'on':'off'})) await saveSetting('server_mode',on); else drawSettings(); }
+function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const k=x.dataset.need, h=x.querySelector('.h')||x;
+  h.querySelectorAll(':scope > .tag').forEach(t=>t.remove());
+  if(CAN[k]===false){ const t=el('span','tag',x.dataset.why||'Not on this stick yet'); const b=h.querySelector(':scope > b'); b?b.after(t):h.append(t); } }); }
+
+drawChips(); recUpdate(); migUpdate(); dtUpdate();
 
 // ---- recovered files: 4x4 blocks fly in, assemble the file's icon, and it pops into the tray ----
 const TYPE_COL={jpg:'#d9822b',jpeg:'#d9822b',png:'#2f9e8f',gif:'#8e5cc4',pdf:'#c8312b',doc:'#2a6fdb',docx:'#2a6fdb',txt:'#6b7280',xls:'#16833a',xlsx:'#16833a',mp3:'#b0418c',mp4:'#3b4bd1',mov:'#3b4bd1',zip:'#8a6d3b'};
@@ -254,23 +510,26 @@ async function showRecovered(lines){
   if(!hits.length) return;
   voice(hits.length>1?`Found ${hits.length} of your files. Putting them back.`:'Found it. Putting it back.');
   for(const h of hits){ await assemble(h,'tray2'); }
-  fetch('/keep?t='+T,{method:'POST',body:JSON.stringify({files:hits})}).then(r=>r.json()).then(r=>{ if(r.dir) voice(`They're on your Desktop, in "${r.name}".`); });
+  const r=await api('/keep',{files:hits});
+  if(r&&r.dir) voice(`They're on your Desktop, in "${r.name}".`); else if(r&&r.error) say(r.error,true);
 }
 
-async function stopJob(){ if(job) await fetch('/stop?t='+T,{method:'POST',body:JSON.stringify({job})}); }
+async function stopJob(){ if(job){ stoppedByUser=true; await api('/stop',{job}); } }
 function dl(id,rows){const d=q(id); d.innerHTML=''; rows.filter(r=>r[1]!=null&&r[1]!=='').forEach(([k,val,c])=>{const dt=document.createElement('dt'); dt.textContent=k; const dd=document.createElement('dd'); dd.textContent=val; if(c) dd.className=c; d.append(dt,dd);});}
-async function loadFacts(){ const f=await (await fetch('/info?t='+T)).json(); q('#pcname').textContent=f.name; pcName=f.name; q('#pcsub').textContent=[f.os,f.os_version].filter(Boolean).join(' ');
+async function loadFacts(){ const f=await api('/info'); if(!f||f.error||typeof f!=='object') return; if(f.name){ q('#pcname').textContent=f.name; pcName=f.name; } q('#pcsub').textContent=[f.os,f.os_version].filter(Boolean).join(' ');
   dl('#facts',[['Free disk space', f.disk_free_gb!=null?`${f.disk_free_gb} GB of ${f.disk_total_gb} GB`:null, f.disk_free_gb/f.disk_total_gb<.1?'wa':''],
     ['Up for', f.uptime_h!=null?(f.uptime_h>48?Math.round(f.uptime_h/24)+' days':f.uptime_h+' hours'):null],
     ['Last check', f.last_check?`${f.last_check}, ${f.last_found} issue${f.last_found==1?'':'s'}`:'Not checked yet', f.last_check?(f.last_found?'wa':'ok'):''],
-    ['Guardian', f.guardian===null?null:(f.guardian?'Installed':'Not installed')], ['ActiveRepair', f.activerepair===null?null:(f.activerepair?'On':'Off')]]);
-  dl('#stick',[['Reports',String(f.reports)],['Quarantined files',String(f.quarantined)],['Protected folders',String(f.protected)],['Learned fixes',String(f.learned)]]); }
-async function loadReports(){ const fs=await (await fetch('/reports?t='+T)).json(); const box=q('#reports'); box.innerHTML=fs.length?'':'<p class="sub">None yet.</p>';
-  fs.forEach(f=>{const [host,when]=f.replace(/\.txt$/,'').split(/-(?=\d{4}-)/); const r=document.createElement('div'); r.className='rep'; r.innerHTML='<b></b><span></span>';
+    ['Guardian', f.guardian==null?null:(f.guardian?'Installed':'Not installed')], ['ActiveRepair', f.activerepair==null?null:(f.activerepair?'On':'Off')]]);
+  dl('#stick',[['Reports',String(f.reports??0)],['Quarantined files',String(f.quarantined??0)],['Protected folders',String(f.protected??0)],['Learned fixes',String(f.learned??0)]]); }
+async function loadReports(){ const fs=await api('/reports'), box=q('#reports'); const list=Array.isArray(fs)?fs:[]; box.innerHTML=list.length?'':'<p class="sub">None yet.</p>';
+  list.forEach(f=>{const [host,when]=f.replace(/\.txt$/,'').split(/-(?=\d{4}-)/); const r=document.createElement('div'); r.className='rep'; r.innerHTML='<b></b><span></span>';
     r.firstChild.textContent=host; r.lastChild.textContent=(when||'').replace('_',' ');
-    r.onclick=async()=>{ q('#feed').innerHTML=''; q('#ftitle').textContent=host; q('#fstate').textContent='Report';
-      const p=document.createElement('pre'); p.style.maxHeight='none'; p.textContent=await (await fetch('/report?t='+T+'&f='+encodeURIComponent(f))).text(); q('#feed').append(p); };
+    r.onclick=async()=>{ if(running) return; q('#feed').innerHTML=''; q('#ftitle').textContent=host; q('#fstate').textContent='Report';
+      const txt=await api('/report?f='+encodeURIComponent(f)); if(typeof txt!=='string'){ say((txt&&txt.error)||LOST,true); return; }
+      const p=el('pre',null,txt); p.style.maxHeight='none'; q('#feed').append(p); };
     box.append(r);});}
-async function quit(){ if(window.pywebview){ window.pywebview.api.close(); return; } await fetch('/quit?t='+T,{method:'POST',body:'{}'}); document.body.innerHTML='<p style="padding:40px;color:#888">Unbrick closed.</p>'; }
+async function quit(){ if(window.pywebview){ try{ window.pywebview.api.close(); return; }catch(e){} } await api('/quit',{}); document.body.innerHTML='<p style="padding:40px;color:#888">Unbrick closed.</p>'; }
 loadFacts(); loadReports();
+loadSettings().then(()=>{ if(SET.live_at_startup && CAN.live && !PREVIEW){ pendingLive=true; q('#countp').textContent+=' Then Live protection starts.'; } });
 </script></body></html>
