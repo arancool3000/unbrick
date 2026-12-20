@@ -2,35 +2,61 @@
 # Virus scanner for older Intel Macs (macOS 10.15 Catalina and 11 Big Sur, e.g. 2013-2015 MacBooks).
 #   .github/scripts/mac-clamav-legacy.sh [OUT] [DOWNLOADS]     default: Tools/Mac/clamav-legacy  downloads
 #
-# The scanner in Tools/Mac/clamav is built for macOS 14.8 and newer, and older Macs refuse to start it.
-# This unpacks official ClamAV Mac packages, newest long-term release first, and keeps the first one whose
-# Intel half runs on macOS 10.15 and can find its own libraries when run from the stick. If none qualifies it
-# leaves nothing behind and the Mac scan says, in plain words, how else to scan that Mac.
-# Needs a Mac (pkgutil, install_name_tool, codesign) and python3 for the check; elsewhere it says so and stops.
+# The scanner in Tools/Mac/clamav is built for macOS 14.8 and newer, and older Macs refuse to start it. No official
+# ClamAV Mac package runs on 10.15 (checked December 2026: 1.0.0-1.0.6 and 1.2.0-1.4.0 need 11.3, later ones
+# 14.5-14.8), and the ones that run on 11.3 have known holes in their file readers (fixed in 1.0.7-1.0.9), which
+# matters because the scan runs as root on files that may be hostile.
 #
-# Checked December 2026: NO official ClamAV Mac package runs on 10.15. 1.0.0-1.0.6 and 1.2.0-1.4.0 need 11.3,
-# 1.0.7-1.0.9 and 1.4.1-1.4.4 need 14.5-14.8. So with the default limit this builds nothing, and older Macs use an
-# installed scanner (MacPorts) or the plain NOTE. CLAM_LEGACY="1.0.6" CLAM_LEGACY_MAX=11.3 builds a Big Sur copy,
-# but those releases have known holes in their file readers (fixed in 1.0.7-1.0.9), and the scan runs as root on
-# files that may be hostile, so that is not the default. On Linux there is no install_name_tool, so the programs
-# can't be taught to find their libraries on the stick: it stops before downloading anything.
+# So .github/workflows/clamav-legacy.yml builds the current ClamAV itself, from Cisco Talos' signed source, for
+# Intel Macs on macOS 10.15 and newer, with OpenSSL, libcurl, PCRE2, json-c and libxml2 built in and its own
+# libraries found through @executable_path/../lib. Its result, clamav-legacy-macos-x86_64.tar.gz (a workflow
+# artifact, and an asset of the Unbrick release that build.sh downloads), holds clamav-legacy/{bin,lib,etc/certs}.
+#
+# This script puts that copy into OUT:
+#   1. DOWNLOADS/clamav-legacy-macos-x86_64.tar.gz is unpacked and checked with macos-min.py (it must run on 10.15
+#      from wherever the stick is mounted) before it replaces OUT. Works on Linux or a Mac (tar and python3).
+#   2. Only if asked, and only on a Mac: CLAM_LEGACY="1.0.6" CLAM_LEGACY_MAX=11.3 unpacks an official ClamAV Mac
+#      package instead and keeps it if it runs on that macOS. That gives Big Sur a scanner with the known holes
+#      above, so it is never the default.
+# If neither gives a scanner it leaves OUT as it was, and on those Macs the scan says, in plain words, how else to
+# scan (an installed MacPorts ClamAV is used automatically, or Target Disk Mode; see Guide/Old-Mac.md).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 OUT=${1:-$ROOT/Tools/Mac/clamav-legacy}; DL=${2:-$ROOT/downloads}; MAX=${CLAM_LEGACY_MAX:-10.15}
-VERSIONS=${CLAM_LEGACY:-"1.4.4 1.0.9"}   # 1.4 is the current long-term release; 1.0 is the older one
+TGZ="$DL/clamav-legacy-macos-x86_64.tar.gz"
 mkdir -p "$DL"
 command -v python3 >/dev/null 2>&1 || { echo "virus scanner for older Macs: skipped (needs python3 to check it)"; exit 1; }
-command -v install_name_tool >/dev/null 2>&1 || { echo "virus scanner for older Macs: skipped (it can only be prepared on a Mac)"; exit 1; }
+check() { python3 "$HERE/macos-min.py" --arch x86_64 --max "$MAX" --need-rpath @executable_path/../lib "$@"; }
 
-if [ -x "$OUT/bin/clamscan" ] && python3 "$HERE/macos-min.py" --arch x86_64 --max "$MAX" --need-rpath @executable_path/../lib "$OUT" >/dev/null 2>&1; then
-  echo "virus scanner for older Macs: already there"; exit 0; fi
+# ---- 1. the copy built from source by .github/workflows/clamav-legacy.yml ----
+if [ -s "$TGZ" ]; then
+  W=$(mktemp -d)
+  want=$(awk 'NR==1{print $1}' "$TGZ.sha256" 2>/dev/null)
+  have=$({ sha256sum "$TGZ" 2>/dev/null || shasum -a 256 "$TGZ"; } | awk '{print $1}')
+  if [ -s "$TGZ.sha256" ] && [ "$want" != "$have" ]; then
+    echo "  $(basename "$TGZ"): checksum does not match $(basename "$TGZ").sha256, not used"
+  # everything in it must sit under clamav-legacy/: no absolute paths, no "..", no links
+  elif LIST=$(tar -tzf "$TGZ" 2>/dev/null) && ! printf '%s\n' "$LIST" | grep -qvE '^clamav-legacy(/|$)' \
+       && ! printf '%s\n' "$LIST" | grep -qE '(^|/)\.\.(/|$)' \
+       && ! tar -tvzf "$TGZ" 2>/dev/null | grep -qE '^[lh]' \
+       && tar -xzf "$TGZ" -C "$W" 2>/dev/null && [ -x "$W/clamav-legacy/bin/clamscan" ] && check "$W/clamav-legacy"; then
+    rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"; mv "$W/clamav-legacy" "$OUT"; rm -rf "$W"
+    V=$(sed -n '1s/^ClamAV \([0-9.]*\).*/\1/p' "$OUT/BUILD-INFO.txt" 2>/dev/null)
+    echo "virus scanner for older Macs: ClamAV ${V:-(built from source)} ($(du -sh "$OUT" | awk '{print $1}')) in ${OUT#"$ROOT"/}"; exit 0
+  else
+    echo "  $(basename "$TGZ"): not a scanner that runs from the stick on macOS $MAX (above), not used"
+  fi
+  rm -rf "$W"
+fi
+if [ -x "$OUT/bin/clamscan" ] && check "$OUT" >/dev/null 2>&1; then echo "virus scanner for older Macs: already there"; exit 0; fi
 
-unpack() {   # $1 package, $2 empty folder: leaves the package's files somewhere under $2
-  if command -v pkgutil >/dev/null 2>&1; then pkgutil --expand-full "$1" "$2/x" >/dev/null 2>&1; return; fi
-  command -v bsdtar >/dev/null 2>&1 || { echo "  (needs bsdtar: apt install libarchive-tools)"; return 1; }
-  bsdtar -xf "$1" -C "$2" 2>/dev/null || return 1
-  find "$2" -name Payload -type f | while IFS= read -r p; do (cd "$(dirname "$p")" && bsdtar -xf Payload 2>/dev/null); done
-}
+# ---- 2. an official ClamAV Mac package, only when asked for by version ----
+VERSIONS=${CLAM_LEGACY:-}
+if [ -z "$VERSIONS" ]; then
+  echo "virus scanner for older Macs: none yet. Put clamav-legacy-macos-x86_64.tar.gz (from .github/workflows/clamav-legacy.yml) in $DL and run this again."
+  exit 1
+fi
+command -v install_name_tool >/dev/null 2>&1 || { echo "virus scanner for older Macs: an official package can only be prepared on a Mac"; exit 1; }
 
 for V in $VERSIONS; do
   PKG="$DL/clamav-$V.macos.universal.pkg"
@@ -38,7 +64,7 @@ for V in $VERSIONS; do
     "https://github.com/Cisco-Talos/clamav/releases/download/clamav-$V/clamav-$V.macos.universal.pkg" 2>/dev/null \
     || { echo "  ClamAV $V for Mac: could not download"; rm -f "$PKG"; continue; }
   W=$(mktemp -d)
-  if ! unpack "$PKG" "$W"; then echo "  ClamAV $V for Mac: could not unpack"; rm -rf "$W"; continue; fi
+  if ! pkgutil --expand-full "$PKG" "$W/x" >/dev/null 2>&1; then echo "  ClamAV $V for Mac: could not unpack"; rm -rf "$W"; continue; fi
   SCAN=$(find "$W" -type f -path '*/bin/clamscan' | head -1)
   [ -n "$SCAN" ] || { echo "  ClamAV $V for Mac: no scanner inside"; rm -rf "$W"; continue; }
   # the package keeps its libraries in a separate part (…-libraries.pkg), not beside bin/
@@ -57,22 +83,20 @@ for V in $VERSIONS; do
     esac
   done
   for c in "$SRC/etc/certs" "$LIB/../etc/certs"; do [ -d "$c" ] && { cp -RL "$c" "$NEW/etc/"; break; }; done
-  # on a Mac, teach the programs to look for their libraries beside themselves, and not in /usr/local/clamav/lib,
-  # where another ClamAV installed on that Mac could hand them the wrong libraries
-  if command -v install_name_tool >/dev/null 2>&1; then
-    for b in "$NEW"/bin/*; do
-      for r in $(otool -l "$b" 2>/dev/null | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort -u); do
-        case $r in @*) ;; *) install_name_tool -delete_rpath "$r" "$b" 2>/dev/null;; esac
-      done
-      otool -l "$b" 2>/dev/null | grep -q '@executable_path/../lib' || install_name_tool -add_rpath @executable_path/../lib "$b" 2>/dev/null
-      codesign -f -s - "$b" 2>/dev/null
+  # teach the programs to look for their libraries beside themselves, and not in /usr/local/clamav/lib, where
+  # another ClamAV installed on that Mac could hand them the wrong libraries
+  for b in "$NEW"/bin/*; do
+    for r in $(otool -l "$b" 2>/dev/null | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort -u); do
+      case $r in @*) ;; *) install_name_tool -delete_rpath "$r" "$b" 2>/dev/null;; esac
     done
-  fi
-  if python3 "$HERE/macos-min.py" --arch x86_64 --max "$MAX" --need-rpath @executable_path/../lib "$NEW"; then
+    otool -l "$b" 2>/dev/null | grep -q '@executable_path/../lib' || install_name_tool -add_rpath @executable_path/../lib "$b" 2>/dev/null
+    codesign -f -s - "$b" 2>/dev/null
+  done
+  if check "$NEW"; then
     rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"; mv "$NEW" "$OUT"; rm -rf "$W"
-    echo "virus scanner for older Macs: ClamAV $V ($(du -sh "$OUT" | cut -f1)) in ${OUT#"$ROOT"/}"; exit 0
+    echo "virus scanner for older Macs: official ClamAV $V package ($(du -sh "$OUT" | awk '{print $1}')) in ${OUT#"$ROOT"/}"; exit 0
   fi
-  echo "  ClamAV $V for Mac: would not run from the stick on macOS $MAX (above), trying an older release"; rm -rf "$W"
+  echo "  ClamAV $V for Mac: would not run from the stick on macOS $MAX (above), trying the next one"; rm -rf "$W"
 done
 echo "virus scanner for older Macs: none of ClamAV $VERSIONS could be set up to run from the stick on macOS $MAX. The Mac scan will say how else to scan."
 exit 1
