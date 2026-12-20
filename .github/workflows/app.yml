@@ -10,7 +10,7 @@ jobs:
         include:
           - os: windows-latest
             name: Unbrick-Windows
-          - os: macos-14
+          - os: macos-latest
             name: Unbrick-Mac
     runs-on: ${{ matrix.os }}
     steps:
