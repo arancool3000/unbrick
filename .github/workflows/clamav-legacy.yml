@@ -70,7 +70,7 @@ jobs:
           gpg --batch --quiet --import talos.asc
           gpg --batch --status-fd 1 --verify clamav.tar.gz.sig clamav.tar.gz | tee gpg.out
           grep -q "^\[GNUPG:\] VALIDSIG $TALOS_KEY " gpg.out || { echo "ClamAV source: signature is not Talos' key $TALOS_KEY"; exit 1; }
-          for f in *.tar.*; do tar -xf "$f"; done; ls
+          for f in *.tar.gz *.tar.xz; do tar -xf "$f"; done; ls
 
       - name: OpenSSL (static)
         run: |
