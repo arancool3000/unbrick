@@ -58,6 +58,13 @@ it can save or lose. Items raised by several passes independently are marked ×N
 30. Shareable redacted diagnosis report; repair-shop export; bloatware removal; partition manager / move to a new SSD;
     owner-only local password reset (Microsoft accounts and BitLocker excluded); network backup to a NAS.
 
+## Hardware
+- **Optional "brain"** (status light, then a small screen): an ESP32-S3 that only shows what the computer tells it.
+  Three levels: a bare ESP32-S3 Super Mini in a second USB port (no soldering), a stick with a hub chip, flash and a
+  0.96" OLED in one case, and a USB-C version. Parts, wiring, power, case and the security rules (no keyboard
+  emulation, locked firmware, storage out of reach, optional write-protect switch):
+  [hardware/brain/README.md](../hardware/brain/README.md).
+
 
 ## Later, only if Unbrick is ever sold
 - Licensing for resale: no Hiren's/Windows PE on sold sticks; GPL source offer; stress-ng licence check.
