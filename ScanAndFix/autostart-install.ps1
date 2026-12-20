@@ -19,6 +19,7 @@ param([Parameter(Position = 0)][string]$Action = '', [switch]$Yes,
 if ($Rest -and ($Rest | Where-Object { $_ -match '^(--yes|-y|/y)$' })) { $Yes = [switch]$true }
 
 $ErrorActionPreference = 'Stop'
+if (-not $env:ProgramData -or -not $env:SystemRoot) { Write-Host 'This is the Windows auto-start. On a Mac or Linux, use autostart-install.sh instead.'; exit 1 }
 $Base       = Join-Path $env:ProgramData 'Unbrick-AutoStart'
 $Bin        = Join-Path $Base 'unbrick-autostart.ps1'
 $Trusted    = Join-Path $Base 'trusted.sha256'
@@ -64,6 +65,7 @@ function Is-SafeRel($rel) {
   return $true
 }
 function Is-ScopeRoot($rel) { foreach ($s in $Scope) { if ($rel -eq $s) { return $true } }; return $false }
+function Is-ScopeParent($rel) { foreach ($s in $Scope) { if ($s.StartsWith("$rel/", [StringComparison]::OrdinalIgnoreCase)) { return $true } }; return $false }   # e.g. Tools, Tools/Windows
 function Is-Link($path) {
   try { return [bool]([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) } catch { return $false }
 }
@@ -134,6 +136,11 @@ function Link-Overlay($src, $dst, $pre) {   # make the working folder look like 
     $r = "$pre$($e.Name)"
     if ((Is-ScopeRoot $r) -or $r -eq 'Prepared' -or $r -eq 'System Volume Information' -or $r -eq '$RECYCLE.BIN') { continue }
     $d = Join-Path $dst $e.Name
+    if ((Is-ScopeParent $r) -and $e.PSIsContainer -and -not (Is-Link $e.FullName)) {   # never link a folder that holds a scope folder:
+      if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d | Out-Null }   # one missing at install would show through it
+      if (-not (Is-Link $d)) { Link-Overlay $e.FullName $d "$r/" }
+      continue
+    }
     if (Test-Path -LiteralPath $d) {
       if ($e.PSIsContainer -and -not (Is-Link $d) -and (Test-Path -LiteralPath $d -PathType Container)) { Link-Overlay $e.FullName $d "$r/" }
       continue
@@ -228,6 +235,12 @@ function Process-Stick($stick) {
       if (-not (Test-Path -LiteralPath $p)) { try { New-Item -ItemType Directory -Force -Path $p | Out-Null } catch { } }
     }
     Link-Overlay $stick $stage ''
+    # the repair quarantines files and in auto mode removes the originals: only start when its copies can be saved
+    $probe = Join-Path $stick 'Reports\.unbrick-write-test'
+    try { [IO.File]::WriteAllText($probe, 'x'); [IO.File]::Delete($probe) }
+    catch { Log 'not run: the stick cannot be written to'; Notify "Unbrick can't save anything on this stick (it's locked or read-only), so nothing was run. Check the stick's lock switch, then plug it in again."; return }
+    $free = $null; try { $free = (New-Object IO.DriveInfo ($stick.Substring(0, 1))).AvailableFreeSpace } catch { }
+    if ($null -ne $free -and $free -lt 256MB) { Log 'not run: less than 256 MB free on the stick'; Notify 'The Unbrick stick is nearly full, so nothing was run. Free at least 256 MB on it (old Reports or Quarantine), then plug it in again.'; return }
     if (-not (Run-SelfCheck $stage $stick)) { Notify 'This Unbrick stick failed its self-check, so nothing was run. Open Unbrick by hand to check the stick.'; return }
     Notify "Unbrick is checking and repairing this computer. Leave the stick plugged in; you'll get a message when it's done."
     Log 'repair started'
@@ -247,7 +260,9 @@ function Process-Stick($stick) {
 }
 function Get-UnbrickVolumes {
   @(Get-CimInstance -ClassName Win32_Volume -ErrorAction SilentlyContinue |
-    Where-Object { $_.DriveLetter -and $_.Label -eq 'Unbrick' -and $_.DriveLetter -ne $env:SystemDrive })
+    Where-Object { $_.DriveLetter -and $_.Label -eq 'Unbrick' -and $_.DriveLetter -ne $env:SystemDrive -and
+                   # FAT32 and exFAT only: they can't hold links or junctions, so nothing on the stick can point the repair at system folders
+                   @('FAT32', 'exFAT', 'FAT') -contains [string]$_.FileSystem })
 }
 function Run-Watch {
   if (-not (Test-Path -LiteralPath $Trusted)) { return }
@@ -313,6 +328,7 @@ function Do-Install {
   $letter = $stick.Substring(0, 2)
   $vol = Get-CimInstance -ClassName Win32_Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -eq $letter } | Select-Object -First 1
   if (-not $vol -or $vol.Label -ne 'Unbrick') { Say "Note: this stick isn't named Unbrick. Auto-start only reacts to sticks named Unbrick, so rename it." }
+  if ($vol -and @('FAT32', 'exFAT', 'FAT') -notcontains [string]$vol.FileSystem) { Say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh." }
 
   $script:Step = 'reading the fingerprints'
   $manifest = Read-Manifest (Join-Path $stick 'MANIFEST.sha256')
@@ -327,6 +343,12 @@ function Do-Install {
   if (-not ($lines | Where-Object { $_.EndsWith("  $ScanRel") })) { Say 'The repair script is missing from this stick. Re-copy the stick, then try again.'; exit 1 }
 
   $script:Step = 'saving the files'
+  if (Test-Path -LiteralPath $Base) {   # anyone may make folders in ProgramData: never adopt one that a user made (and could still change)
+    $own = $null; try { $own = (Get-Acl -LiteralPath $Base).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { }
+    if ((Is-Link $Base) -or ($own -ne 'S-1-5-32-544' -and $own -ne 'S-1-5-18')) {
+      if (Is-Link $Base) { [IO.Directory]::Delete($Base) } else { Remove-Links $Base; [IO.Directory]::Delete($Base, $true) }
+    }
+  }
   Lock-Folder $Base
   New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
   Write-Utf8 $Trusted $lines

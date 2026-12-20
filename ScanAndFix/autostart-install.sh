@@ -27,7 +27,7 @@ NL='
 OS=$(uname -s)
 case "$OS" in
   Darwin)
-    BASE="/Library/Application Support/Unbrick-AutoStart"; CONF="$BASE"; BIN="$BASE/unbrick-autostart"; VAR="$BASE"
+    BASE="/Library/Application Support/Unbrick-AutoStart"; CONF="$BASE"; BIN="$BASE/unbrick-autostart"; VAR="$BASE/work"   # VAR is root-only; CONF stays readable for status
     LOG=/Library/Logs/Unbrick-AutoStart.log; JOB=com.unbrick.autostart; PLIST=/Library/LaunchDaemons/$JOB.plist
     SCAN="ScanAndFix/Mac - Scan and Fix.command"; SCOPE="ScanAndFix Tools/Mac/clamav";;
   Linux)
@@ -68,6 +68,14 @@ safe_rel() {
   return 0
 }
 is_scope_root() { local s; for s in $SCOPE; do [ "$1" = "$s" ] && return 0; done; return 1; }
+is_scope_parent() { local s; for s in $SCOPE; do case "$s/" in "$1"/*) return 0;; esac; done; return 1; }   # e.g. Tools, Tools/Linux
+fs_ok() {   # FAT32 and exFAT only: they can't hold links, so nothing on the stick can point the repair at system folders
+  local t
+  if [ "$OS" = Darwin ]; then t=$(diskutil info "$1" 2>/dev/null | sed -n 's/^ *Type (Bundle): *//p' | head -1)
+  else t=$(findmnt -n -o FSTYPE -M "$1" 2>/dev/null | head -1); fi
+  case "$t" in vfat|exfat|msdos) return 0;; esac
+  return 1
+}
 trusted_bin() {   # owned by root and not writable by anyone else, so a normal user can't swap it
   [ -x "$1" ] || return 1
   local p; p=$(ls -lnLd "$1" 2>/dev/null | awk '{print $1" "$3}')
@@ -122,6 +130,10 @@ link_overlay() {   # make STAGE look like the stick: everything not staged is a 
     n=${e##*/}; r="$pre$n"
     is_scope_root "$r" && continue          # only verified copies live here, never stick files
     [ "$r" = Prepared ] && continue         # offline packages get installed as root: not without a person present
+    if is_scope_parent "$r" && [ -d "$e" ] && [ ! -L "$e" ]; then   # never link a folder that holds a scope folder:
+      [ -d "$dst/$n" ] || mkdir "$dst/$n" || continue               # a scope folder missing at install would show through it
+      [ -L "$dst/$n" ] || link_overlay "$e" "$dst/$n" "$r/"; continue
+    fi
     if [ -d "$dst/$n" ] && [ ! -L "$dst/$n" ]; then [ -d "$e" ] && link_overlay "$e" "$dst/$n" "$r/"; continue; fi
     [ -e "$dst/$n" ] || [ -L "$dst/$n" ] || ln -s "$e" "$dst/$n"
   done
@@ -177,6 +189,9 @@ notify() {
 process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the command makes a read-only mount writable)
   local mnt="$1" rc d n e home="" done_ok=0; shift
   [ -f "$mnt/MANIFEST.sha256" ] || { log "ignored a stick named Unbrick without MANIFEST.sha256"; return 0; }
+  if ! fs_ok "$mnt"; then log "not run: the stick isn't formatted FAT32 or exFAT"
+    notify "This Unbrick stick isn't formatted FAT32 or exFAT, so nothing was run. Rebuild it with build.sh, or start Unbrick by hand."
+    return 0; fi
   mkdir -p "$VAR" && chmod 700 "$VAR"
   CUR_STAGE=$(mktemp -d "$VAR/stage.XXXXXX") || { log "couldn't make a working folder"; return 0; }
   stage_files "$mnt" "$CUR_STAGE"; rc=$?
@@ -193,6 +208,16 @@ process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the comman
     [ -d "$mnt/$d" ] || mkdir -p "$mnt/$d" 2>/dev/null
     [ -d "$mnt/$d" ] && [ ! -e "$CUR_STAGE/$d" ] && ln -s "$mnt/$d" "$CUR_STAGE/$d"
   done
+  # the repair quarantines files and in auto mode removes the originals: only start when its copies can be saved
+  local probe="$mnt/Reports/.unbrick-write-test.$$" avail
+  if ! ( : > "$probe" ) 2>/dev/null; then cleanup_stage; log "not run: the stick can't be written to"
+    notify "Unbrick can't save anything on this stick (it's locked or read-only), so nothing was run. Check the stick's lock switch, then plug it in again."
+    return 0; fi
+  rm -f "$probe"
+  avail=$(df -Pk "$mnt" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ "${avail:-0}" -lt 262144 ] 2>/dev/null; then cleanup_stage; log "not run: less than 256 MB free on the stick"
+    notify "The Unbrick stick is nearly full, so nothing was run. Free at least 256 MB on it (old Reports or Quarantine), then plug it in again."
+    return 0; fi
   if [ "$OS" = Darwin ]; then   # scan the person at the screen, not root's empty home folder
     local u; u=$(stat -f %Su /dev/console 2>/dev/null)
     case "$u" in ""|root|loginwindow) ;; *) home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}');; esac
@@ -217,29 +242,38 @@ process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the comman
   return 0
 }
 
+drop_mount() {   # drop_mount DIR: unmount our private view of the stick (lazily if something still holds it)
+  findmnt -n -M "$1" >/dev/null 2>&1 && { umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; }
+  rmdir "$1" 2>/dev/null; return 0
+}
 run_linux() {
-  local dev="${1:-}" mnt="" ours=0 i
+  local dev="${1:-}" mnt umnt rw=0 mnt_failed=0 i
   case "$dev" in ""|*[!A-Za-z0-9._-]*) exit 0;; esac
   [ -b "/dev/$dev" ] && [ -f "$TRUSTED" ] || exit 0
-  mkdir -p /run/unbrick; trim_log
+  mkdir -p /run/unbrick && chmod 755 /run/unbrick; trim_log
   exec 9>/run/unbrick/autostart.lock; flock -w 18000 9 || exit 0   # one repair at a time
   for d in "$VAR"/stage.*; do CUR_STAGE="$d"; cleanup_stage; done   # left over from a power cut
   log "stick plugged in ($dev)"
   if ls /run/user/*/bus >/dev/null 2>&1; then   # someone is logged in: give their desktop a moment to open the stick
-    for i in 1 2 3 4 5 6 7 8 9 10; do mnt=$(findmnt -n -o TARGET -S "/dev/$dev" 2>/dev/null | head -1); [ -n "$mnt" ] && break; sleep 1; done
+    for i in 1 2 3 4 5 6 7 8 9 10; do umnt=$(findmnt -n -o TARGET -S "/dev/$dev" 2>/dev/null | head -1); [ -n "$umnt" ] && break; sleep 1; done
   fi
-  mnt=$(findmnt -n -o TARGET -S "/dev/$dev" 2>/dev/null | head -1)
-  if [ -z "$mnt" ]; then
-    mnt="/run/unbrick/$dev"; mkdir -p "$mnt"
-    if ! mount -o ro,nosuid,nodev,noexec "/dev/$dev" "$mnt" 2>/dev/null; then
-      rmdir "$mnt" 2>/dev/null; log "couldn't open the stick"
-      notify "Unbrick couldn't open the stick. Unplug it and plug it in again."; exit 0; fi
-    ours=1; LAST_WORDS=" You can unplug the stick now."
+  umnt=$(findmnt -n -o TARGET -S "/dev/$dev" 2>/dev/null | head -1)
+  # always work through a private mount under /run/unbrick that only root controls and that can't run programs,
+  # so nobody can swap the folder the repair writes to for another disk while it runs
+  mnt="/run/unbrick/$dev"; drop_mount "$mnt"; mkdir -p "$mnt"
+  if [ -n "$umnt" ]; then   # the desktop opened it: a private view of the same stick
+    mount --bind "$umnt" "$mnt" 2>/dev/null && mount -o remount,bind,nosuid,nodev,noexec "$mnt" 2>/dev/null || mnt_failed=1
+  else
+    mount -o ro,nosuid,nodev,noexec "/dev/$dev" "$mnt" 2>/dev/null || mnt_failed=1
+    rw=1; LAST_WORDS=" You can unplug the stick now."
   fi
-  trap 'cleanup_stage; [ $ours = 1 ] && umount "$mnt" 2>/dev/null; exit 0' TERM INT HUP
-  if [ $ours = 1 ]; then process_stick "$mnt" mount -o remount,rw,nosuid,nodev,noexec "$mnt"
+  if [ "$mnt_failed" = 1 ] || [ "$(findmnt -n -o SOURCE -M "$mnt" 2>/dev/null | head -1)" != "/dev/$dev" ]; then
+    drop_mount "$mnt"; log "couldn't open the stick"
+    notify "Unbrick couldn't open the stick. Unplug it and plug it in again."; exit 0; fi
+  trap 'cleanup_stage; drop_mount "$mnt"; exit 0' TERM INT HUP
+  if [ $rw = 1 ]; then process_stick "$mnt" mount -o remount,rw,nosuid,nodev,noexec "$mnt"
   else process_stick "$mnt"; fi
-  if [ $ours = 1 ]; then sync; umount "$mnt" 2>/dev/null && rmdir "$mnt" 2>/dev/null; fi
+  sync; drop_mount "$mnt"
   exit 0
 }
 
@@ -274,6 +308,10 @@ run_mac() {
 need_root() {
   [ "$(id -u)" = 0 ] && return 0
   command -v sudo >/dev/null 2>&1 || { say "This needs an administrator. Run it again with sudo."; exit 1; }
+  if ! sudo -n true >/dev/null 2>&1; then   # sudo's own error text is never shown
+    [ -t 0 ] || { say "This needs an administrator. Run it again with sudo, or turn it on from the Unbrick app."; exit 1; }
+    sudo -v 2>/dev/null || { say "Nothing changed: the administrator password wasn't accepted."; exit 1; }
+  fi
   exec sudo bash "$SELF" "$@"
 }
 stick_label() {
@@ -303,6 +341,8 @@ do_install() {
   fi
   [ "$(lower "$(stick_label "$stick")")" = "$LABEL" ] ||
     say "Note: this stick isn't named Unbrick. Auto-start only reacts to sticks named Unbrick, so rename it."
+  fs_ok "$stick" ||
+    say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh."
   tmp=$(mktemp -d) || { say "Couldn't make a temporary folder. Free some disk space and try again."; exit 1; }
   normalize_manifest "$stick/MANIFEST.sha256" > "$tmp/manifest"
   list_scope "$stick" > "$tmp/files"

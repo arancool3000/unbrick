@@ -4,6 +4,9 @@
 # It builds an exFAT image named Unbrick, installs auto-start from it, then "plugs it in"
 # (losetup) and checks: trusted stick runs; planted extra code never runs; a changed stick
 # runs nothing; a failing self-check runs nothing; uninstall stops everything.
+# Hostile cases: a stick the desktop opened (programs allowed) with a planted scanner in a folder that
+# wasn't there at install; a non-FAT stick whose Reports folder is a link into the system; a locked
+# (read-only) stick; a nearly full stick. None of them may run anything.
 set -u
 [ "$(id -u)" = 0 ] || { echo "Run as root inside the test VM."; exit 1; }
 [ -f /etc/lima-boot.conf ] || [ -d /mnt/lima-cidata ] || { echo "This test only runs inside the Lima test VM."; exit 1; }
@@ -13,7 +16,10 @@ RULE=/etc/udev/rules.d/99-unbrick-autostart.rules; LOG=/var/log/unbrick-autostar
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass+1)); }
 bad() { echo "FAIL: $*"; fail=$((fail+1)); }
-rm -f /var/tmp/ubpwned
+rm -rf /var/tmp/ubpwned /var/tmp/ubevil
+CLAMSYS=$(command -v clamscan 2>/dev/null || true)
+restore() { [ -n "$CLAMSYS" ] && chmod +x "$CLAMSYS" 2>/dev/null; [ -f "$W/rule.off" ] && mv "$W/rule.off" "$RULE" && udevadm control --reload-rules; return 0; }
+trap restore EXIT
 if [ -e "$RULE" ] || [ -e /etc/systemd/system/unbrick-autostart@.service ] || pgrep -af "tests-autostart.sh" | grep -v -F "$SRC/" | grep -q .; then
   echo "Another auto-start install or test is active in this VM. Wait for it to finish, then run this again."; exit 1; fi
 
@@ -34,10 +40,19 @@ plug() {   # attach the image like a stick being plugged in; wait for the repair
     sleep 1; done
   UNIT_STATE=$s; }
 unplug() { losetup -d "$DEV"; udevadm settle; sleep 1; }
+wait_unit() { local i s; for i in $(seq 1 900); do
+    s=$(systemctl show -p ActiveState --value "unbrick-autostart@$K.service" 2>/dev/null)
+    [ "$s" = active ] || [ "$s" = failed ] && break
+    [ "$i" -gt 15 ] && [ "$s" = inactive ] && break
+    sleep 1; done; UNIT_STATE=$s; }
+plug_desktop() {   # like a desktop: the stick is opened (programs allowed) as soon as it appears; auto-start waits for that
+  mkdir -p "$W/desk"; DEV=$(losetup -f --show "$IMG"); K=${DEV#/dev/}; mount "$DEV" "$W/desk"; udevadm settle; wait_unit; }
+unplug_desktop() { umount "$W/desk"; unplug; }
+plug_ro() { DEV=$(losetup -r -f --show "$IMG"); K=${DEV#/dev/}; udevadm settle; wait_unit; }
 reports() { open_quiet; ls "$M/Reports" 2>/dev/null | grep -c . ; close_quiet; }
 
 echo "== building a test stick (exFAT, named Unbrick)"
-truncate -s 128M "$IMG"; mkfs.exfat -L Unbrick "$IMG" >/dev/null 2>&1 || mkfs.exfat -n Unbrick "$IMG" >/dev/null
+truncate -s 512M "$IMG"; mkfs.exfat -L Unbrick "$IMG" >/dev/null 2>&1 || mkfs.exfat -n Unbrick "$IMG" >/dev/null
 open_quiet
 mkdir -p "$M/ScanAndFix" "$M/Tools/Linux" "$M/Reports"; cp -R "$SRC/ScanAndFix/." "$M/ScanAndFix/"; cp "$SRC/README.md" "$M/"
 # test stand-in for selfcheck.py verify --stick PATH: exit 3 (repair scripts altered) when SELFCHECK_FAIL is on the stick
@@ -95,6 +110,40 @@ open_quiet; mv "$M/MANIFEST.sha256" "$W/m.bak"; close_quiet
 : > "$LOG"; plug; unplug
 grep -q "without MANIFEST" "$LOG" && ! grep -q "repair started" "$LOG" && ok "ignored without MANIFEST" || bad "MANIFEST rule"
 open_quiet; mv "$W/m.bak" "$M/MANIFEST.sha256"; close_quiet
+
+echo "== 7. desktop-opened stick: a scanner planted where none was at install must never run"
+if ! ls /run/user/*/bus >/dev/null 2>&1; then echo "SKIP: no logged-in session in the VM, so auto-start won't wait for a desktop mount"; else
+open_quiet; mkdir -p "$M/Tools/Linux/clamav-$(uname -m)/bin"
+printf '#!/bin/sh\ntouch /var/tmp/ubpwned\n' > "$M/Tools/Linux/clamav-$(uname -m)/bin/clamscan"; close_quiet
+[ -n "$CLAMSYS" ] && chmod -x "$CLAMSYS"   # no system scanner, so the scan looks for the stick's own
+: > "$LOG"; plug_desktop
+grep -q "repair finished: report complete" "$LOG" && ok "repair ran on a desktop-opened stick" || bad "repair did not finish on a desktop-opened stick (state $UNIT_STATE)"
+[ -e /var/tmp/ubpwned ] && bad "PLANTED SCANNER RAN" || ok "planted scanner in a folder missing at install never ran"
+findmnt "/run/unbrick/$K" >/dev/null 2>&1 && bad "private view of the stick left mounted" || ok "private view of the stick removed"
+findmnt "$W/desk" >/dev/null 2>&1 && ok "the desktop's own mount left alone" || bad "the desktop's mount was removed"
+unplug_desktop; [ -n "$CLAMSYS" ] && chmod +x "$CLAMSYS"
+open_quiet; rm -rf "$M/Tools/Linux/clamav-$(uname -m)"; close_quiet; fi
+
+echo "== 8. a non-FAT stick named Unbrick (same trusted files) whose Reports folder links into the system"
+IMG0="$IMG"; IMG="$W/ext4.img"; truncate -s 512M "$IMG"; mkfs.ext4 -q -L Unbrick "$IMG"
+mkdir -p "$W/src"; DEV=$(losetup -f --show "$IMG0"); mount -o ro "$DEV" "$W/src"
+open_quiet; cp -R "$W/src/ScanAndFix" "$W/src/MANIFEST.sha256" "$M/"; mkdir -p "$M/Tools/Linux"; mkdir -p /var/tmp/ubevil; ln -s /var/tmp/ubevil "$M/Reports"; close_quiet
+umount "$W/src"; losetup -d "$DEV"
+: > "$LOG"; plug; unplug
+grep -q "isn't formatted FAT32 or exFAT" "$LOG" && ok "non-FAT stick refused" || bad "non-FAT stick not refused"
+grep -q "repair started" "$LOG" && bad "repair started on a non-FAT stick" || ok "no repair on a non-FAT stick"
+[ -z "$(ls -A /var/tmp/ubevil)" ] && ok "nothing written through a link on the stick" || bad "WROTE INTO A SYSTEM FOLDER THROUGH A LINK"
+IMG="$IMG0"; rm -rf /var/tmp/ubevil
+
+echo "== 9. a locked (read-only) stick runs nothing"
+: > "$LOG"; plug_ro; unplug
+grep -q "can't be written to" "$LOG" && ! grep -q "repair started" "$LOG" && ok "read-only stick: nothing run" || bad "repair ran on a stick it can't save to"
+
+echo "== 10. a nearly full stick runs nothing"
+open_quiet; dd if=/dev/zero of="$M/filler" bs=1M count=330 status=none 2>/dev/null; close_quiet
+: > "$LOG"; plug; unplug
+grep -q "less than 256 MB free" "$LOG" && ! grep -q "repair started" "$LOG" && ok "nearly full stick: nothing run" || bad "repair ran on a nearly full stick"
+open_quiet; rm -f "$M/filler"; close_quiet
 
 echo "== 6. uninstall"
 bash "$SRC/ScanAndFix/autostart-install.sh" uninstall
