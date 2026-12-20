@@ -25,6 +25,45 @@ def plausible(b):
     sample = b[:4096]
     return bool(sample) and sum(32 <= c < 127 or c in (9, 10, 13) for c in sample) / len(sample) > 0.95
 
+
+def try_caught_keys(stick, locked):
+    """Keys caught by memcatch.py (Quarantine/*-memory/keys.json): try the usual ways ransomware applies AES.
+    A file is only replaced if its unlocked copy checks out (plausible())."""
+    import glob, json
+    keys = []
+    for f in glob.glob(os.path.join(stick, "Quarantine", "*-memory", "keys.json")):
+        for ks in json.load(open(f)).values(): keys += [bytes.fromhex(k) for k in ks]
+    if not keys: return 0
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError:
+        print("  (keys were caught, but this computer has no AES library: run Unbrick on another computer to unlock)"); return 0
+    def attempts(data, k):
+        A = algorithms.AES(k)
+        for n in (16, 12, 8):                       # nonce/IV stored at the front (common)
+            if len(data) > n:
+                for m in ("ctr", "cbc", "gcm"):
+                    try:
+                        iv, body = data[:n], data[n:]
+                        if m == "ctr" and n == 16: yield Cipher(A, modes.CTR(iv)).decryptor().update(body)
+                        if m == "cbc" and n == 16 and len(body) % 16 == 0:
+                            out = Cipher(A, modes.CBC(iv)).decryptor().update(body); yield out[:-out[-1]] if 0 < out[-1] <= 16 else out
+                        if m == "gcm" and n == 12 and len(body) > 16: yield Cipher(A, modes.GCM(iv, body[-16:])).decryptor().update(body[:-16])
+                    except Exception: pass
+        if len(data) % 16 == 0: yield Cipher(A, modes.ECB()).decryptor().update(data)
+    q = os.path.join(stick, "Quarantine", "locked-originals"); os.makedirs(q, exist_ok=True); done = 0
+    for p in locked:
+        if not os.path.exists(p): continue
+        data = open(p, "rb").read()
+        for k in keys:
+            plain = next((x for x in attempts(data, k) if plausible(x)), None)
+            if plain is not None:
+                out = LOCK_EXT.sub("", p); open(out, "wb").write(plain); shutil.copystat(p, out)
+                try: os.chown(out, os.stat(p).st_uid, os.stat(p).st_gid)
+                except OSError: pass
+                shutil.move(p, os.path.join(q, os.path.basename(p))); print(f"  unlocked '{os.path.basename(out)}' with a caught key"); done += 1; break
+    return done
+
 def main(stick, folders):
     vault_dirs = [os.path.join(stick, "Vault", d) for d in os.listdir(os.path.join(stick, "Vault"))] if os.path.isdir(os.path.join(stick, "Vault")) else []
     originals = {}
@@ -47,6 +86,8 @@ def main(stick, folders):
             key = xor_period(ks)
             if key: print(f"  key recovered from the Vault copy of '{name}' ({len(key)} bytes: weak ransomware)"); break
     if not key:
+        n = try_caught_keys(stick, locked)
+        if n: print(f"  {n} of {len(locked)} files unlocked with keys caught from the ransomware's memory"); return 0 if n == len(locked) else 1
         print("  WARNING: could not unlock: no Vault original matches, or the encryption is strong.")
         print("  Next: free decryptors at https://www.nomoreransom.org (upload the ransom note and one locked file).")
         return 1

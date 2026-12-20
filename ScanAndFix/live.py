@@ -67,8 +67,17 @@ def clam():
 
 def check_userfile(path):
     if "/Quarantine/" in path or not os.path.isfile(path): return
+    tripped = re.search(r"\.(locked|encrypted|enc|crypt)$", path, re.I) or (
+        "Unbrick reference - do not delete" in os.path.basename(path) and not os.path.exists(path + ".locked"))
+    if tripped:
+        if not lock.acquire(blocking=False): return          # one response at a time
+        try:
+            say(f"ALERT files are being locked ({os.path.basename(path)}): freezing it and catching its keys")
+            r = sh(f"python3 '{HERE}/memcatch.py' '{STICK}' {' '.join(HOMES)}")
+            for l in r.stdout.splitlines(): print(l, flush=True)
+        finally: lock.release()
     if re.search(r"\.(locked|encrypted|enc|crypt)$", path, re.I):
-        say(f"ALERT files are being locked ({os.path.basename(path)}): cutting the network and unlocking")
+        say(f"ALERT cutting the network and unlocking")
         sh("for i in $(ls /sys/class/net | grep -v lo); do ip link set $i down; done"); time.sleep(2)
         r = sh(f"python3 '{HERE}/unlock.py' '{STICK}' {' '.join(HOMES)}")
         for l in r.stdout.splitlines(): say(l.strip())

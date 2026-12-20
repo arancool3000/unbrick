@@ -46,6 +46,12 @@ def build(action, p):
         return sh("live-migrate.sh", p.get("drive", ""), stdin="MIGRATE\nn\n")
     if action == "guardian" and OS == "Windows": return ps("guardian.ps1", "install")
     if action == "ransomware" and OS == "Windows": return ps("ransomware.ps1", "-Mode", "ask")
+    if action == "decrypt" and not p.get("encrypted"):
+        # beginner path: no boxes filled -> unlock everything it can find, automatically
+        homes = [h for h in (["/home/" + d for d in os.listdir("/home")] if os.path.isdir("/home") else []) +
+                 (["/Users/" + d for d in os.listdir("/Users") if d not in ("Shared",)] if os.path.isdir("/Users") else []) +
+                 ([os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")] if OS == "Windows" else []) if os.path.isdir(h)]
+        return [sys.executable if not getattr(sys, "frozen", False) else "python3", os.path.join(HERE, "unlock.py"), STICK] + homes, None, None
     if action == "decrypt":
         a = [sys.executable, os.path.join(HERE, "analyze-ransomware.py"), "--encrypted", p.get("encrypted", "")]
         for k in ("original", "binary"):

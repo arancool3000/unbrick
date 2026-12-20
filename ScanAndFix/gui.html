@@ -133,9 +133,11 @@ input:focus{border-color:var(--ink3)}
         <div class="fields"><input id="pfolder" placeholder="/home/Aran"></div></div>
     </div>
     <div class="page view hide" data-v="unlock" data-t="Unlock files">
-      <h1>Unlock encrypted files</h1><p class="sub">Compares a locked file with its Vault original. Weak ransomware gives its key away.</p>
+      <h1>Unlock encrypted files</h1><p class="sub">Finds locked files on this computer and unlocks every one it can prove came back right, using your reference files, the Vault and any keys caught from the ransomware. Just press Unlock.</p>
+      <button class="pill dark" onclick="go('decrypt')" style="margin-bottom:22px">Unlock</button>
+      <details><summary>Expert: pick the files yourself</summary>
       <div class="tool"><div class="h"><b>Files</b><button class="pill dark" onclick="go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')})">Analyse</button></div>
-        <div class="fields"><input id="denc" placeholder="Locked file"><input id="dorig" placeholder="Original from the Vault"><input id="dfold" placeholder="Folder to unlock"><input id="dbin" placeholder="Ransomware program (optional)"></div></div>
+        <div class="fields"><input id="denc" placeholder="Locked file"><input id="dorig" placeholder="Original from the Vault"><input id="dfold" placeholder="Folder to unlock"><input id="dbin" placeholder="Ransomware program (optional)"></div></div></details>
     </div>
     <div class="page view hide" data-v="server" data-t="SD cards &amp; servers">
       <h1>SD cards &amp; servers</h1><p class="sub">For a Raspberry Pi or Linux server on a worn card.</p>
