@@ -35,3 +35,37 @@ jobs:
           path: |
             dist/Unbrick.exe
             dist/Unbrick-Mac.zip
+
+  stick-zip:
+    # Drag-and-drop setup: unzip onto any USB stick. (The boot menu for dead computers needs build.sh.)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: art }
+      - name: Assemble the stick
+        run: |
+          set -e; S=Unbrick; mkdir -p $S
+          cp art/Unbrick-Windows/Unbrick.exe $S/
+          (cd $S && unzip -q ../art/Unbrick-Mac/Unbrick-Mac.zip)
+          cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
+          mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
+          cp -r Tools/Mac/clamav $S/Tools/Mac/
+          V=1.5.5
+          for a in x86_64 aarch64; do
+            curl -fsSL -o c.deb https://github.com/Cisco-Talos/clamav/releases/download/clamav-$V/clamav-$V.linux.$a.deb
+            x=$(mktemp -d); dpkg-deb -x c.deb $x; mkdir -p $S/Tools/Linux/clamav-$a
+            cp -a $x/usr/local/bin $x/usr/local/lib $x/usr/local/etc $S/Tools/Linux/clamav-$a/; done
+          curl -fsSL -o c.zip https://github.com/Cisco-Talos/clamav/releases/download/clamav-$V/clamav-$V.win.x64.zip
+          unzip -q c.zip -d cw && mkdir -p $S/Tools/Windows/clamav && cp -r cw/*/* $S/Tools/Windows/clamav/
+          curl -fsSL -o $S/Tools/Windows/7zr.exe https://www.7-zip.org/a/7zr.exe
+          sudo apt-get install -y -qq clamav-freshclam >/dev/null
+          mkdir -p $S/Tools/clamav-db
+          printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$PWD/$S/Tools/clamav-db" > fc.conf
+          sudo systemctl stop clamav-freshclam || true
+          freshclam --config-file=fc.conf || echo "definitions: try again later"
+          touch $S/Reports/.keep $S/Quarantine/.keep $S/Learned/.keep
+          zip -qr Unbrick-Stick.zip $S && ls -la Unbrick-Stick.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-Stick, path: Unbrick-Stick.zip }
