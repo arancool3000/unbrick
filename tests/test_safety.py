@@ -589,7 +589,7 @@ class Undo(Tmp):
             safety.SYSTEM = "Darwin"
             r = safety.undo_point()
             self.assertTrue(r.ok)
-            self.assertEqual(seen[-1], ["tmutil", "localsnapshot"])
+            self.assertEqual(seen[-1], ["/usr/bin/tmutil", "localsnapshot"])
             self.assertEqual(r.path, "2026-12-20-101500")
             safety.SYSTEM = "Windows"
             r = safety.undo_point()
@@ -665,6 +665,84 @@ class Cli(Tmp):
         self.assertEqual(rc, 0)
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertIn("--max-recursion=", out)
+
+
+class Review(Tmp):
+    """Regression tests from the independent review."""
+
+    def test_old_windows_zip_names_are_not_called_overlap(self):
+        # Windows' own zip tool stores non-English names in the old DOS code page, with no extra fields.
+        import struct, binascii
+        data, out, entries = b"hello", io.BytesIO(), []
+        crc = binascii.crc32(data) & 0xffffffff
+        for name in (b"\x9abersicht.txt", b"\x81ber.txt"):
+            entries.append((name, out.tell()))
+            out.write(struct.pack("<4s5H3I2H", b"PK\x03\x04", 20, 0, 0, 0, 0, crc, 5, 5, len(name), 0) + name + data)
+        cd = b"".join(struct.pack("<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 0, 0, 0, 0, crc, 5, 5, len(n), 0, 0, 0, 0, 0, o)
+                      + n for n, o in entries)
+        start = out.tell()
+        out.write(cd + struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 2, 2, len(cd), start, 0))
+        path = self.write("windows.zip", out.getvalue())
+        self.assertEqual(safety.zip_risks(path), [])
+        make_overlap_bomb(self.p("bomb.zip"))                         # the real trick is still caught
+        self.assertIn("overlap", [r.code for r in safety.zip_risks(self.p("bomb.zip"))])
+
+    def test_delete_needs_a_real_yes(self):
+        path = self.write("keep.txt")
+        for not_yes in ("no", "false", 1, [1], "yes"):
+            with self.assertRaises(safety.SafetyError):
+                safety.safe_delete(path, self.d, confirmed=not_yes)
+        self.assertTrue(os.path.exists(path))
+        with self.assertRaises(safety.SafetyError):
+            safety.safe_delete(path, None, confirmed=True)
+        self.assertTrue(os.path.exists(path))
+
+    def test_odd_names_never_crash(self):
+        for name in ("a\ud800b.txt", "a\udcffb.exe", b"abc.txt.exe", None, ""):
+            safety.name_risks(name)
+        self.assertEqual(safety.name_risks(b"report.pdf.exe")[0].code, "double_ext")
+        self.assertEqual(safety.printable("x\udcff"), "x<U+DCFF>")
+
+    @unittest.skipUnless(POSIX, "POSIX devices")
+    def test_devices_are_never_opened(self):
+        opened = []
+        real_open = os.open
+        os.open = lambda *a, **k: (opened.append(a[0]), real_open(*a, **k))[1]
+        try:
+            with self.assertRaises(safety.SafetyError):
+                safety.safe_read("/dev/null")
+        finally:
+            os.open = real_open
+        self.assertEqual(opened, [])
+
+    @unittest.skipUnless(POSIX, "POSIX permissions")
+    def test_lock_says_so_when_it_could_not_reach_everything(self):
+        deep = self.p("q", *["d"] * 45)
+        os.makedirs(deep)
+        self.write(os.path.join(deep, "evil.sh"), mode=0o755)
+        r = safety.lock_quarantine(self.p("q"))
+        self.assertFalse(r.ok)
+
+    def test_undo_twice_in_one_second_and_more_secrets_left_out(self):
+        etc = self.p("etc")
+        for rel in ("hostname", "netplan/50-cloud-init.yaml", "wireguard/wg0.conf", "mysql/debian.cnf"):
+            self.write(os.path.join("etc", rel), b"x")
+        run = lambda cmd, **kw: (1, "", "")
+        a = safety.linux_undo(self.d, etc=etc, run=run)
+        b = safety.linux_undo(self.d, etc=etc, run=run)
+        self.assertTrue(a.ok and b.ok, (a, b))
+        self.assertNotEqual(a.path, b.path)
+        with tarfile.open(os.path.join(a.path, "etc.tar.gz")) as t:
+            names = t.getnames()
+        self.assertIn("etc/hostname", names)
+        for secret in ("etc/netplan/", "etc/wireguard/", "debian.cnf"):     # empty folders may stay, files may not
+            self.assertFalse([n for n in names if secret in n], secret)
+
+    def test_cli_bad_arguments_exit_3(self):
+        for args in (["bogus"], [], ["zip", "--json"]):
+            p = subprocess.run([sys.executable, SCRIPT] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.returncode, 3, args)
+            self.assertNotIn(b"Traceback", p.stdout + p.stderr)
 
 
 if __name__ == "__main__":

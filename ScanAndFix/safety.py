@@ -70,7 +70,7 @@ def printable(text):
     """Text safe to print: invisible, control and right-to-left characters shown as <U+202E> etc."""
     out = []
     for ch in str(text):
-        if ch in _BIDI or ch in _INVISIBLE or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+        if ch in _BIDI or ch in _INVISIBLE or unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp"):
             out.append("<U+%04X>" % ord(ch))
         else:
             out.append(ch)
@@ -242,7 +242,7 @@ def name_risks(path, member=False, full_path=None):
     member=True for names that came from inside an archive or a download (relative names expected):
     then absolute paths and drive letters also count as escaping the folder. full_path, if given, is used
     for the too-long-path check (so a relative name can be checked against where it really is)."""
-    p = str(path)
+    p = os.fsdecode(path) if isinstance(path, bytes) else str(path or "")
     risks = []
     add = lambda code, level, msg: risks.append(Risk(code, level, msg))
     parts = re.split(r"[\\/]+", p)
@@ -284,7 +284,7 @@ def name_risks(path, member=False, full_path=None):
     if lookalike:
         add("lookalike", "warn", "Name uses decorative look-alike letters (full-width or maths letters).")
 
-    if len(base) > 200 or len(base.encode("utf-8", "surrogateescape")) > 255:
+    if len(base) > 200 or len(base.encode("utf-8", "surrogatepass")) > 255:
         add("long_name", "warn", "Name is extremely long (%d characters); many programs can't open or delete it." % len(base))
     full = str(full_path or p)
     if len(full) > (259 if SYSTEM == "Windows" else 1000):
@@ -359,6 +359,9 @@ def _open_no_follow(path):
         raise SafetyError("Can't find or open %s; check it still exists." % printable(os.path.basename(path)))
     if _is_link(lst):
         raise SafetyError("%s is a shortcut (symlink) to somewhere else, so it was left alone." % printable(os.path.basename(path)))
+    if not stat.S_ISREG(lst.st_mode):       # never open devices: opening some (tape, watchdog) changes things
+        raise SafetyError("%s is not an ordinary file (a device, pipe or folder), so it wasn't read."
+                          % printable(os.path.basename(path)))
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) \
         | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     try:
@@ -405,7 +408,7 @@ def safe_read(path, max_bytes=50 * MiB):
 # ---------------------------------------------------------------- (e) safe_move / safe_delete
 
 def _roots(roots):
-    if isinstance(roots, (str, bytes)) or hasattr(roots, "__fspath__"):
+    if roots is None or isinstance(roots, (str, bytes)) or hasattr(roots, "__fspath__"):
         roots = [roots]
     out = [os.path.realpath(os.path.abspath(r)) for r in roots if r]
     if not out:
@@ -508,7 +511,7 @@ def safe_move(src, dst, root, dst_root=None):
 def safe_delete(path, root, confirmed=False, trash=None):
     """Delete a file or folder inside root, only after the person said yes (confirmed=True).
     Refuses symlinks and anything outside root. With trash=<folder> it moves it there instead (undoable)."""
-    if not confirmed:
+    if confirmed is not True:                # a real yes only: not "no", 1, or any other truthy value
         raise SafetyError("Nothing was deleted: ask the person first, and only delete after they say yes.")
     roots = _roots(root)
     path, st = _check_target(path, roots, "deleted")
@@ -756,14 +759,16 @@ def precheck():
     """Is it safe to start repairs now? Returns a list of Finding(check, level, message), level ok/warn/stop."""
     found = []
     if SYSTEM == "Darwin":
-        rc, out, _ = _run(["pmset", "-g", "batt"], timeout=10)
-        found.append(battery_finding(*parse_pmset(out)))
-        rc, out, _ = _run(["ps", "-axo", "command"], timeout=10)
+        rc, out, _ = _run(["/usr/bin/pmset", "-g", "batt"], timeout=10)
+        found.append(battery_finding(*parse_pmset(out)) if rc == 0 else
+                     Finding("battery", "ok", "Battery level couldn't be checked; keep the charger plugged in."))
+        rc, out, _ = _run(["/bin/ps", "-axo", "command"], timeout=10)
         busy = mac_updates(out)
         found.append(Finding("updates", "warn", "A macOS update or installer is running (%s). Let it finish first, "
                              "then run Unbrick again." % ", ".join(busy)) if busy else
-                     Finding("updates", "ok", "No updates are installing."))
-        rc, out, _ = _run(["diskutil", "info", "/"], timeout=20)
+                     Finding("updates", "ok", "No updates are installing." if rc == 0 else
+                             "Couldn't check for updates installing; make sure none is running."))
+        rc, out, _ = _run(["/usr/sbin/diskutil", "info", "/"], timeout=20)
         m = re.search(r"SMART Status:\s*(.+)", out)
         smart = m.group(1).strip() if m else ""
         if smart.lower().startswith("failing"):
@@ -831,7 +836,10 @@ def worst(findings):
 
 LINUX_SECRET_PATTERNS = [r"^etc/(g?shadow|security/opasswd)", r"^etc/ssh/ssh_host_.*_key$", r"^etc/ssl/private/",
                          r"^etc/NetworkManager/system-connections/", r"^etc/wpa_supplicant/", r"\.key$", r"\.pem$",
-                         r"^etc/sudoers", r"^etc/krb5\.keytab", r"^etc/.*(secret|token|credentials)", r"^etc/pki/.*private"]
+                         r"^etc/sudoers", r"^etc/krb5\.keytab", r"^etc/.*(secret|token|credentials)", r"^etc/pki/.*private",
+                         r"^etc/netplan/", r"^etc/wireguard/", r"^etc/openvpn/", r"^etc/ppp/", r"^etc/iwd/",
+                         r"^etc/mysql/debian\.cnf$", r"^etc/postfix/sasl", r"^etc/letsencrypt/", r"^etc/ssh/.*_key$",
+                         r"\.(keytab|p12|pfx|jks|kdbx|psk)$", r"^etc/cloud/", r"^etc/smbcredentials", r"^etc/davfs2/secrets"]
 
 
 def linux_undo(dest_root, etc="/etc", run=_run):
@@ -842,10 +850,18 @@ def linux_undo(dest_root, etc="/etc", run=_run):
             return Result(False, "The stick is too full to save an undo point; free up 200 MB on it.", None)
     except OSError:
         return Result(False, "Can't write to the stick; check it is plugged in and not read-only.", None)
-    dest = os.path.join(dest_root, "Undo", time.strftime("%Y%m%d-%H%M%S"))
-    try:
-        os.makedirs(dest)
-    except OSError:
+    stamp = os.path.join(dest_root, "Undo", time.strftime("%Y%m%d-%H%M%S"))
+    dest = None
+    for n in range(1, 50):                   # two undo points in the same second get -2, -3 ...
+        try:
+            os.makedirs(stamp if n == 1 else "%s-%d" % (stamp, n))
+            dest = stamp if n == 1 else "%s-%d" % (stamp, n)
+            break
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    if not dest:
         return Result(False, "Can't write to the stick; check it is plugged in and not read-only.", None)
     saved = []
     for name, cmd in (("dpkg-selections.txt", ["dpkg", "--get-selections"]), ("apt-manual.txt", ["apt-mark", "showmanual"]),
@@ -854,9 +870,12 @@ def linux_undo(dest_root, etc="/etc", run=_run):
             continue
         rc, out, _ = run(cmd, timeout=120)
         if rc == 0 and out.strip():
-            with open(os.path.join(dest, name), "w") as f:
-                f.write(out)
-            saved.append(name)
+            try:
+                with open(os.path.join(dest, name), "w") as f:
+                    f.write(out)
+                saved.append(name)
+            except OSError:
+                return Result(False, "Couldn't save the package list to the stick; check free space.", dest)
     secret = re.compile("|".join(LINUX_SECRET_PATTERNS))
     skipped = 0
     etc = os.path.abspath(etc)
@@ -876,7 +895,11 @@ def linux_undo(dest_root, etc="/etc", run=_run):
         saved.append("etc.tar.gz")
     except (OSError, tarfile.TarError):
         return Result(False, "Couldn't finish saving the settings folder to the stick; check free space.", dest)
-    with open(os.path.join(dest, "RESTORE.txt"), "w") as f:
+    try:
+        f = open(os.path.join(dest, "RESTORE.txt"), "w")
+    except OSError:
+        return Result(False, "Couldn't finish the undo point on the stick; check free space.", dest)
+    with f:
         f.write("Unbrick undo point, made before repairs.\n\n"
                 "Put one settings file back (example):  sudo tar -xzf etc.tar.gz -C / etc/fstab\n"
                 "Put every settings file back:          sudo tar -xzf etc.tar.gz -C /\n"
@@ -903,7 +926,7 @@ def undo_point(stick=None):
         return Result(False, "Couldn't make a restore point (System Restore may be off, or Unbrick isn't running as "
                       "administrator). Turn it on in Control Panel > Recovery, or continue without one.", None)
     if SYSTEM == "Darwin":
-        rc, out, err = _run(["tmutil", "localsnapshot"], timeout=300)
+        rc, out, err = _run(["/usr/bin/tmutil", "localsnapshot"], timeout=300)
         m = re.search(r"(\d{4}-\d{2}-\d{2}-\d{6})", out)
         if rc == 0:
             return Result(True, "Time Machine snapshot made%s; macOS keeps it for about 24 hours."
@@ -931,8 +954,11 @@ def lock_quarantine(folder, run=_run):
         return Result(False, "The quarantine folder is a shortcut or not a folder, so it was left alone.", folder)
     if SYSTEM == "Windows":
         rc1, _, _ = run(["icacls", folder, "/deny", EVERYONE + ":(OI)(CI)(X)", "/C", "/Q"], timeout=120)
-        with os.scandir(folder) as entries:
-            has_children = any(True for _ in entries)
+        try:
+            with os.scandir(folder) as entries:
+                has_children = any(True for _ in entries)
+        except OSError:
+            return Result(False, "Can't open the quarantine folder; run Unbrick as administrator.", folder)
         rc2 = 0
         if has_children:
             rc2, _, _ = run(["icacls", os.path.join(folder, "*"), "/deny", EVERYONE + ":(X)", "/T", "/C", "/Q"], timeout=600)
@@ -941,7 +967,8 @@ def lock_quarantine(folder, run=_run):
         return Result(False, "This drive's format can't block programs from running; the quarantined files stay "
                       "inside their locked archive instead.", folder)
     changed = stuck = 0
-    for it in safe_walk(folder, seconds=600):
+    w = safe_walk(folder, seconds=600)
+    for it in w:
         if it.kind != "file":
             continue
         try:
@@ -956,6 +983,9 @@ def lock_quarantine(folder, run=_run):
                     stuck += 1
         except OSError:
             stuck += 1
+    if w.stopped or w.too_deep or w.unreadable:
+        return Result(False, "Part of the quarantine folder couldn't be reached (too big, too deep or unreadable), so "
+                      "it isn't fully locked; keep those files inside their locked archive.", folder)
     if stuck:
         return Result(False, "%d file%s couldn't be marked 'do not run' (this drive's format doesn't store it); they "
                       "stay inside their locked archive instead." % (stuck, "" if stuck == 1 else "s"), folder)
@@ -989,8 +1019,12 @@ def zip_risks(path, max_depth=3, max_total=4 * 1024 * MiB, max_ratio=200, max_me
         if state["members"] > max_members:
             add("too_many", "danger", "Zip holds more than %d files in total; likely a zip bomb." % max_members)
             return 0
-        spans = sorted((i.header_offset, i.header_offset + 30 + len(i.filename.encode("utf-8", "replace")) + i.compress_size)
-                       for i in infos)
+        def name_len(i):     # bytes the name takes in the local header: UTF-8 if flagged, else the old DOS code page
+            try:
+                return len(i.orig_filename.encode("utf-8" if i.flag_bits & 0x800 else "cp437"))
+            except UnicodeError:
+                return len(i.orig_filename)          # can't tell: assume the shortest, never a false alarm
+        spans = sorted((i.header_offset, i.header_offset + 30 + name_len(i) + i.compress_size) for i in infos)
         for (a0, a1), (b0, b1) in zip(spans, spans[1:]):
             if b0 < a1:
                 add("overlap", "danger", "Zip entries overlap each other, a trick used only by zip bombs.")
@@ -1120,7 +1154,10 @@ def main(argv):
     if cmd == "zip":
         if not args:
             raise SafetyError("Give a zip file to check, like: python3 safety.py zip file.zip")
-        rs = zip_risks(args[0])
+        files = [a for a in args if not a.startswith("--")]
+        if not files:
+            raise SafetyError("Give a zip file to check, like: python3 safety.py zip file.zip")
+        rs = zip_risks(files[0])
         if "--json" in args:
             print(json.dumps([r._asdict() for r in rs]))
         else:
@@ -1130,7 +1167,7 @@ def main(argv):
                 print("OK     No zip-bomb tricks found.")
         return 1 if any(r.level == "danger" for r in rs) else 0
     print("Use: python3 safety.py precheck | undo | names <folder> | limits [clamscan] | lock <folder> | zip <file>")
-    return 2
+    return 3
 
 
 if __name__ == "__main__":
