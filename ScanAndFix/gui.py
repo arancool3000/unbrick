@@ -56,9 +56,14 @@ def build(action, p):
         return (["diskutil", "list"] if OS == "Darwin" else ["lsblk", "-o", "NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL"]), None, None
     return None
 
-def run(job, cmd, env, stdin):
-    q = JOBS[job]["q"]; e = dict(os.environ, **(env or {}))
-    # Mac/Linux: the launcher asked for the password once (sudo -v); keep_sudo keeps it fresh
+import re
+# a line that means "something is still wrong" (the same words the scan scripts print)
+# (old kernel-log lines are history, not a live problem, so they don't count: an unfinished disk repair does)
+PROBLEM = re.compile(r"FOUND:|changed file|missing file|still failing|repair incomplete|WARNING: the virus scan|unpacked but not yet configured|could not restart|still differ", re.I)
+
+def run_once(job, cmd, env, stdin):
+    q = JOBS[job]["q"]; e = dict(os.environ, **(env or {})); problems = 0
+    # dev mode on Mac/Linux: the launcher asked for the password once (sudo -v); keep_sudo keeps it fresh
     if OS != "Windows" and os.geteuid() != 0 and cmd[0] == "bash" and shutil.which("sudo"):
         cmd = ["sudo", "-n", "env"] + [f"{k}={v}" for k, v in (env or {}).items()] + cmd
     try:
@@ -66,10 +71,33 @@ def run(job, cmd, env, stdin):
                              env=e, cwd=HERE, bufsize=1, text=True, errors="replace")
         JOBS[job]["proc"] = p
         if stdin: p.stdin.write(stdin); p.stdin.close()
-        for line in p.stdout: q.put(line.rstrip("\n"))
+        for line in p.stdout:
+            line = line.rstrip("\n"); q.put(line)
+            if PROBLEM.search(line): problems += 1
         rc = p.wait()
     except Exception as ex:
         q.put(f"could not start: {ex}"); rc = 1
+    return rc, problems
+
+def run(job, cmd, env, stdin, action=""):
+    """'auto' doesn't stop at one pass: repair, look again, repair whatever came back, up to 3 rounds,
+    then a final look that changes nothing. Markers in [[...]] drive the app's narration, not the log."""
+    q = JOBS[job]["q"]
+    if action != "auto":
+        rc, _ = run_once(job, cmd, env, stdin); JOBS[job].update(done=True, rc=rc); q.put(None); return
+    rc = 0
+    for n in range(1, 4):
+        q.put(f"[[pass {n}]]")
+        rc, found = run_once(job, cmd, env, stdin)
+        if JOBS[job].get("stopped"): break
+        q.put(f"[[pass-result {n} {found}]]")
+        if found == 0: break
+        vcmd, venv, _ = scan_cmd("scan")          # look again without changing anything
+        q.put("[[verify]]")
+        rc, still = run_once(job, vcmd, venv, None)
+        q.put(f"[[verify-result {still}]]")
+        if still == 0: break
+    q.put("[[finished]]")
     JOBS[job].update(done=True, rc=rc); q.put(None)
 
 def facts():
@@ -147,12 +175,29 @@ class H(http.server.BaseHTTPRequestHandler):
             c = build(p.get("action", ""), p)
             if not c: self.ok(json.dumps({"error": "That isn't available here, or a required box is empty."})); return
             job = secrets.token_hex(6); JOBS[job] = {"q": queue.Queue(), "done": False}
-            threading.Thread(target=run, args=(job, *c), daemon=True).start()
+            threading.Thread(target=run, args=(job, *c), kwargs={"action": p.get("action", "")}, daemon=True).start()
             self.ok(json.dumps({"job": job}))
         elif u.path == "/stop":
             j = JOBS.get(p.get("job"))
+            if j: j["stopped"] = True
             if j and j.get("proc"): j["proc"].terminate()
             self.ok("{}")
+        elif u.path == "/keep":
+            # put recovered files on the person's Desktop (the helper runs as admin, so it is told whose Desktop)
+            home = os.environ.get("UNBRICK_USER_HOME") or os.path.expanduser("~")
+            name = "Recovered by Unbrick"; dest = os.path.join(home, "Desktop", name); os.makedirs(dest, exist_ok=True)
+            rec = os.path.realpath(os.path.join(STICK, "Recovered"))
+            for f in p.get("files", [])[:50]:
+                src = os.path.realpath(f)
+                if src.startswith(rec + os.sep) and os.path.isfile(src):   # only files this stick recovered
+                    shutil.copy2(src, os.path.join(dest, os.path.basename(src)))
+            uid = os.environ.get("UNBRICK_UID")
+            if uid and hasattr(os, "chown"):
+                for root, dirs, fs in os.walk(dest):
+                    for n in [root] + [os.path.join(root, x) for x in fs]:
+                        try: os.chown(n, int(uid), -1)
+                        except OSError: pass
+            self.ok(json.dumps({"dir": dest, "name": name}))
         elif u.path == "/quit":
             self.ok("{}"); threading.Thread(target=self.server.shutdown, daemon=True).start()
         else: self.send_error(404)
@@ -184,7 +229,8 @@ if __name__ == "__main__":
         portfile = os.path.join(tempfile.mkdtemp(prefix="unbrick-"), "port")
         me = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
         cmd = me + ["--serve", portfile]
-        env = {"UNBRICK_TOKEN": TOKEN, "UNBRICK_STICK": STICK}
+        env = {"UNBRICK_TOKEN": TOKEN, "UNBRICK_STICK": STICK, "UNBRICK_USER_HOME": os.path.expanduser("~")}
+        if hasattr(os, "getuid"): env["UNBRICK_UID"] = str(os.getuid())
         if OS == "Windows":   # the packaged exe already asked for admin (UAC) when it opened
             helper = subprocess.Popen(cmd, env=dict(os.environ, **env), creationflags=0x08000000)
         elif os.geteuid() == 0 or os.environ.get("UNBRICK_PREVIEW"):   # preview: no admin, countdown frozen

@@ -56,7 +56,7 @@ echo "Downloads for the $SIZE GB stick: $(du -sh "$DL" | cut -f1)"
 lsblk "$DEV"; read -r -p "EVERYTHING on $DEV will be erased. Type ERASE to continue: " ok; [ "$ok" = ERASE ] || exit 1
 
 tar -xzf "$DL/ventoy-$VENTOY-linux.tar.gz" -C "$DL"
-(cd "$DL/ventoy-$VENTOY" && echo y | ./Ventoy2Disk.sh -I "$DEV")
+(cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I "$DEV")
 sleep 3; MNT=$(mktemp -d); mount "${DEV}1" "$MNT" 2>/dev/null || mount "${DEV}p1" "$MNT"
 cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d "$MNT/"
 [ -n "${WIN_ISO:-}" ] && [ -f "$WIN_ISO" ] && cp "$WIN_ISO" "$MNT/Windows-install.iso"

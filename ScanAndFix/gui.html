@@ -22,6 +22,15 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .pill{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:550;cursor:pointer}
 .pill:hover{background:var(--soft)}.pill.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}.pill.dark:hover{opacity:.88}
 .feed{border-right:1px solid var(--line);overflow:auto;padding:18px 18px 30px}
+.voice{font-size:17px;font-weight:600;letter-spacing:-.01em;margin:2px 0 14px;min-height:24px}
+.voice .cur{display:inline-block;width:2px;height:1em;background:var(--ink);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.tray{display:flex;flex-wrap:wrap;gap:14px;margin-top:18px;min-height:0}
+.file{width:84px;text-align:center;font-size:11.5px;color:var(--ink2);animation:pop .35s cubic-bezier(.2,1.6,.4,1) both}
+.file canvas{display:block;margin:0 auto 6px}
+@keyframes pop{0%{transform:scale(.2);opacity:0}100%{transform:scale(1);opacity:1}}
+#fly{position:fixed;inset:0;pointer-events:none;z-index:15}
+.ev,.say,.ask{animation:in .25s ease both}@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .ask{margin-left:auto;max-width:82%;background:var(--soft);border-radius:16px;padding:9px 14px;margin-bottom:16px;width:fit-content}
 .ev{color:var(--ink3);font-size:13.5px;padding:2px 0}.ev b{color:var(--ink2);font-weight:500}
 .ev .ok{color:var(--add)}.ev .no{color:var(--del)}.ev .wa{color:var(--warn)}
@@ -91,6 +100,7 @@ input:focus{border-color:var(--ink3)}
   <div class="bar left"><span class="t" id="ftitle">Activity</span><span class="sp"></span><span class="chip" id="fstate"></span><button class="pill hide" id="stopbtn" onclick="stopJob()">Stop</button></div>
   <div class="bar"><span class="t" id="dtitle">This computer</span><span class="sp"></span><span class="chip">__OS__</span></div>
 
+  <canvas id="fly"></canvas>
   <section class="feed" id="feed"><p class="empty">Nothing run yet.</p></section>
 
   <section class="detail">
@@ -99,6 +109,7 @@ input:focus{border-color:var(--ink3)}
       <dl id="facts"></dl>
       <div style="display:flex;gap:8px;margin-top:22px"><button class="pill dark" onclick="go('auto')">Repair</button><button class="pill" onclick="go('scan')">Check only</button></div>
       <h2>On this stick</h2><dl id="stick"></dl>
+      <div class="tray" id="tray"></div>
     </div>
     <div class="page view hide" data-v="repair" data-t="Repair">
       <h1>Repair</h1><p class="sub">Disk, system files, services, crash history, network, viruses.</p>
@@ -111,7 +122,7 @@ input:focus{border-color:var(--ink3)}
       <button class="pill dark" onclick="go('ransomware')">Check this PC</button>
     </div>
     <div class="page view hide" data-v="recover" data-t="Recover files">
-      <h1>Recover deleted files</h1><p class="sub">Recovered files are written to the stick, never to the drive being searched.</p>
+      <div class="tray" id="tray2"></div><h1>Recover deleted files</h1><p class="sub">Recovered files are written to the stick, never to the drive being searched.</p>
       <div class="tool"><div class="h"><b>Drive and search</b><button class="pill" onclick="go('disks')">List drives</button><button class="pill dark" onclick="go('recover',{drive:v('rdrive'),query:v('rquery'),types:v('rtypes')})">Recover</button></div>
         <div class="fields"><input id="rdrive" placeholder="/dev/disk4"><input id="rquery" placeholder="Name or words inside"><input id="rtypes" placeholder="jpg pdf (optional)"></div></div>
     </div>
@@ -157,7 +168,7 @@ async function go(action,extra={}){
   stopCount(); if(es) es.close();
   const r=await (await fetch('/run?t='+T,{method:'POST',body:JSON.stringify({action,...extra})})).json();
   if(r.error){alert(r.error);return;}
-  job=r.job; raw=[]; tally={fixed:0,found:0,warn:0}; t0=Date.now(); cur=null;
+  job=r.job; raw=[]; seenProblem=0; vq=[]; voiceEl=null; tally={fixed:0,found:0,warn:0}; t0=Date.now(); cur=null;
   q('#feed').innerHTML=''; const a=document.createElement('div'); a.className='ask'; a.textContent=ASK[action]||action; q('#feed').append(a);
   q('#ftitle').textContent=ASK[action]||action; q('#fstate').textContent='Working'; q('#stopbtn').classList.remove('hide');
   es=new EventSource('/stream?t='+T+'&job='+job);
@@ -169,10 +180,12 @@ async function go(action,extra={}){
     if(INFO){ const pr=document.createElement('pre'); pr.textContent=raw.join('\n'); q('#feed').append(pr); }
     else { const p=document.createElement('p'); p.className='say'; p.textContent=(parts.length?parts.join(', ')+'.':(ok?'Nothing needed fixing.':'Stopped before finishing.'))+` Took ${secs}s.`; q('#feed').append(p);
       const d=document.createElement('details'); d.innerHTML='<summary>Full log</summary><pre></pre>'; d.querySelector('pre').textContent=raw.join('\n'); q('#feed').append(d); }
-    q('#fstate').textContent=ok?'Done':'Ended with errors'; loadFacts(); loadReports();});
+    q('#fstate').textContent=ok?'Done':'Ended with errors'; loadFacts(); loadReports();
+    if(action==='recover') showRecovered(raw);
+    if(action==='scan') voice(tally.found+tally.warn? 'Found a few things. Say the word and I\'ll fix them.' : 'Everything looks healthy.');});
 }
 function line(t){
-  raw.push(t); const s=t.trim(); let m;
+  const s=t.trim(); if(narrate(s)) return; raw.push(t); let m;
   if((m=s.match(/^\[(\d+)\/(\d+)\]\s*(.*)$/))){ closeStep(); cur={verb:m[3],t:Date.now(),note:'',el:ev(`<b>${esc(m[3])}</b>`,'now')}; return; }
   if((m=s.match(/^\[(extra|guardian|ransomware|pop-ups)\]\s*(.*)$/))){ closeStep(); cur={verb:m[2],t:Date.now(),note:'',el:ev(`<b>${esc(m[2])}</b>`,'now')}; return; }
   const add=(cls,txt,k)=>{tally[k]++; ev(`<span class="${cls}">${esc(txt)}</span>`);};
@@ -182,9 +195,65 @@ function line(t){
   else if(/(still failing|WARNING|ALERT|disabled|incomplete|still differ|under-voltage|no internet)/i.test(s)) add('wa',s,'warn');
   else if(cur && /(debsums: (missing|changed) file|EXT4-fs error)/.test(s)) cur.note='problems found';
 }
+
+// ---- narration: short, plain, a little dry. It reacts to what the scan actually reports. ----
+let pcName='this computer', voiceEl=null, vq=[], vbusy=false, seenProblem=0;
+function voice(t){ vq.push(t); if(!vbusy) nextVoice(); }
+function nextVoice(){ if(!vq.length){vbusy=false;return;} vbusy=true; const t=vq.shift();
+  if(!voiceEl||!voiceEl.isConnected){ voiceEl=document.createElement('div'); voiceEl.className='voice'; q('#feed').prepend(voiceEl); }
+  let i=0; voiceEl.innerHTML='<span></span><i class="cur"></i>'; const sp=voiceEl.firstChild;
+  const tick=()=>{ sp.textContent=t.slice(0,++i); if(i<t.length) setTimeout(tick,18); else setTimeout(nextVoice, vq.length?700:0); }; tick(); }
+const PICK=a=>a[Math.floor(Math.random()*a.length)];
+function narrate(s){
+  let m;
+  if((m=s.match(/^\[\[pass (\d+)\]\]$/))){ if(m[1]==='1') voice(PICK([`Hello, ${pcName}. Let's have a look.`,`Right then, ${pcName}. Let's see what's going on.`])); else voice('Going round again.'); return true; }
+  if((m=s.match(/^\[\[pass-result (\d+) (\d+)\]\]$/))){ const n=+m[2]; if(!n) voice(PICK(['Nothing wrong. Nice.','All clear. Carry on.'])); else voice(n>4?`That was ${n} things. Checking they stay fixed.`:'Fixed. Making sure it stays that way.'); return true; }
+  if(s==='[[verify]]') return true;
+  if((m=s.match(/^\[\[verify-result (\d+)\]\]$/))){ voice(+m[1]?'Hm. Some of that came back. Not having it.':'Phew. All good now.'); return true; }
+  if(s==='[[finished]]'){ if(tally.found+tally.warn>0 && /came back/.test(q('.voice')?q('.voice').textContent:'')) voice("That's as far as it's safe to go. The rest is in the report."); return true; }
+  if(/FOUND:/.test(s) && !seenProblem++) voice(PICK(["Oh dear. Found something that shouldn't be here.",'Well, that shouldn\'t be there.']));
+  else if(/(missing file|changed file)/.test(s) && !seenProblem++) voice('Oh dear. Some system files are damaged.');
+  else if(/repaired$|running again|all system files match/.test(s)) { if(tally.fixed===2) voice("Don't worry, I've got this."); }
+  return false;
+}
+
+// ---- recovered files: 4x4 blocks fly in, assemble the file's icon, and it pops into the tray ----
+const TYPE_COL={jpg:'#d9822b',jpeg:'#d9822b',png:'#2f9e8f',gif:'#8e5cc4',pdf:'#c8312b',doc:'#2a6fdb',docx:'#2a6fdb',txt:'#6b7280',xls:'#16833a',xlsx:'#16833a',mp3:'#b0418c',mp4:'#3b4bd1',mov:'#3b4bd1',zip:'#8a6d3b'};
+function iconPixels(ext){ // 64x80 page with folded corner and a coloured band, in 4x4 blocks
+  const c=document.createElement('canvas'); c.width=64; c.height=80; const g=c.getContext('2d');
+  g.fillStyle='#fff'; g.strokeStyle='#cfd2d8'; g.lineWidth=2; g.beginPath(); g.moveTo(4,2); g.lineTo(44,2); g.lineTo(62,20); g.lineTo(62,78); g.lineTo(4,78); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle='#e6e8ec'; g.beginPath(); g.moveTo(44,2); g.lineTo(44,20); g.lineTo(62,20); g.fill();
+  g.fillStyle=TYPE_COL[ext]||'#4b5563'; g.fillRect(4,52,58,18); g.fillStyle='#fff'; g.font='bold 12px system-ui'; g.textAlign='center'; g.fillText((ext||'file').toUpperCase().slice(0,4),33,66);
+  for(let y=26;y<46;y+=6){ g.fillStyle='#d5d8de'; g.fillRect(12,y,40,2); }
+  const d=g.getImageData(0,0,64,80).data, px=[];
+  for(let y=0;y<80;y+=4) for(let x=0;x<64;x+=4){ const i=(y*64+x)*4; if(d[i+3]>40) px.push({x,y,c:`rgb(${d[i]},${d[i+1]},${d[i+2]})`}); }
+  return {px, img:c};
+}
+function assemble(name, trayId){
+  return new Promise(res=>{
+    const tray=q('#'+trayId), slot=document.createElement('div'); slot.className='file'; slot.style.visibility='hidden';
+    const ext=(name.split('.').pop()||'').toLowerCase(), {px,img}=iconPixels(ext); slot.append(img); const lab=document.createElement('div'); lab.textContent=name.split('/').pop(); slot.append(lab); tray.append(slot);
+    const r=img.getBoundingClientRect(), fly=q('#fly'), g=fly.getContext('2d'); fly.width=innerWidth; fly.height=innerHeight;
+    const parts=px.map(p=>({...p, sx:Math.random()*innerWidth, sy:Math.random()<.5?-20:innerHeight+20, d:Math.random()*400}));
+    const t0=performance.now(), DUR=1100;
+    (function frame(t){ g.clearRect(0,0,fly.width,fly.height); let done=true;
+      for(const p of parts){ let k=Math.min(1,Math.max(0,(t-t0-p.d)/DUR)); if(k<1) done=false; k=1-Math.pow(1-k,3);
+        g.fillStyle=p.c; g.fillRect(p.sx+(r.left+p.x-p.sx)*k, p.sy+(r.top+p.y-p.sy)*k, 4, 4); }
+      if(!done) requestAnimationFrame(frame); else { g.clearRect(0,0,fly.width,fly.height); slot.style.visibility=''; slot.style.animation='none'; slot.offsetWidth; slot.style.animation=''; res(); }
+    })(t0);
+  });
+}
+async function showRecovered(lines){
+  const hits=lines.map(l=>l.match(/^\s*([\d.]+)%\s+(.+)$/)).filter(Boolean).slice(0,8).map(m=>m[2]);
+  if(!hits.length) return;
+  voice(hits.length>1?`Found ${hits.length} of your files. Putting them back.`:'Found it. Putting it back.');
+  for(const h of hits){ await assemble(h,'tray2'); }
+  fetch('/keep?t='+T,{method:'POST',body:JSON.stringify({files:hits})}).then(r=>r.json()).then(r=>{ if(r.dir) voice(`They're on your Desktop, in "${r.name}".`); });
+}
+
 async function stopJob(){ if(job) await fetch('/stop?t='+T,{method:'POST',body:JSON.stringify({job})}); }
 function dl(id,rows){const d=q(id); d.innerHTML=''; rows.filter(r=>r[1]!=null&&r[1]!=='').forEach(([k,val,c])=>{const dt=document.createElement('dt'); dt.textContent=k; const dd=document.createElement('dd'); dd.textContent=val; if(c) dd.className=c; d.append(dt,dd);});}
-async function loadFacts(){ const f=await (await fetch('/info?t='+T)).json(); q('#pcname').textContent=f.name; q('#pcsub').textContent=[f.os,f.os_version].filter(Boolean).join(' ');
+async function loadFacts(){ const f=await (await fetch('/info?t='+T)).json(); q('#pcname').textContent=f.name; pcName=f.name; q('#pcsub').textContent=[f.os,f.os_version].filter(Boolean).join(' ');
   dl('#facts',[['Free disk space', f.disk_free_gb!=null?`${f.disk_free_gb} GB of ${f.disk_total_gb} GB`:null, f.disk_free_gb/f.disk_total_gb<.1?'wa':''],
     ['Up for', f.uptime_h!=null?(f.uptime_h>48?Math.round(f.uptime_h/24)+' days':f.uptime_h+' hours'):null],
     ['Last check', f.last_check?`${f.last_check}, ${f.last_found} issue${f.last_found==1?'':'s'}`:'Not checked yet', f.last_check?(f.last_found?'wa':'ok'):''],
