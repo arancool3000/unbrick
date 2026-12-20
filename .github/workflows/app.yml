@@ -1,7 +1,7 @@
 name: Build Unbrick app
 on:
   push:
-    paths: ["ScanAndFix/**", "brand/**", ".github/workflows/app.yml"]
+    paths: ["ScanAndFix/**", "brand/**", "rescue/**", ".github/workflows/app.yml"]
   workflow_dispatch:
 jobs:
   build:
@@ -87,3 +87,47 @@ jobs:
         with: { name: Unbrick-Stick, path: Unbrick-Stick.zip }
       - uses: actions/upload-artifact@v4
         with: { name: MANIFEST.sha256, path: MANIFEST.sha256 }
+
+  rescue-system:
+    # The part a broken PC starts from: a small Debian 13 live system with Unbrick's repair tools, and the
+    # start-up files signed by Microsoft (shim) and Debian (GRUB, kernel), so Secure Boot can stay on.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the rescue system (Debian 13, amd64) inside a Debian container
+        run: |
+          docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie bash -c '
+            set -e
+            apt-get update -qq
+            apt-get install -y -qq mmdebstrap squashfs-tools dpkg-dev ca-certificates >/dev/null
+            rescue/build-rescue.sh amd64 /src/rescue-out'
+          sudo chown -R "$(id -u):$(id -g)" rescue-out
+          du -sh rescue-out
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-Rescue, path: rescue-out }
+
+  usb-zip:
+    # The drag-and-drop stick: unzip onto ANY FAT32 USB stick (from a phone, Windows or a Mac). A broken PC
+    # starts from it with Secure Boot on; a working computer opens the Unbrick app from it as before.
+    needs: [stick-zip, rescue-system]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Unbrick-Stick, path: art }
+      - uses: actions/download-artifact@v4
+        with: { name: Unbrick-Rescue, path: rescue-out }
+      - name: Put the app and the rescue system together
+        run: |
+          set -e
+          unzip -q art/Unbrick-Stick.zip            # gives Unbrick/
+          cp -r rescue-out/. Unbrick/
+          test -f Unbrick/EFI/BOOT/BOOTX64.EFI && test -f Unbrick/unbrick/unbrick-stick.txt
+          big=$(find Unbrick -type f -size +4194303k)
+          if [ -n "$big" ]; then echo "::error::Too big for a FAT32 stick (4 GB per file): $big"; exit 1; fi
+          # no top folder inside the zip: everything unzipped goes straight onto the top of the stick
+          (cd Unbrick && zip -qr -X ../Unbrick-USB.zip .)
+          mb=$(( $(stat -c %s Unbrick-USB.zip) / 1048576 ))
+          echo "Unbrick-USB.zip: $mb MB, $(find Unbrick -type f | wc -l) files"
+          [ $mb -lt 1024 ] || echo "::warning::Unbrick-USB.zip is $mb MB (target: under 1 GB)"
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-USB, path: Unbrick-USB.zip, compression-level: 0 }

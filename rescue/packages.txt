@@ -1,0 +1,85 @@
+# Packages in the Unbrick rescue system (Debian stable). One per line; "#" starts a comment.
+# Lines ending in [amd64] or [arm64] are only for that architecture. Nothing "recommended" is added on top.
+
+# starting up from the stick
+live-boot
+initramfs-tools
+systemd-sysv
+udev
+dbus
+kmod
+zstd
+linux-image-amd64 [amd64]
+linux-image-arm64 [arm64]
+
+# screen and keyboard
+kbd
+console-setup-linux
+whiptail
+less
+nano
+
+# internet: cable connects by itself, Wi-Fi is picked on screen (nmtui)
+network-manager
+wpasupplicant
+wireless-regdb
+iw
+ca-certificates
+curl
+iproute2
+iputils-ping
+
+# Wi-Fi and network chips that need firmware (the common laptop makers)
+firmware-linux-free
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-mediatek
+
+# disks and file systems
+util-linux
+util-linux-extra
+fdisk
+gdisk
+parted
+e2fsprogs
+xfsprogs
+btrfs-progs
+dosfstools
+exfatprogs
+ntfs-3g
+lvm2
+mdadm
+dmsetup
+cryptsetup
+dislocker
+smartmontools
+nvme-cli
+hdparm
+gddrescue
+testdisk
+
+# Windows from outside: registry, passwords, start-up entries
+chntpw
+libhivex-bin
+efibootmgr
+efivar
+mokutil
+os-prober
+
+# viruses
+clamav
+
+# what Unbrick's own scripts use
+python3
+zip
+unzip
+libarchive-tools
+rsync
+file
+psmisc
+procps
+pciutils
+usbutils
+dmidecode

@@ -1,0 +1,16 @@
+# the stick is FAT32: make sure the initramfs can read it, whatever the USB controller
+vfat
+nls_cp437
+nls_iso8859_1
+nls_utf8
+nls_ascii
+usb_storage
+uas
+xhci_pci
+xhci_hcd
+ehci_pci
+ohci_pci
+sd_mod
+squashfs
+overlay
+loop

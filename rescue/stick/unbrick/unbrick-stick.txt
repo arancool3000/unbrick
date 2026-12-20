@@ -1,0 +1,6 @@
+This file tells a computer that starts from this stick where Unbrick is. Please leave it here.
+
+What the other files are:
+  EFI/      lets a computer start from this stick (Secure Boot can stay on)
+  unbrick/  the small repair system the computer starts (Debian Linux)
+The rest (ScanAndFix, Tools, Unbrick.exe, Unbrick.app...) is the Unbrick app, for a computer that still works.
