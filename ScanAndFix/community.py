@@ -53,8 +53,9 @@ FORMAT = "unbrick-blocklist/1"
 # the community server is set up (backend/DEPLOY.md, step 3). Until then "pull" refuses to run.
 # Several keys may be listed so the key can be rotated without breaking older sticks.
 PUBLIC_KEYS = [
+    "65eabb82383bcb84e6590fff38c543f05961feedaee3b24f4f2f38142abbf9c1",
 ]
-DEFAULT_SERVER = ""   # e.g. "https://unbrick-community.<account>.workers.dev" once deployed
+DEFAULT_SERVER = "https://unbrick-community.arancool3000.workers.dev"   # e.g. "https://unbrick-community.<account>.workers.dev" once deployed
 DEFAULT_MIRRORS = [   # copies of the same signed file; the signature, not the host, is what is trusted
     "https://github.com/arancool3000/unbrick/releases/latest/download/unbrick-blocklist.json",
 ]

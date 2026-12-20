@@ -10,7 +10,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "unbrick-community"
-database_id = "00000000-0000-0000-0000-000000000000"   # placeholder: replace with the id from `wrangler d1 create`
+database_id = "7cf0a085-69a8-48b7-abd4-dac62dab1c6a"   # placeholder: replace with the id from `wrangler d1 create`
 
 [triggers]
 crons = ["17 */6 * * *"]   # decide and sign a new blocklist every 6 hours
