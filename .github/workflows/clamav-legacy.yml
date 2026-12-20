@@ -1,0 +1,220 @@
+name: Virus scanner for older Intel Macs
+# Builds ClamAV from Cisco Talos' signed source for Intel Macs on macOS 10.15 Catalina and newer (2013-2015 MacBooks).
+# No official ClamAV Mac package runs there: the current ones need macOS 14.5-14.8, and the ones that run on 11.3 have
+# known holes in their file readers. This builds the current patched release with everything it needs inside, so it
+# runs from the stick: bin/clamscan, bin/freshclam, lib/ (found through @executable_path/../lib) and etc/certs.
+# The result, clamav-legacy-macos-x86_64.tar.gz, goes into Tools/Mac/clamav-legacy on the stick (build.sh via
+# .github/scripts/mac-clamav-legacy.sh, and the stick-zip job in app.yml).
+on:
+  push:
+    paths: [".github/workflows/clamav-legacy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "10.15"   # C, C++ and Rust (rustc and the cc crate read it too)
+  ARCH: x86_64
+  # Every download is checked against the checksum pinned here; ClamAV's also against Talos' signature.
+  CLAMAV: "1.5.5"
+  CLAMAV_SHA256: 90284644e5568732c15fc4f4312fd0f09ac14c14e5b29fba3909d4da4e281b1e
+  TALOS_KEY: 5BADCA2665EF59DCF8A23D8B707F0DB480836771   # Talos (Talos, Cisco Systems Inc.) <research@sourcefire.com>
+  OPENSSL: "3.5.10"   # 3.5 is OpenSSL's long-term release
+  OPENSSL_SHA256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+  CURL: "8.24.0"
+  CURL_SHA256: fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
+  PCRE2: "10.50"
+  PCRE2_SHA256: 6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d
+  JSONC: "0.19"
+  JSONC_TAG: json-c-0.19-20260627
+  JSONC_SHA256: 704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164
+  LIBXML2: "2.15.4"
+  LIBXML2_SHA256: 98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+  # Paths compiled into the programs (config, certificates, OpenSSL's config and modules). /var/empty is owned by
+  # root and empty on every Mac, so nothing can be planted there for a scan that runs as root. The stick passes
+  # --database and CVD_CERTS_DIR itself; the unrar module is looked up beside the program (patch below).
+  PREFIX: /var/empty/unbrick-clamav
+  SSLPREFIX: /var/empty/unbrick-openssl
+
+jobs:
+  build:
+    runs-on: macos-15-intel   # GitHub's last Intel Mac image
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version; cargo --version; cmake --version | head -1; xcrun --show-sdk-version; clang --version | head -1
+          echo "W=$RUNNER_TEMP/w" >> "$GITHUB_ENV"; echo "D=$RUNNER_TEMP/deps" >> "$GITHUB_ENV"
+          echo "JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+
+      - name: Download and check the sources
+        run: |
+          set -euo pipefail; mkdir -p "$W/src"; cd "$W/src"
+          get() { curl -fsSL --retry 3 -o "$2" "$1"; echo "$3  $2" | shasum -a 256 -c -; }
+          get https://github.com/Cisco-Talos/clamav/releases/download/clamav-$CLAMAV/clamav-$CLAMAV.tar.gz clamav.tar.gz "$CLAMAV_SHA256"
+          curl -fsSL --retry 3 -o clamav.tar.gz.sig https://github.com/Cisco-Talos/clamav/releases/download/clamav-$CLAMAV/clamav-$CLAMAV.tar.gz.sig
+          get https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz openssl.tar.gz "$OPENSSL_SHA256"
+          get https://github.com/curl/curl/releases/download/curl-${CURL//./_}/curl-$CURL.tar.xz curl.tar.xz "$CURL_SHA256"
+          get https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2/pcre2-$PCRE2.tar.gz pcre2.tar.gz "$PCRE2_SHA256"
+          get https://github.com/json-c/json-c/releases/download/$JSONC_TAG/json-c-$JSONC-nodoc.tar.gz json-c.tar.gz "$JSONC_SHA256"
+          get https://download.gnome.org/sources/libxml2/${LIBXML2%.*}/libxml2-$LIBXML2.tar.xz libxml2.tar.xz "$LIBXML2_SHA256"
+          # Talos' signature on the ClamAV source, by the key's full fingerprint (the key is also listed on clamav.net/downloads)
+          command -v gpg >/dev/null || brew install gnupg >/dev/null
+          export GNUPGHOME="$W/gnupg"; mkdir -m 700 -p "$GNUPGHOME"
+          curl -fsSL --retry 3 "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$TALOS_KEY" -o talos.asc
+          gpg --batch --quiet --import talos.asc
+          gpg --batch --status-fd 1 --verify clamav.tar.gz.sig clamav.tar.gz | tee gpg.out
+          grep -q "^\[GNUPG:\] VALIDSIG $TALOS_KEY " gpg.out || { echo "ClamAV source: signature is not Talos' key $TALOS_KEY"; exit 1; }
+          for f in *.tar.*; do tar -xf "$f"; done; ls
+
+      - name: OpenSSL (static)
+        run: |
+          set -euo pipefail; cd "$W/src/openssl-$OPENSSL"
+          ./Configure darwin64-x86_64-cc --prefix="$SSLPREFIX" --openssldir="$SSLPREFIX" --libdir=lib \
+            no-shared no-tests no-docs -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET > "$W/openssl.log" 2>&1 || { tail -50 "$W/openssl.log"; exit 1; }
+          make -j"$JOBS" build_sw >> "$W/openssl.log" 2>&1 || { tail -80 "$W/openssl.log"; exit 1; }
+          make install_sw DESTDIR="$W/ssl" >> "$W/openssl.log" 2>&1
+          echo "S=$W/ssl$SSLPREFIX" >> "$GITHUB_ENV"; ls "$W/ssl$SSLPREFIX/lib"
+
+      - name: PCRE2, json-c, libxml2, curl (static)
+        run: |
+          set -euo pipefail
+          # keep the runner's Homebrew (/usr/local on Intel) out of every search
+          C=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET
+             -DCMAKE_INSTALL_PREFIX="$D" -DCMAKE_PREFIX_PATH="$D;$S" -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew"
+             -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+          export PKG_CONFIG_LIBDIR="$D/lib/pkgconfig"
+          b() { n=$1; shift; cmake -S "$W/src/$n" -B "$W/b-$n" "${C[@]}" "$@" > "$W/$n.log" 2>&1 \
+                  && cmake --build "$W/b-$n" -j"$JOBS" >> "$W/$n.log" 2>&1 && cmake --install "$W/b-$n" >> "$W/$n.log" 2>&1 \
+                  || { tail -80 "$W/$n.log"; exit 1; }; echo "$n: built"; }
+          b pcre2-$PCRE2 -DBUILD_STATIC_LIBS=ON -DPCRE2_BUILD_PCRE2_8=ON -DPCRE2_BUILD_PCRE2_16=OFF -DPCRE2_BUILD_PCRE2_32=OFF \
+            -DPCRE2_SUPPORT_JIT=ON -DPCRE2_BUILD_PCRE2GREP=OFF -DPCRE2_BUILD_TESTS=OFF -DPCRE2_SUPPORT_LIBZ=OFF \
+            -DPCRE2_SUPPORT_LIBBZ2=OFF -DPCRE2_SUPPORT_LIBEDIT=OFF -DPCRE2_SUPPORT_LIBREADLINE=OFF
+          b json-c-$JSONC -DBUILD_STATIC_LIBS=ON -DBUILD_APPS=OFF -DDISABLE_EXTRA_LIBS=ON
+          b libxml2-$LIBXML2 -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICU=OFF \
+            -DLIBXML2_WITH_ICONV=ON -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_CATALOG=OFF \
+            -DLIBXML2_WITH_MODULES=OFF -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_READLINE=OFF -DLIBXML2_WITH_HISTORY=OFF -DLIBXML2_WITH_DOCS=OFF
+          # libcurl for freshclam: OpenSSL only (ClamAV hands it the Mac's own root certificates), nothing else
+          b curl-$CURL -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$S" -DOPENSSL_USE_STATIC_LIBS=TRUE \
+            -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DUSE_APPLE_IDN=OFF -DUSE_NGHTTP2=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_ZLIB=OFF \
+            -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=none \
+            -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF
+          ls "$D/lib" "$D/lib/cmake"
+
+      - name: ClamAV
+        run: |
+          set -euo pipefail; cd "$W/src/clamav-$CLAMAV"
+          # libclamav looks for its unrar module in the folder it was installed to. On the stick that folder is
+          # wherever the stick is mounted, so look beside the program instead (dlopen understands @executable_path).
+          grep -q '#define SEARCH_LIBDIR "@CMAKE_INSTALL_FULL_LIBDIR@"' clamav-config.h.cmake.in
+          sed -i '' 's|#define SEARCH_LIBDIR "@CMAKE_INSTALL_FULL_LIBDIR@"|#define SEARCH_LIBDIR "@executable_path/../lib"|' clamav-config.h.cmake.in
+          export PKG_CONFIG_LIBDIR="$D/lib/pkgconfig"
+          cmake -S . -B "$W/b-clamav" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=$ARCH \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DCMAKE_INSTALL_RPATH="@executable_path/../lib" -DCMAKE_PREFIX_PATH="$D;$S" \
+            -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DENABLE_JSON_SHARED=OFF -DENABLE_MILTER=OFF -DENABLE_CLAMONACC=OFF -DENABLE_TESTS=OFF -DENABLE_MAN_PAGES=OFF \
+            -DENABLE_DOXYGEN=OFF -DENABLE_EXAMPLES=OFF -DENABLE_STATIC_LIB=OFF -DENABLE_SHARED_LIB=ON -DENABLE_UNRAR=ON \
+            -DENABLE_SYSTEMD=OFF \
+            -DOPENSSL_ROOT_DIR="$S" -DOPENSSL_USE_STATIC_LIBS=TRUE -DOPENSSL_INCLUDE_DIR="$S/include" \
+            -DOPENSSL_CRYPTO_LIBRARY="$S/lib/libcrypto.a" -DOPENSSL_SSL_LIBRARY="$S/lib/libssl.a" \
+            -DPCRE2_INCLUDE_DIR="$D/include" -DPCRE2_LIBRARY="$D/lib/libpcre2-8.a" \
+            -DJSONC_INCLUDE_DIR="$D/include/json-c" -DJSONC_LIBRARY="$D/lib/libjson-c.a" \
+            -DLIBXML2_INCLUDE_DIR="$D/include/libxml2" -DLIBXML2_LIBRARY="$D/lib/libxml2.a" \
+            -DCURL_DIR="$D/lib/cmake/CURL" 2>&1 | tee "$W/clamav-configure.log"
+          cmake --build "$W/b-clamav" -j"$JOBS" > "$W/clamav-build.log" 2>&1 || { grep -E 'error' "$W/clamav-build.log" | head -40; tail -100 "$W/clamav-build.log"; exit 1; }
+          grep -E 'Built target' "$W/clamav-build.log" || true
+          DESTDIR="$W/inst" cmake --install "$W/b-clamav" > "$W/clamav-install.log"
+          # anything that would only work on a newer macOS than 10.15 shows up as a compiler or linker warning
+          if grep -hE "only available on macOS (1[1-9]|[2-9][0-9])|built for newer '?macOS'? version" "$W"/*.log; then
+            echo "Something above needs a newer macOS than $MACOSX_DEPLOYMENT_TARGET"; exit 1; fi
+          ls -R "$W/inst$PREFIX/bin" "$W/inst$PREFIX/lib" | head -40
+
+      - name: Assemble clamav-legacy (scanner, updater, their libraries, certificates)
+        run: |
+          set -euo pipefail; I="$W/inst$PREFIX"; O="$W/out/clamav-legacy"; mkdir -p "$O/bin" "$O/lib" "$O/etc"
+          cp -L "$I/bin/clamscan" "$I/bin/freshclam" "$O/bin/"
+          # the unrar module is opened by name at run time, not linked, so it isn't in any program's list below
+          cp -L "$I/lib/libclamunrar_iface.dylib" "$O/lib/libclamunrar_iface.dylib"
+          # copy every @rpath library the programs (and those libraries) ask for, under the name they ask for
+          # (a USB stick can't hold links, so each is one real file)
+          for pass in 1 2 3 4; do
+            for f in "$O"/bin/* "$O"/lib/*; do
+              otool -L "$f" | awk 'NR>1 && $1 ~ /^@rpath\//{sub("@rpath/","",$1); print $1}' | while read -r n; do
+                [ -e "$O/lib/$n" ] || cp -L "$I/lib/$n" "$O/lib/$n"; done
+            done
+          done
+          cp -RL "$I/etc/certs" "$O/etc/"
+          for f in "$O"/bin/* "$O"/lib/*; do strip -x "$f"; codesign -f -s - "$f"; done
+          printf '%s\n' "ClamAV $CLAMAV for Intel Macs, macOS $MACOSX_DEPLOYMENT_TARGET and newer." \
+            "Built from Cisco Talos' signed source by .github/workflows/clamav-legacy.yml, run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID ($GITHUB_SHA)." \
+            "Inside (static): OpenSSL $OPENSSL, libcurl $CURL, PCRE2 $PCRE2, json-c $JSONC, libxml2 $LIBXML2, $(rustc --version)." \
+            "From macOS itself: zlib, bzip2, iconv, libc++, CoreFoundation, Security." \
+            "Licences: ClamAV is GPLv2 (source: https://github.com/Cisco-Talos/clamav/releases/tag/clamav-$CLAMAV)." > "$O/BUILD-INFO.txt"
+          ls -la "$O/bin" "$O/lib" "$O/etc/certs"; du -sh "$O"
+          for f in "$O"/bin/* "$O"/lib/*; do echo "== $(basename "$f")"; otool -L "$f" | tail -n +2; done
+
+      - name: Check it runs on macOS 10.15 from anywhere
+        run: |
+          set -euo pipefail; O="$W/out/clamav-legacy"
+          python3 .github/scripts/macos-min.py --arch x86_64 --max 10.15 --need-rpath @executable_path/../lib "$O"
+          for f in "$O"/bin/* "$O"/lib/*; do
+            printf '%-28s macOS %s\n' "$(basename "$f")" "$(otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2; exit} /LC_VERSION_MIN_MACOSX/{v=1} v&&/version/{print $2; exit}')"
+          done
+          # nothing may point back at the build machine
+          for f in "$O"/bin/* "$O"/lib/*; do
+            if otool -L "$f" | tail -n +2 | grep -E '/Users/|/usr/local/|/opt/|/var/empty'; then echo "$f points at the build machine"; exit 1; fi; done
+
+      - name: Smoke test (copied elsewhere, build folders gone)
+        run: |
+          set -uo pipefail
+          mv "$D" "$D.gone"; mv "$W/ssl" "$W/ssl.gone"; mv "$W/inst" "$W/inst.gone"
+          T="$RUNNER_TEMP/some where/else"; mkdir -p "$T"; cp -R "$W/out/clamav-legacy" "$T/"; C="$T/clamav-legacy"
+          export CVD_CERTS_DIR="$C/etc/certs"
+          "$C/bin/clamscan" --version || { echo "clamscan won't start"; exit 1; }
+          "$C/bin/freshclam" --version || { echo "freshclam won't start"; exit 1; }
+          cd "$RUNNER_TEMP"; mkdir -p t db
+          printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > t/eicar.com
+          echo "an ordinary file" > t/clean.txt
+          (cd t && zip -q eicar.zip eicar.com)
+          echo "$(md5 -q t/eicar.com):$(stat -f %z t/eicar.com):Unbrick.Test.EICAR" > db/test.hdb
+          # 1. a tiny test database: finds the test file, and the same file inside a zip, and nothing in a clean file
+          "$C/bin/clamscan" --database=db t/eicar.com t/eicar.zip t/clean.txt | tee scan1.txt; rc=${PIPESTATUS[0]}
+          [ "$rc" = 1 ] && [ "$(grep -c 'Unbrick.Test.EICAR.UNOFFICIAL FOUND' scan1.txt)" = 2 ] && grep -q 'clean.txt: OK' scan1.txt \
+            || { echo "test database scan failed (exit $rc)"; exit 1; }
+          # 2. the unrar module loads from beside the program
+          "$C/bin/clamscan" --debug --database=db t/clean.txt 2>&1 | grep -i 'unrar' | tee unrar.txt
+          grep -qi 'support loaded from' unrar.txt || { echo "the unrar module did not load"; exit 1; }
+          # 3. real definitions: freshclam downloads today's daily.cvd (over TLS with the Mac's own certificates),
+          #    then clamscan checks its signature with etc/certs and finds the test file with Talos' own signature
+          mkdir -p cvd
+          printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\nExcludeDatabase main\nExcludeDatabase bytecode\n' "$PWD/cvd" > fc.conf
+          "$C/bin/freshclam" --config-file=fc.conf --stdout 2>&1 | tee fc.txt; rc=${PIPESTATUS[0]}
+          if grep -qiE 'dyld|Library not loaded|Symbol not found|Abort trap|Segmentation|certificate verify|SSL certificate' fc.txt || [ "$rc" -ge 128 ]; then
+            echo "freshclam is broken (exit $rc)"; exit 1; fi
+          if ls cvd/daily.c?d >/dev/null 2>&1; then
+            "$C/bin/clamscan" --database=cvd t/eicar.com t/clean.txt | tee scan2.txt; rc=${PIPESTATUS[0]}
+            [ "$rc" = 1 ] && grep -qE 'eicar.com: .*(Eicar|EICAR).* FOUND' scan2.txt || { echo "daily.cvd scan failed (exit $rc)"; exit 1; }
+            echo "daily.cvd: found the test file"
+          else
+            echo "::warning::freshclam could not download daily.cvd from this runner (exit $rc); the test-database scan passed"
+          fi
+
+      - name: Pack
+        run: |
+          set -euo pipefail; cd "$W/out"
+          COPYFILE_DISABLE=1 tar -czf "$GITHUB_WORKSPACE/clamav-legacy-macos-x86_64.tar.gz" clamav-legacy
+          cd "$GITHUB_WORKSPACE"; shasum -a 256 clamav-legacy-macos-x86_64.tar.gz | tee clamav-legacy-macos-x86_64.tar.gz.sha256
+          ls -la clamav-legacy-macos-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clamav-legacy-macos-x86_64
+          path: |
+            clamav-legacy-macos-x86_64.tar.gz
+            clamav-legacy-macos-x86_64.tar.gz.sha256
