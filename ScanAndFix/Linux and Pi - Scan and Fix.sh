@@ -54,3 +54,5 @@ if [ -n "$CLAM" ]; then
 else say_ "  ClamAV not installed (apt install clamav)"; fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"
+read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a
+[[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"

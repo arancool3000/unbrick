@@ -38,4 +38,6 @@ if [ -n "$CLAM" ]; then
 else say_ "  ClamAV not found on the stick"; fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"
+read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a
+[[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"
 read -r -p "Press Enter to close"

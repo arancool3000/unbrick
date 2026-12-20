@@ -7,3 +7,4 @@ Reports/*
 !Reports/.keep
 *.iso
 .DS_Store
+ai-keys.conf
