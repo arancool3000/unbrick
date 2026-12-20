@@ -62,6 +62,11 @@ else
     pk=$(echo "$BADF" | grep -o -E '\(from [^ ]+ package\)' | awk '{print $2}' | sort -u)
     say_ "  reinstalling: $(echo $pk)"
     apt-get install --reinstall -y $pk 2>&1 | tail -2 | tee -a "$REPORT"
+    # no internet? use the copies this stick stored when the computer was healthy (prepare.sh)
+    PD="$STICK/Prepared/$(hostname)/debs"
+    if [ -n "$(CHK)" ] && [ -d "$PD" ]; then
+      for x in $pk; do f=$(ls "$PD/${x}_"*.deb 2>/dev/null | head -1); [ -n "$f" ] && dpkg -i "$f" >/dev/null 2>&1 && say_ "  reinstalled $x offline from the stick"; done
+    fi
     left=$(CHK | wc -l); [ "$left" -eq 0 ] && say_ "  all system files match their packages again" || say_ "  $left files still differ (offline? apt needs the internet or a package cache)"
   fi
 fi
@@ -72,8 +77,8 @@ if [ -n "$(systemctl --failed --no-legend)" ] && ask "  Try restarting them?"; t
   for u in $(systemctl --failed --no-legend --plain | awk '{print $1}'); do
     systemctl reset-failed "$u"; systemctl restart "$u" 2>/dev/null; sleep 2
     if systemctl is-active -q "$u"; then say_ "  $u: running again"
-    else say_ "  $u: still failing. Its last log lines:"; journalctl -u "$u" -n 4 --no-pager 2>/dev/null | sed 's/^/    /' | tee -a "$REPORT"
-      if ask "  Disable $u so it stops failing at every startup?"; then systemctl disable "$u" 2>/dev/null; systemctl reset-failed "$u"; say_ "  $u disabled (re-enable: systemctl enable $u)"; fi
+    else say_ "  $u keeps crashing. Its last log lines:"; journalctl -u "$u" -n 4 --no-pager 2>/dev/null | sed 's/^/    /' | tee -a "$REPORT"
+      if ask "  Disable $u so it stops failing at every startup?"; then systemctl disable "$u" 2>/dev/null; systemctl reset-failed "$u"; say_ "  switched $u off: it only ever crashed (turn it back on: systemctl enable $u)"; fi
     fi
   done; fi
 
@@ -94,6 +99,11 @@ if [ -n "$CLAM" ]; then
   if grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then say_ "  WARNING: the virus scan could not run: $(grep -m1 -E 'Error|ERROR|Broken' "$QDIR/scan-errors.txt")"
   elif ! grep -q "FOUND:" "$REPORT"; then say_ "  nothing found"; fi
 else say_ "  no virus scanner for $(uname -m) on this stick"; fi
+
+say_ ""; say_ "[ransomware] Locked files"
+HOMES=$(getent passwd | awk -F: '$3>=500 && $3<60000 && $6 ~ /^\/home/ {print $6}')
+if [ "${MODE:-ask}" = scan ]; then python3 -c "import re,os,sys" && find $HOMES -type f \( -name "*.locked" -o -name "*.encrypted" \) 2>/dev/null | head -5 | sed 's/^/  locked: /' | tee -a "$REPORT"
+else python3 "$STICK/ScanAndFix/unlock.py" "$STICK" $HOMES 2>&1 | tee -a "$REPORT"; python3 "$STICK/ScanAndFix/canary.py" "$STICK" 2>&1 | tee -a "$REPORT"; fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"
 [ "${MODE:-ask}" = ask ] && read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a </dev/tty && [[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"

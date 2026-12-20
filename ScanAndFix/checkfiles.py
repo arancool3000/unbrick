@@ -24,6 +24,16 @@ conf = set()
 for c in glob.glob(f"{INFO}/*.conffiles"):
     conf.update(l.strip() for l in open(c, errors="replace") if l.strip())
 
+# Files another package has officially taken over ("diverted"): their original fingerprint no longer applies.
+# The diversions file is triplets of lines: the path, where the original went, and the package that took it.
+diverted = set()
+try:
+    lines = open("/var/lib/dpkg/diversions", errors="replace").read().splitlines()
+    for i in range(0, len(lines) - 2, 3):
+        diverted.add(lines[i]); diverted.add(lines[i + 1])
+except OSError:
+    pass
+
 bad = 0; checked = 0
 for sums in sorted(glob.glob(f"{INFO}/*.md5sums")):
     pkg = os.path.basename(sums)[:-8].split(":")[0]
@@ -31,7 +41,7 @@ for sums in sorted(glob.glob(f"{INFO}/*.md5sums")):
         parts = line.rstrip("\n").split("  ", 1)
         if len(parts) != 2: continue
         want, rel = parts; path = "/" + rel
-        if path in conf: continue
+        if path in conf or path in diverted: continue
         checked += 1
         if not os.path.lexists(path):
             print(f"debsums: missing file {path} (from {pkg} package)"); bad += 1

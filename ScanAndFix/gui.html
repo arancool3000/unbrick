@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Unbrick</title><link rel="icon" href="/logo.svg?t=__TOKEN__">
+<title>Unbrick</title><link rel="icon" href="/logo.png?t=__TOKEN__">
 <style>
 :root{--bg:#fff;--rail:#f7f7f8;--soft:#f2f2f3;--line:#ececee;--ink:#0d0d0d;--ink2:#5d5d63;--ink3:#9a9aa1;--link:#2a6fdb;--add:#16833a;--del:#c8312b;--warn:#a26200}
 @media (prefers-color-scheme:dark){:root{--bg:#181818;--rail:#141414;--soft:#232324;--line:#2a2a2c;--ink:#ececec;--ink2:#a6a6ad;--ink3:#6f6f76;--link:#6ea2ff;--add:#4cc27a;--del:#ff6e66;--warn:#e0a13e}}
@@ -84,7 +84,7 @@ input:focus{border-color:var(--ink3)}
 
 <div class="app">
   <nav class="rail">
-    <img src="/logo.svg?t=__TOKEN__" alt="Unbrick">
+    <img src="/logo.png?t=__TOKEN__" alt="Unbrick">
     <button class="rb on" data-v="home" data-tip="This computer"><svg class="i"><use href="#i-home"/></svg></button>
     <button class="rb" data-v="repair" data-tip="Repair"><svg class="i"><use href="#i-fix"/></svg></button>
     <button class="rb win-only" data-v="ransom" data-tip="Ransomware"><svg class="i"><use href="#i-lock"/></svg></button>
@@ -115,6 +115,7 @@ input:focus{border-color:var(--ink3)}
       <h1>Repair</h1><p class="sub">Disk, system files, services, crash history, network, viruses.</p>
       <div class="tool"><div class="h"><b>Repair</b><button class="pill dark" onclick="go('auto')">Run</button></div><p>Safe fixes run without asking. Flagged files go to quarantine first.</p></div>
       <div class="tool"><div class="h"><b>Check only</b><button class="pill" onclick="go('scan')">Run</button></div><p>Report only. Nothing is changed.</p></div>
+      <div class="tool nix-only"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer and fixes damage the moment it happens: deleted or changed system files, viruses, locked files, crashing services, disk errors.</p></div>
       <div class="tool win-only"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian')">Install</button></div><p>Stays on this PC: Defender hardened, ransomware tripwire, Vault copies on the stick.</p></div>
     </div>
     <div class="page view hide" data-v="ransom" data-t="Ransomware">
@@ -159,7 +160,7 @@ let left=10, timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#se
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) stopCount(); },{once:true});
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
-  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives'};
+  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen'};
 let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[];
 const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 function ev(html,cls=''){const d=document.createElement('div'); d.className='ev '+cls; d.innerHTML=html; q('#feed').append(d); q('#feed').scrollTop=1e9; return d;}
@@ -187,12 +188,14 @@ async function go(action,extra={}){
 function line(t){
   const s=t.trim(); if(narrate(s)) return; raw.push(t); let m;
   if((m=s.match(/^\[(\d+)\/(\d+)\]\s*(.*)$/))){ closeStep(); cur={verb:m[3],t:Date.now(),note:'',el:ev(`<b>${esc(m[3])}</b>`,'now')}; return; }
-  if((m=s.match(/^\[(extra|guardian|ransomware|pop-ups)\]\s*(.*)$/))){ closeStep(); cur={verb:m[2],t:Date.now(),note:'',el:ev(`<b>${esc(m[2])}</b>`,'now')}; return; }
+  if((m=s.match(/^\[(extra|guardian|ransomware|pop-ups)\]\s*(.*)$/))||(m=s.match(/^\[(\d)\/4\]\s*(.*)$/))){ closeStep(); cur={verb:m[2],t:Date.now(),note:'',el:ev(`<b>${esc(m[2])}</b>`,'now')}; return; }
   const add=(cls,txt,k)=>{tally[k]++; ev(`<span class="${cls}">${esc(txt)}</span>`);};
   if(/FOUND:/.test(s)) add('no',s.replace(/^FOUND:\s*/,'Flagged '),'found');
   else if(/reinstalling: (.*)/.test(s)) add('ok','Reinstalled '+s.split(': ')[1],'fixed');
-  else if(/(repaired|running again|all system files match|Healed|restored|locked in quarantine|BROKEN:|decrypted \d+)/i.test(s)) add('ok',s.replace(/\s*\(.*?\)\s*$/,''),'fixed');
-  else if(/(still failing|WARNING|ALERT|disabled|incomplete|still differ|under-voltage|no internet)/i.test(s)) add('wa',s,'warn');
+  else if(/^\d\d:\d\d:\d\d FIXED/.test(s)) add('ok',s.replace(/^(\S+) FIXED /,'$1 '),'fixed');
+  else if(/^\d\d:\d\d:\d\d (WARNING|ALERT)/.test(s)) add(/ALERT/.test(s)?'no':'wa',s.replace(/^(\S+) (WARNING|ALERT) /,'$1 '),/ALERT/.test(s)?'found':'warn');
+  else if(/(repaired|running again|all system files match|Healed|restored|locked in quarantine|BROKEN:|decrypted \d+|^unlocked '|files unlocked|switched .* off)/i.test(s)) add('ok',s.replace(/\s*\(.*?\)\s*$/,''),'fixed');
+  else if(/(keeps crashing|WARNING|ALERT|incomplete|still differ|under-voltage|no internet|could not unlock)/i.test(s)) add('wa',s,'warn');
   else if(cur && /(debsums: (missing|changed) file|EXT4-fs error)/.test(s)) cur.note='problems found';
 }
 
@@ -209,6 +212,7 @@ function narrate(s){
   if((m=s.match(/^\[\[pass (\d+)\]\]$/))){ if(m[1]==='1') voice(PICK([`Hello, ${pcName}. Let's have a look.`,`Right then, ${pcName}. Let's see what's going on.`])); else voice('Going round again.'); return true; }
   if((m=s.match(/^\[\[pass-result (\d+) (\d+)\]\]$/))){ const n=+m[2]; if(!n) voice(PICK(['Nothing wrong. Nice.','All clear. Carry on.'])); else voice(n>4?`That was ${n} things. Checking they stay fixed.`:'Fixed. Making sure it stays that way.'); return true; }
   if(s==='[[verify]]') return true;
+  if(s==='[[prepare]]'){ voice("Healthy. While it's calm, I'm packing what a future rescue would need."); return true; }
   if((m=s.match(/^\[\[verify-result (\d+)\]\]$/))){ voice(+m[1]?'Hm. Some of that came back. Not having it.':'Phew. All good now.'); return true; }
   if(s==='[[finished]]'){ if(tally.found+tally.warn>0 && /came back/.test(q('.voice')?q('.voice').textContent:'')) voice("That's as far as it's safe to go. The rest is in the report."); return true; }
   if(/FOUND:/.test(s) && !seenProblem++) voice(PICK(["Oh dear. Found something that shouldn't be here.",'Well, that shouldn\'t be there.']));

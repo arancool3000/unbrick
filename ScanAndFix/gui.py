@@ -39,6 +39,7 @@ def build(action, p):
     if action == "heal":    return sh("protect-heal.sh", "heal", p.get("folder", ""))
     if action == "recover":
         return sh("recover.sh", env={"RS_DEV": p.get("drive", ""), "RS_QUERY": p.get("query", ""), "RS_TYPES": p.get("types", "")})
+    if action == "live" and OS == "Linux": return [sys.executable if not getattr(sys, "frozen", False) else "python3", os.path.join(HERE, "live.py"), STICK], None, None
     if action == "activerepair": return sh("activerepair.sh", p.get("what", "status"), p.get("dest", ""))
     if action == "migrate":
         if p.get("confirm") != "MIGRATE": return None
@@ -59,7 +60,7 @@ def build(action, p):
 import re
 # a line that means "something is still wrong" (the same words the scan scripts print)
 # (old kernel-log lines are history, not a live problem, so they don't count: an unfinished disk repair does)
-PROBLEM = re.compile(r"FOUND:|changed file|missing file|still failing|repair incomplete|WARNING: the virus scan|unpacked but not yet configured|could not restart|still differ", re.I)
+PROBLEM = re.compile(r"FOUND:|changed file|missing file|could not unlock|repair incomplete|WARNING: the virus scan|unpacked but not yet configured|could not restart|still differ", re.I)
 
 def run_once(job, cmd, env, stdin):
     q = JOBS[job]["q"]; e = dict(os.environ, **(env or {})); problems = 0
@@ -85,7 +86,7 @@ def run(job, cmd, env, stdin, action=""):
     q = JOBS[job]["q"]
     if action != "auto":
         rc, _ = run_once(job, cmd, env, stdin); JOBS[job].update(done=True, rc=rc); q.put(None); return
-    rc = 0
+    rc = 0; found = still = 1
     for n in range(1, 4):
         q.put(f"[[pass {n}]]")
         rc, found = run_once(job, cmd, env, stdin)
@@ -97,6 +98,10 @@ def run(job, cmd, env, stdin, action=""):
         rc, still = run_once(job, vcmd, venv, None)
         q.put(f"[[verify-result {still}]]")
         if still == 0: break
+    # healthy now? use the moment to store what a future disaster would need (Linux/Pi for now)
+    if not JOBS[job].get("stopped") and OS == "Linux" and (found == 0 or still == 0):
+        q.put("[[prepare]]")
+        run_once(job, ["bash", os.path.join(HERE, "prepare.sh")], env, None)
     q.put("[[finished]]")
     JOBS[job].update(done=True, rc=rc); q.put(None)
 
@@ -194,8 +199,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.ok(json.dumps(drives()))
         elif u.path == "/info":
             self.ok(json.dumps(facts()))
-        elif u.path == "/logo.svg":
-            self.ok(open(os.path.join(STICK, "brand", "unbrick-mark.svg"), "rb").read(), "image/svg+xml")
+        elif u.path in ("/logo.svg", "/logo.png"):
+            self.ok(open(os.path.join(STICK, "brand", "unbrick-icon-1024.png"), "rb").read(), "image/png")
         elif u.path == "/reports":
             d = os.path.join(STICK, "Reports"); fs = sorted((f for f in os.listdir(d) if f.endswith(".txt")), reverse=True) if os.path.isdir(d) else []
             self.ok(json.dumps(fs[:30]))
