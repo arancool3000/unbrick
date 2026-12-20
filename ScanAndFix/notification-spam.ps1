@@ -1,32 +1,101 @@
 # Fake "virus found!" pop-ups (Windows). These come from websites that were allowed to send browser
 # notifications, not from real malware, which is why antivirus ignores them. This lists every site allowed
-# to notify in Chrome, Edge, Brave and Firefox, flags suspicious ones, and removes them.
-param([ValidateSet('auto','scan','ask')][string]$Mode = 'ask', [string]$Report = "$env:TEMP\notification-spam.txt")
-function Say($t) { Write-Host $t; Add-Content -Path $Report -Value $t }
-$bad = 'virus|antivir|clean|secur|protect|alert|warn|scan|defend|fix|prize|win|captcha|robot|allow|push|notif|click|news-|\.top$|\.xyz$|\.icu$|\.buzz$|\.click$|\.monster$'
+# to notify in Chrome, Edge and Brave (every user on this PC), flags suspicious ones and removes them:
+#   auto : removes only the suspicious sites, and only from browsers that are closed
+#   ask  : asks first (and asks before closing an open browser)
+#   scan : lists only
+# Each browser settings file is backed up next to itself before it is changed.
+param([string]$Mode = 'ask', [string]$Report)
+$ErrorActionPreference = 'Stop'
+$Mode = "$Mode".Trim().ToLower(); if ($Mode -notin 'auto', 'scan', 'ask') { $Mode = 'ask' }
+if (-not $Report) { $Report = Join-Path $env:TEMP 'unbrick-notification-spam.txt' }
+function Say([string]$t) { Write-Host $t; try { Add-Content -LiteralPath $Report -Value $t -Encoding UTF8 } catch {} }
+function Now { Get-Date -Format 'HH:mm:ss' }
+function Ask([string]$q) {
+  if ($Mode -ne 'ask' -or [Console]::IsInputRedirected) { return $false }
+  try { return ((Read-Host "  $q [y/N]") -match '^\s*[yY]') } catch { return $false }
+}
+
+$bad = 'virus|antivir|clean|secur|protect|alert|warn|scan|defend|fix|prize|win|captcha|robot|allow|push|notif|click|news-|\.top\b|\.xyz\b|\.icu\b|\.buzz\b|\.click\b|\.monster\b'
 Say "`n[pop-ups] Sites allowed to send notifications"
-$chromium = @{ Chrome = "$env:LOCALAPPDATA\Google\Chrome\User Data"; Edge = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"; Brave = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data" }
-$found = 0
-foreach ($b in $chromium.Keys) {
-  Get-ChildItem $chromium[$b] -Filter Preferences -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object {
-    $p = $_.FullName; $j = Get-Content $p -Raw | ConvertFrom-Json
-    $n = $j.profile.content_settings.exceptions.notifications
-    if (-not $n) { return }
-    $allowed = $n.PSObject.Properties | Where-Object { $_.Value.setting -eq 1 }
-    foreach ($s in $allowed) { $found++; $flag = if ($s.Name -match $bad) { '  <-- looks like a scam' } else { '' }; Say "  ${b}: $($s.Name)$flag" }
-    if ($allowed -and $Mode -ne 'scan') {
-      $go = if ($Mode -eq 'auto') { $true } else { (Read-Host "  Block ALL these sites from sending $b notifications? [y/N]") -match '^[yY]' }
-      if ($go) {
-        Get-Process ($b -replace 'Chrome','chrome' -replace 'Edge','msedge' -replace 'Brave','brave') -ErrorAction SilentlyContinue | Stop-Process -Force
-        Copy-Item $p "$p.bak-repairstick"
-        foreach ($s in $allowed) { $n.PSObject.Properties.Remove($s.Name) }
-        $j | ConvertTo-Json -Depth 100 -Compress | Set-Content $p -Encoding UTF8
-        Say "  removed (backup: $p.bak-repairstick)"
+try {
+  Add-Type -AssemblyName System.Web.Extensions
+  $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+  $js.MaxJsonLength = [int]::MaxValue; $js.RecursionLimit = 1000
+} catch { Say "  This check could not run on this PC (a Windows component is missing), so it was skipped."; return }
+
+$browsers = @(
+  @{ Name = 'Chrome'; Dir = 'AppData\Local\Google\Chrome\User Data'; Proc = 'chrome' },
+  @{ Name = 'Edge';   Dir = 'AppData\Local\Microsoft\Edge\User Data'; Proc = 'msedge' },
+  @{ Name = 'Brave';  Dir = 'AppData\Local\BraveSoftware\Brave-Browser\User Data'; Proc = 'brave' }
+)
+$homes = @(Get-ChildItem -LiteralPath "$env:SystemDrive\Users" -Directory -Force -ErrorAction SilentlyContinue |
+           Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+$found = 0; $removed = 0
+
+foreach ($b in $browsers) {
+  foreach ($h in $homes) {
+    $root = Join-Path $h.FullName $b.Dir
+    if (-not (Test-Path -LiteralPath $root)) { continue }
+    foreach ($pf in @(Get-ChildItem -LiteralPath $root -Filter 'Preferences' -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)) {
+      try {
+        $p = $pf.FullName
+        $j = $js.DeserializeObject([IO.File]::ReadAllText($p))
+        $n = $null
+        try { $n = $j['profile']['content_settings']['exceptions']['notifications'] } catch {}
+        if (-not $n -or $n.Count -eq 0) { continue }
+        $allowed = @($n.Keys | Where-Object { try { [int]$n[$_]['setting'] -eq 1 } catch { $false } })
+        if (-not $allowed) { continue }
+        $scam = @($allowed | Where-Object { $_ -match $bad })
+        foreach ($s in $allowed) { $found++; Say ("  {0}: {1}{2}" -f $b.Name, ($s -replace ',\*$', ''), $(if ($s -match $bad) { '  <-- looks like a scam' } else { '' })) }
+        if ($Mode -eq 'scan') { continue }
+
+        # what to remove: auto = only the scam-looking ones; ask = the scam ones, then optionally the rest
+        $drop = @()
+        if ($Mode -eq 'auto') { $drop = $scam }
+        else {
+          if ($scam -and (Ask "Stop the $($scam.Count) suspicious site(s) above from sending $($b.Name) pop-ups?")) { $drop += $scam }
+          $rest = @($allowed | Where-Object { $_ -notin $scam })
+          if ($rest -and (Ask "Also remove the other $($rest.Count) site(s)? (they can ask again; say no if you want their notifications)")) { $drop += $rest }
+        }
+        if (-not $drop) { continue }
+
+        # the browser rewrites this file when it closes, so it must be closed first
+        $running = @(Get-Process -Name $b.Proc -ErrorAction SilentlyContinue)
+        if ($running) {
+          if ($Mode -eq 'auto') { Say "  $($b.Name) is open, so its settings were left alone. Close it and run this again to remove the suspicious sites."; continue }
+          if (-not (Ask "$($b.Name) is open and must be closed to do this. Close it now? (it reopens your tabs next time)")) { Say "  left unchanged"; continue }
+          foreach ($pr in $running) { try { [void]$pr.CloseMainWindow() } catch {} }
+          Start-Sleep -Seconds 5
+          Get-Process -Name $b.Proc -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Kill() } catch {} }
+          Start-Sleep -Seconds 2
+          $j = $js.DeserializeObject([IO.File]::ReadAllText($p)); $n = $j['profile']['content_settings']['exceptions']['notifications']
+        }
+
+        $bak = "$p.bak-unbrick-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        Copy-Item -LiteralPath $p -Destination $bak -Force
+        foreach ($s in $drop) { if ($n.ContainsKey($s)) { [void]$n.Remove($s) } }
+        $text = $js.Serialize($j)
+        [void]$js.DeserializeObject($text)   # must read back cleanly before it replaces anything
+        [IO.File]::WriteAllText($p, $text, (New-Object System.Text.UTF8Encoding $false))   # no BOM: browsers expect plain UTF-8
+        $removed += $drop.Count
+        Say "  $(Now) FIXED removed $($drop.Count) site(s) from $($b.Name) notifications (backup: $(Split-Path $bak -Leaf))"
+      } catch {
+        Say "  could not read or change one $($b.Name) profile's settings, so it was left as it was."
       }
     }
   }
 }
-Get-ChildItem "$env:APPDATA\Mozilla\Firefox\Profiles" -Filter permissions.sqlite -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-  Say "  Firefox: open Settings > Privacy & Security > Permissions > Notifications > Settings and remove the sites."; $found++ }
+
+$ff = @($homes | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'AppData\Roaming\Mozilla\Firefox\Profiles') -Filter permissions.sqlite -Recurse -ErrorAction SilentlyContinue })
+foreach ($f in $ff) {
+  $has = $false
+  try {
+    $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $buf = New-Object byte[] ([math]::Min($fs.Length, 20MB)); [void]$fs.Read($buf, 0, $buf.Length) } finally { $fs.Close() }
+    $has = [Text.Encoding]::ASCII.GetString($buf).Contains('desktop-notification')
+  } catch { $has = $true }
+  if ($has) { $found++; Say "  Firefox: some sites may send notifications. Open Settings > Privacy & Security > Permissions > Notifications > Settings and remove any you don't know." ; break }
+}
 if ($found -eq 0) { Say "  none: no website can send pop-ups" }
 Say "  Tip: when a site asks 'Allow notifications?', choose Block. Real antivirus warnings never come from a website."
