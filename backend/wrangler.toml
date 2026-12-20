@@ -1,0 +1,29 @@
+# Unbrick community server. Nothing is created until the maintainer follows DEPLOY.md.
+name = "unbrick-community"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Rate limits use the Cache API, which only works on a custom domain or route (not on *.workers.dev).
+# DEPLOY.md step 6 explains how to add one.
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "unbrick-community"
+database_id = "00000000-0000-0000-0000-000000000000"   # placeholder: replace with the id from `wrangler d1 create`
+
+[triggers]
+crons = ["17 */6 * * *"]   # decide and sign a new blocklist every 6 hours
+
+[vars]
+MIN_STICKS = "3"          # a hash is listed only when this many different sticks reported it ...
+MIN_NETS = "2"            # ... from at least this many different /16 networks ...
+MIN_AGE_HOURS = "12"      # ... and the first report is at least this old (slows down list poisoning)
+RETENTION_DAYS = "180"    # reports older than this are deleted
+MAX_ENTRIES = "8000"      # newest entries kept in the signed list (D1 row size)
+REPORTS_PER_HOUR = "20"   # per network address, per data centre
+READS_PER_HOUR = "120"
+AUTO_LIST = "0"           # "0": a hash also needs MalwareBazaar (MB_API_KEY) or a maintainer 'block'.
+                          # "1": community votes alone list it (easy to fake with made-up stick numbers).
+
+# Secrets (never in this file):  wrangler secret put NET_SALT | SIGNING_KEY | MB_API_KEY (optional)
