@@ -2,103 +2,173 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Repair Stick</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#e2e5ea;--accent:#1f6feb;--ok:#1a7f37;--warn:#b35900;--bad:#c62828;--term:#0f1115;--termink:#d7dde6}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1014;--card:#161a20;--ink:#e8ebf0;--mute:#9aa3b1;--line:#262c35;--accent:#4c8dff;--ok:#3fb950;--warn:#e3a008;--bad:#f85149;--term:#07090c;--termink:#cfd6e0}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{display:flex;align-items:center;gap:12px;padding:18px 24px;border-bottom:1px solid var(--line);background:var(--card)}
-header h1{font-size:19px;margin:0}header .os{margin-left:auto;color:var(--mute);font-size:13px}
-main{max-width:1100px;margin:0 auto;padding:20px 16px 40px}
-.count{display:flex;align-items:center;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px}
-.ring{width:64px;height:64px;flex:none;position:relative}.ring svg{transform:rotate(-90deg)}.ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:22px}
-.count p{margin:0;flex:1}.count p small{display:block;color:var(--mute)}
-button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:9px 14px;cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.5;cursor:default}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}
-.tile h3{margin:0;font-size:15px}.tile p{margin:0;color:var(--mute);font-size:13px;flex:1}
-.tile input{font:inherit;width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-.tile .row{display:flex;gap:6px;flex-wrap:wrap}.hide{display:none}
-#runner{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:18px;overflow:hidden}
-#runner .bar{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
-#runner .bar strong{flex:1}.prog{height:4px;background:var(--line)}.prog i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
-.steps{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px}.steps span{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--bg);border:1px solid var(--line);color:var(--mute)}
-.steps span.on{border-color:var(--accent);color:var(--accent)}.steps span.done{border-color:var(--ok);color:var(--ok)}
-pre{margin:0;background:var(--term);color:var(--termink);padding:12px 14px;height:340px;overflow:auto;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}
-.l-ok{color:#56d364}.l-warn{color:#e3b341}.l-bad{color:#ff7b72}.l-head{color:#79c0ff;font-weight:600}
-.status{font-size:13px;padding:3px 10px;border-radius:99px;border:1px solid var(--line)}.status.ok{color:var(--ok);border-color:var(--ok)}.status.bad{color:var(--bad);border-color:var(--bad)}
-h2{font-size:14px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em;margin:22px 0 10px}
-#reports a{display:block;color:var(--accent);text-decoration:none;padding:4px 0;font-size:13px}
-@media (max-width:600px){header{padding:14px 16px}.count{flex-wrap:wrap}}
+:root{
+  --ink:#111418;--ink2:#4a525e;--ink3:#7a8390;
+  --glass:rgba(255,255,255,.55);--glass2:rgba(255,255,255,.32);--edge:rgba(255,255,255,.75);--hair:rgba(17,20,24,.08);
+  --accent:#0f6e6a;--accent-ink:#fff;--ok:#167a43;--warn:#a15c00;--bad:#b4232a;
+  --console:rgba(12,16,20,.82);--console-ink:#d9e1e8;
+  --r-xl:30px;--r-lg:22px;--r-md:16px;--r-sm:12px;
+  --shadow:0 1px 0 rgba(255,255,255,.6) inset,0 20px 50px -20px rgba(20,40,60,.25),0 2px 6px rgba(20,40,60,.06);
+}
+@media (prefers-color-scheme:dark){:root{
+  --ink:#eef1f4;--ink2:#b3bcc7;--ink3:#7f8a97;
+  --glass:rgba(32,38,46,.55);--glass2:rgba(40,47,56,.35);--edge:rgba(255,255,255,.12);--hair:rgba(255,255,255,.07);
+  --accent:#4fc6bd;--accent-ink:#06201e;--ok:#4cc38a;--warn:#e0a43a;--bad:#ff6b6b;
+  --console:rgba(5,8,11,.7);
+  --shadow:0 1px 0 rgba(255,255,255,.08) inset,0 24px 60px -24px rgba(0,0,0,.7)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable","Segoe UI",Inter,Roboto,sans-serif;-webkit-font-smoothing:antialiased;
+  background:#dfe6ea;overflow-x:hidden}
+@media (prefers-color-scheme:dark){body{background:#0b0f13}}
+/* the colour field behind the glass */
+.field{position:fixed;inset:-20vmax;z-index:-1;filter:blur(70px) saturate(130%);opacity:.9}
+.field i{position:absolute;border-radius:50%}
+.field i:nth-child(1){width:55vmax;height:55vmax;left:5%;top:0;background:#9fd8cf}
+.field i:nth-child(2){width:45vmax;height:45vmax;right:0;top:10%;background:#c9d6f2}
+.field i:nth-child(3){width:50vmax;height:50vmax;left:30%;bottom:-10%;background:#f1dcc4}
+@media (prefers-color-scheme:dark){.field{opacity:.5}.field i:nth-child(1){background:#0f4f4b}.field i:nth-child(2){background:#1d2c4f}.field i:nth-child(3){background:#3d2c1f}}
+.glass{background:var(--glass);border:1px solid var(--edge);border-radius:var(--r-lg);box-shadow:var(--shadow);
+  -webkit-backdrop-filter:blur(28px) saturate(170%);backdrop-filter:blur(28px) saturate(170%)}
+.wrap{max-width:1040px;margin:0 auto;padding:22px 20px 60px}
+header{display:flex;align-items:center;gap:14px;padding:10px 12px 10px 18px;border-radius:999px;margin-bottom:22px}
+.mark{width:30px;height:30px;border-radius:10px;background:var(--accent);display:grid;place-items:center;color:var(--accent-ink)}
+header h1{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0}
+header .host{margin-left:auto;font-size:13px;color:var(--ink3)}
+.pill{font:inherit;font-size:14px;font-weight:550;border:1px solid var(--edge);background:var(--glass2);color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer;
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);transition:transform .15s,background .15s}
+.pill:hover{background:var(--glass)}.pill:active{transform:scale(.97)}
+.pill.go{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.pill:disabled{opacity:.45;cursor:default}
+/* full-screen countdown */
+.overlay{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;
+  background:rgba(235,241,244,.35);-webkit-backdrop-filter:blur(40px) saturate(180%);backdrop-filter:blur(40px) saturate(180%);animation:fade .4s ease}
+@media (prefers-color-scheme:dark){.overlay{background:rgba(8,11,14,.45)}}
+.overlay .field{z-index:-1}
+.ring{position:relative}.ring svg{transform:rotate(-90deg);display:block}
+.ring.big{width:220px;height:220px;margin-bottom:10px;filter:drop-shadow(0 18px 40px rgba(15,110,106,.25))}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:84px;font-weight:300;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+#arc{transition:stroke-dashoffset 1s linear}
+.overlay h2{margin:0;font-size:clamp(22px,3.4vw,32px);font-weight:650;letter-spacing:-.02em}
+.overlay p{margin:0;color:var(--ink2);max-width:44ch}
+.overlay .acts{display:flex;gap:10px;margin-top:10px}.overlay .acts .pill{padding:12px 22px;font-size:15px}
+.overlay small{color:var(--ink3);font-size:12.5px;margin-top:6px}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+/* console */
+#runner{border-radius:var(--r-xl);overflow:hidden;margin-bottom:22px}
+#runner .top{display:flex;align-items:center;gap:12px;padding:16px 18px 12px}
+#runner .top strong{font-size:16px;font-weight:650;flex:1;letter-spacing:-.01em}
+.state{font-size:12.5px;font-weight:600;padding:4px 11px;border-radius:999px;background:var(--glass2);border:1px solid var(--edge);color:var(--ink2)}
+.state.ok{color:var(--ok)}.state.bad{color:var(--bad)}
+.track{height:5px;margin:0 18px;border-radius:99px;background:var(--hair);overflow:hidden}.track i{display:block;height:100%;width:0;border-radius:99px;background:var(--accent);transition:width .4s cubic-bezier(.2,.8,.2,1)}
+.steps{display:flex;flex-wrap:wrap;gap:6px;padding:12px 18px}
+.steps span{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--ink3);border:1px solid var(--hair)}
+.steps span.on{color:var(--accent);border-color:currentColor}.steps span.done{color:var(--ok);border-color:transparent;background:var(--glass2)}
+pre{margin:0 10px 10px;border-radius:var(--r-md);background:var(--console);color:var(--console-ink);padding:14px 16px;height:360px;overflow:auto;
+  font:12.5px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap}
+.l-ok{color:#6ee7a8}.l-warn{color:#f5c26b}.l-bad{color:#ff8f8f}.l-head{color:#9ccfff;font-weight:600;margin-top:6px}
+/* sections */
+.sec{display:grid;grid-template-columns:180px 1fr;gap:18px;margin-top:30px}
+.sec > h3{margin:14px 0 0;font-size:13px;font-weight:600;color:var(--ink3)}
+.list{border-radius:var(--r-xl);padding:6px}
+.row{display:grid;grid-template-columns:40px 1fr auto;gap:14px;align-items:center;padding:14px 14px;border-radius:var(--r-lg)}
+.row + .row{border-top:1px solid var(--hair);border-radius:0}
+.row:hover{background:var(--glass2)}
+.ico{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:var(--glass2);border:1px solid var(--edge);color:var(--accent)}
+.ico svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.row b{font-weight:600;display:block;letter-spacing:-.005em}.row small{color:var(--ink2);font-size:13.5px}
+.row .btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.row .fields{grid-column:2/4;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-top:2px}
+input{font:inherit;font-size:14px;width:100%;padding:10px 14px;border-radius:var(--r-sm);border:1px solid var(--hair);background:var(--glass2);color:var(--ink);outline:none}
+input:focus{border-color:var(--accent)}
+#reports a{display:block;color:var(--ink2);text-decoration:none;padding:9px 14px;font-size:13.5px;border-radius:var(--r-sm)}
+#reports a:hover{background:var(--glass2);color:var(--ink)}
+.hide{display:none!important}
+@media (max-width:720px){.hero{grid-template-columns:auto 1fr}.hero .acts{grid-column:1/3}.sec{grid-template-columns:1fr;gap:8px}.row{grid-template-columns:40px 1fr}.row .btns{grid-column:2}.row .fields{grid-column:1/3}header .host{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<header><h1>🛟 Repair Stick</h1><span class="os">This computer: <b id="os">__OS__</b></span><button onclick="quit()">Quit</button></header>
-<main>
-<section class="count" id="count">
-  <div class="ring"><svg width="64" height="64"><circle cx="32" cy="32" r="28" fill="none" stroke="var(--line)" stroke-width="6"/><circle id="arc" cx="32" cy="32" r="28" fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" stroke-dasharray="176" stroke-dashoffset="0"/></svg><b id="secs">10</b></div>
-  <p><strong>Automatic repair starts in <span id="secs2">10</span> seconds.</strong><small>Safe fixes only. Viruses are locked in quarantine. Nothing risky happens without asking.</small></p>
-  <button onclick="stopCount()">Stop, let me choose</button><button class="primary" onclick="stopCount();go('auto')">Start now</button>
+<div class="field"><i></i><i></i><i></i></div>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-5 4 10 2-5h6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.2 3 7.4 7 9 4-1.6 7-4.8 7-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><rect x="3" y="6" width="7" height="12" rx="2"/><rect x="14" y="6" width="7" height="12" rx="2"/><path d="M10 12h4m-2-2 2 2-2 2"/></symbol>
+</svg>
+<div class="wrap">
+<header class="glass"><div class="mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg></div>
+  <h1>Repair Stick</h1><span class="host">This computer · <b id="os">__OS__</b></span><button class="pill" onclick="quit()">Close</button></header>
+
+<section class="overlay" id="count">
+  <div class="field"><i></i><i></i><i></i></div>
+  <div class="ring big"><svg width="220" height="220" viewBox="0 0 84 84"><circle cx="42" cy="42" r="37" fill="none" stroke="var(--hair)" stroke-width="4"/><circle id="arc" cx="42" cy="42" r="37" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-dasharray="232.5" stroke-dashoffset="0"/></svg><b id="secs">10</b></div>
+  <h2>Repairing this computer in <span id="secs2">10</span> seconds</h2>
+  <p>Safe fixes only. Anything suspicious is locked away, and nothing risky happens without asking you.</p>
+  <div class="acts"><button class="pill" onclick="stopCount()">Let me choose</button><button class="pill go" onclick="stopCount();go('auto')">Start now</button></div>
+  <small>Press any key to stop</small>
 </section>
 
-<section id="runner" class="hide">
-  <div class="bar"><strong id="rtitle">Working…</strong><span id="rstatus" class="status">running</span><button id="stopbtn" onclick="stopJob()">Stop</button></div>
-  <div class="prog"><i id="pbar"></i></div>
-  <div class="steps" id="steps"></div>
-  <pre id="out"></pre>
+<section id="runner" class="glass hide">
+  <div class="top"><strong id="rtitle">Working</strong><span id="rstatus" class="state">running</span><button class="pill" id="stopbtn" onclick="stopJob()">Stop</button></div>
+  <div class="track"><i id="pbar"></i></div><div class="steps" id="steps"></div><pre id="out"></pre>
 </section>
 
-<h2>Fix</h2>
-<div class="grid">
-  <div class="tile"><h3>🩺 Fix everything</h3><p>Disk, system files, services, crashes, network, viruses. Safe fixes run by themselves.</p><button class="primary" onclick="go('auto')">Fix automatically</button></div>
-  <div class="tile"><h3>🔍 Scan only</h3><p>Check everything and write a report. Changes nothing.</p><button onclick="go('scan')">Scan</button></div>
-  <div class="tile win-only"><h3>🛡️ Install Guardian</h3><p>Stays on this PC: hardened Defender, ransomware tripwire, reference copies in the Vault.</p><button onclick="go('guardian')">Install</button></div>
-  <div class="tile win-only"><h3>🔒 Ransomware check</h3><p>Looks for encrypted files and ransom notes, and lists every way to get files back.</p><button onclick="go('ransomware')">Check</button></div>
-</div>
+<div class="sec"><h3>Repair</h3><div class="list glass">
+  <div class="row"><span class="ico"><svg><use href="#i-pulse"/></svg></span><div><b>Fix everything</b><small>Disk, system files, services, crashes, network and viruses.</small></div><div class="btns"><button class="pill go" onclick="go('auto')">Fix</button></div></div>
+  <div class="row"><span class="ico"><svg><use href="#i-search"/></svg></span><div><b>Check only</b><small>Writes a report. Changes nothing.</small></div><div class="btns"><button class="pill" onclick="go('scan')">Check</button></div></div>
+  <div class="row win-only"><span class="ico"><svg><use href="#i-shield"/></svg></span><div><b>Guardian</b><small>Stays on this PC: hardened Defender, ransomware tripwire, Vault copies.</small></div><div class="btns"><button class="pill" onclick="go('guardian')">Install</button></div></div>
+  <div class="row win-only"><span class="ico"><svg><use href="#i-lock"/></svg></span><div><b>Ransomware check</b><small>Finds encrypted files and every way to get them back.</small></div><div class="btns"><button class="pill" onclick="go('ransomware')">Check</button></div></div>
+</div></div>
 
-<h2>Files</h2>
-<div class="grid">
-  <div class="tile"><h3>♻️ Recover deleted files</h3><p>Type what you're looking for. Typos and word order don't matter.</p>
-    <input id="rdrive" placeholder="Drive, e.g. /dev/disk4"><input id="rquery" placeholder="Name, folder or words inside"><input id="rtypes" placeholder="Types (optional): jpg docx pdf">
-    <div class="row"><button onclick="go('disks')">List drives</button><button class="primary" onclick="go('recover',{drive:v('rdrive'),query:v('rquery'),types:v('rtypes')})">Recover</button></div></div>
-  <div class="tile"><h3>🧬 Protect / heal a folder</h3><p>Protect while healthy; heal later without internet, even if contents get scrambled.</p>
-    <input id="pfolder" placeholder="Folder, e.g. /home/Aran">
-    <div class="row"><button onclick="go('protect',{folder:v('pfolder')})">Protect</button><button class="primary" onclick="go('heal',{folder:v('pfolder')})">Heal</button></div></div>
-  <div class="tile"><h3>🔓 Decrypt ransomware files</h3><p>Compares an encrypted file with its Vault original to look for a key.</p>
-    <input id="denc" placeholder="An encrypted file"><input id="dorig" placeholder="Its original (from the Vault)"><input id="dfold" placeholder="Folder of encrypted files to decrypt"><input id="dbin" placeholder="The ransomware program (optional)">
-    <button class="primary" onclick="go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')})">Analyse and decrypt</button></div>
-</div>
+<div class="sec"><h3>Files</h3><div class="list glass">
+  <div class="row"><span class="ico"><svg><use href="#i-undo"/></svg></span><div><b>Bring back deleted files</b><small>Describe what you lost. Typos and word order don't matter.</small></div>
+    <div class="btns"><button class="pill" onclick="go('disks')">Drives</button><button class="pill go" onclick="go('recover',{drive:v('rdrive'),query:v('rquery'),types:v('rtypes')})">Recover</button></div>
+    <div class="fields"><input id="rdrive" placeholder="Drive, e.g. /dev/disk4"><input id="rquery" placeholder="What you're looking for"><input id="rtypes" placeholder="Types, e.g. jpg pdf (optional)"></div></div>
+  <div class="row"><span class="ico"><svg><use href="#i-layers"/></svg></span><div><b>Protect and heal</b><small>Protect a folder while it's healthy. Heal it later, even offline.</small></div>
+    <div class="btns"><button class="pill" onclick="go('protect',{folder:v('pfolder')})">Protect</button><button class="pill go" onclick="go('heal',{folder:v('pfolder')})">Heal</button></div>
+    <div class="fields"><input id="pfolder" placeholder="Folder, e.g. /home/Aran"></div></div>
+  <div class="row"><span class="ico"><svg><use href="#i-key"/></svg></span><div><b>Unlock encrypted files</b><small>Compares a locked file with its Vault original to look for the key.</small></div>
+    <div class="btns"><button class="pill go" onclick="go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')})">Analyse</button></div>
+    <div class="fields"><input id="denc" placeholder="A locked file"><input id="dorig" placeholder="Its original, from the Vault"><input id="dfold" placeholder="Folder to unlock"><input id="dbin" placeholder="Ransomware program (optional)"></div></div>
+</div></div>
 
-<h2>Servers and SD cards</h2>
-<div class="grid">
-  <div class="tile nix-only"><h3>🫀 ActiveRepair</h3><p>Keep a failing SD card alive for days: logs in RAM, swap off, hourly backups, health watch.</p>
-    <input id="adest" placeholder="Backup to (optional): user@host:/path">
-    <div class="row"><button onclick="go('activerepair',{what:'status'})">Status</button><button class="primary" onclick="go('activerepair',{what:'on',dest:v('adest')})">Turn on</button><button onclick="go('activerepair',{what:'off'})">Off</button></div></div>
-  <div class="tile nix-only"><h3>🚚 Live Migrate</h3><p>Move this running system off a failing SD card onto a USB drive. The USB drive is ERASED.</p>
-    <input id="mdrive" placeholder="New USB drive, e.g. /dev/sda"><input id="mconf" placeholder="Type MIGRATE to confirm">
-    <div class="row"><button onclick="go('disks')">List drives</button><button class="primary" onclick="go('migrate',{drive:v('mdrive'),confirm:v('mconf')})">Migrate</button></div></div>
-</div>
+<div class="sec nix-only"><h3>Servers and SD cards</h3><div class="list glass">
+  <div class="row"><span class="ico"><svg><use href="#i-heart"/></svg></span><div><b>ActiveRepair</b><small>Keeps a failing SD card going for days while a new one arrives.</small></div>
+    <div class="btns"><button class="pill" onclick="go('activerepair',{what:'status'})">Status</button><button class="pill" onclick="go('activerepair',{what:'off'})">Off</button><button class="pill go" onclick="go('activerepair',{what:'on',dest:v('adest')})">Turn on</button></div>
+    <div class="fields"><input id="adest" placeholder="Hourly backup to, e.g. user@host:/backups (optional)"></div></div>
+  <div class="row"><span class="ico"><svg><use href="#i-move"/></svg></span><div><b>Live Migrate</b><small>Moves this running system onto a USB drive. That drive is erased.</small></div>
+    <div class="btns"><button class="pill" onclick="go('disks')">Drives</button><button class="pill go" onclick="go('migrate',{drive:v('mdrive'),confirm:v('mconf')})">Migrate</button></div>
+    <div class="fields"><input id="mdrive" placeholder="New drive, e.g. /dev/sda"><input id="mconf" placeholder="Type MIGRATE to confirm"></div></div>
+</div></div>
 
-<h2>Reports</h2><div class="tile" id="reports"><p>No reports yet.</p></div>
-</main>
+<div class="sec"><h3>Reports</h3><div class="list glass" id="reports"><a>No reports yet</a></div></div>
+</div>
 <script>
-const T='__TOKEN__', OS='__OS__', q=s=>document.querySelector(s), v=id=>q('#'+id).value.trim();
+const T='__TOKEN__', OS='__OS__', q=s=>document.querySelector(s), v=id=>q('#'+id).value.trim(), C=232.5;
 document.querySelectorAll(OS==='Windows'?'.nix-only':'.win-only').forEach(e=>e.classList.add('hide'));
-let left=10, timer=setInterval(()=>{left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.strokeDashoffset=176*(1-left/10);
+const PREVIEW=new URLSearchParams(location.search).has('preview');   // design check: countdown freezes, nothing runs
+let left=10, timer=setInterval(()=>{ if(PREVIEW && left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.strokeDashoffset=C*(1-left/10);
   if(left<=0){stopCount(); go('auto');}},1000);
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) stopCount(); },{once:true});
 let job=null, es=null;
-const TITLES={auto:'Fixing everything',scan:'Scanning',recover:'Recovering deleted files',protect:'Protecting folder',heal:'Healing folder',
-  activerepair:'ActiveRepair',migrate:'Live Migrate',guardian:'Installing Guardian',ransomware:'Ransomware check',decrypt:'Analysing ransomware',disks:'Drives on this computer'};
+const TITLES={auto:'Fixing everything',scan:'Checking',recover:'Bringing back deleted files',protect:'Protecting',heal:'Healing',
+  activerepair:'ActiveRepair',migrate:'Live Migrate',guardian:'Installing Guardian',ransomware:'Ransomware check',decrypt:'Analysing locked files',disks:'Drives on this computer'};
 async function go(action,extra={}){
   stopCount(); if(es) es.close();
   const r=await (await fetch('/run?t='+T,{method:'POST',body:JSON.stringify({action,...extra})})).json();
   if(r.error){alert(r.error);return;}
-  job=r.job; q('#runner').classList.remove('hide'); q('#runner').scrollIntoView({behavior:'smooth'});
-  q('#rtitle').textContent=TITLES[action]||action; q('#rstatus').className='status'; q('#rstatus').textContent='running';
+  job=r.job; q('#runner').classList.remove('hide'); q('#runner').scrollIntoView({behavior:'smooth',block:'start'});
+  q('#rtitle').textContent=TITLES[action]||action; q('#rstatus').className='state'; q('#rstatus').textContent='running';
   q('#out').textContent=''; q('#steps').innerHTML=''; q('#pbar').style.width='3%'; q('#stopbtn').disabled=false;
   es=new EventSource('/stream?t='+T+'&job='+job);
   es.onmessage=e=>line(JSON.parse(e.data));
   es.addEventListener('done',e=>{es.close(); const ok=e.data==='0'; q('#pbar').style.width='100%';
-    q('#rstatus').className='status '+(ok?'ok':'bad'); q('#rstatus').textContent=ok?'finished':'finished with problems';
+    q('#rstatus').className='state '+(ok?'ok':'bad'); q('#rstatus').textContent=ok?'done':'done, with problems';
     q('#stopbtn').disabled=true; q('#steps').querySelectorAll('span').forEach(s=>s.className='done'); loadReports();});
 }
 function line(t){
@@ -106,15 +176,17 @@ function line(t){
   if(m){ el.className='l-head'; q('#steps').querySelectorAll('span').forEach(s=>s.className='done');
     const s=document.createElement('span'); s.className='on'; s.textContent=m[3]; q('#steps').append(s);
     q('#pbar').style.width=(100*(+m[1]-0.5)/+m[2])+'%'; }
-  else if(/FIXED|repaired|restored|running again|match .* again|Healed|nothing found|OK$|internet OK|all .* intact|BROKEN:|decrypted \d+/i.test(t)) el.className='l-ok';
-  else if(/FOUND|WARNING|ALERT|still|failed|error|missing|changed file|damaged|ransomware/i.test(t)) el.className=/FOUND|ALERT|ransomware/i.test(t)?'l-bad':'l-warn';
+  else if(/FIXED|repaired|restored|running again|match .* again|Healed|nothing found|internet OK|intact|BROKEN:|decrypted \d+/i.test(t)) el.className='l-ok';
+  else if(/FOUND|ALERT|ransomware/i.test(t)) el.className='l-bad';
+  else if(/WARNING|still|failed|error|missing|changed file|damaged/i.test(t)) el.className='l-warn';
   const o=q('#out'); o.append(el); o.scrollTop=o.scrollHeight;
 }
 async function stopJob(){ if(job) await fetch('/stop?t='+T,{method:'POST',body:JSON.stringify({job})}); }
 async function loadReports(){ const fs=await (await fetch('/reports?t='+T)).json(); if(!fs.length) return;
-  q('#reports').innerHTML=''; fs.forEach(f=>{const a=document.createElement('a'); a.href='#'; a.textContent=f;
-    a.onclick=async e=>{e.preventDefault(); q('#runner').classList.remove('hide'); q('#rtitle').textContent=f; q('#steps').innerHTML='';
-      q('#out').textContent=await (await fetch('/report?t='+T+'&f='+encodeURIComponent(f))).text(); q('#rstatus').textContent='report';}; q('#reports').append(a);});}
-async function quit(){ await fetch('/quit?t='+T,{method:'POST',body:'{}'}); document.body.innerHTML='<main><h2>Repair Stick closed. You can close this tab.</h2></main>'; }
+  q('#reports').innerHTML=''; fs.forEach(f=>{const a=document.createElement('a'); a.href='#'; a.textContent=f.replace(/\.txt$/,'').replace(/_/,' · ');
+    a.onclick=async e=>{e.preventDefault(); q('#runner').classList.remove('hide'); q('#rtitle').textContent=a.textContent; q('#steps').innerHTML=''; q('#pbar').style.width='0';
+      q('#out').textContent=await (await fetch('/report?t='+T+'&f='+encodeURIComponent(f))).text(); q('#rstatus').className='state'; q('#rstatus').textContent='report';
+      q('#runner').scrollIntoView({behavior:'smooth'});}; q('#reports').append(a);});}
+async function quit(){ await fetch('/quit?t='+T,{method:'POST',body:'{}'}); document.body.innerHTML='<div class="wrap"><p style="padding:40px">Repair Stick is closed. You can close this tab.</p></div>'; }
 loadReports();
 </script></body></html>
