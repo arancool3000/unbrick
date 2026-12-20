@@ -9,7 +9,7 @@ set -u
 SRC=$1; PASS=0; FAIL=0
 t() { if eval "$2"; then PASS=$((PASS+1)); echo "  pass: $1"; return 0; else FAIL=$((FAIL+1)); echo "  FAIL: $1"; return 1; fi; }
 TU=advtest; TH=/home/$TU; export APPS_HOMES=$TH
-IMG=/root/advstick.img; ST=/mnt/advstick; APPS=$ST/ScanAndFix/fixers/apps
+IMG=${ADV_IMG:-/root/advstick.img}; ST=/mnt/advstick; APPS=$ST/ScanAndFix/fixers/apps
 mkstick() {  # mkstick SIZE_MB
   umount $ST 2>/dev/null; rm -f $IMG; truncate -s ${1}M $IMG; mkfs.exfat -L ADV $IMG >/dev/null; mkdir -p $ST; mount -o loop $IMG $ST
   mkdir -p $ST/ScanAndFix/fixers && cp -R "$SRC/ScanAndFix/fixers/apps" $ST/ScanAndFix/fixers/
