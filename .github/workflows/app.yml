@@ -1,7 +1,7 @@
 name: Build Unbrick app
 on:
   push:
-    paths: ["ScanAndFix/**", "brand/**", ".github/workflows/app.yml"]
+    paths: ["ScanAndFix/**", "brand/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
   workflow_dispatch:
 jobs:
   build:
@@ -37,7 +37,9 @@ jobs:
             dist/Unbrick-Mac.zip
 
   stick-zip:
-    # Drag-and-drop setup: unzip onto any USB stick. (The boot menu for dead computers needs build.sh.)
+    # The phone edition: Unbrick-USB.zip. Download it on a phone, unzip, copy what's inside onto any FAT32 USB stick;
+    # a dead PC starts from it (EFI/BOOT/BOOTX64.EFI) and a running one opens Start Here. Guide/Phone.md explains.
+    # The full edition (Ventoy boot menu, Hiren's BootCD PE) still needs build.sh.
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -47,9 +49,9 @@ jobs:
         with: { path: art }
       - name: Assemble the stick
         run: |
-          set -e; S=Unbrick; mkdir -p $S
+          set -e; S=Unbrick-USB; mkdir -p $S
           cp art/Unbrick-Windows/Unbrick.exe $S/
-          (cd $S && unzip -q ../art/Unbrick-Mac/Unbrick-Mac.zip)
+          cp art/Unbrick-Mac/Unbrick-Mac.zip $S/   # kept zipped: phones and FAT32 can't keep the app's symlinks
           cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
           cp -r Tools/Mac/clamav $S/Tools/Mac/
@@ -72,18 +74,24 @@ jobs:
           sudo systemctl stop clamav-freshclam || true
           freshclam --config-file=fc.conf || echo "definitions: try again later"
           touch $S/Reports/.keep $S/Quarantine/.keep $S/Learned/.keep
+      - name: Make it safe to copy from a phone onto FAT32 (no symlinks, no 4 GB files, FAT-safe names, UNBRICK-USB.txt)
+        run: python3 .github/scripts/usbzip.py prepare Unbrick-USB
       - name: Version and fingerprints (MANIFEST.sha256 lets the stick check itself and update only what changed)
         run: |
-          set -e; S=Unbrick
+          set -e; S=Unbrick-USB
           git describe --tags --always > $S/VERSION
           python3 $S/ScanAndFix/selfcheck.py manifest --stick $S
           (cd $S && sha256sum --check --quiet MANIFEST.sha256)
           python3 $S/ScanAndFix/selfcheck.py verify --stick $S
           cp $S/MANIFEST.sha256 MANIFEST.sha256
           echo "$(cat $S/VERSION): $(wc -l < MANIFEST.sha256) files fingerprinted"
-      - name: Zip the stick
-        run: zip -qr Unbrick-Stick.zip Unbrick && ls -la Unbrick-Stick.zip
+      - name: Zip the stick (one top folder, Unbrick-USB/, so every phone unzips it the same way)
+        run: |
+          set -e
+          python3 .github/scripts/usbzip.py zip Unbrick-USB Unbrick-USB.zip
+          python3 .github/scripts/usbzip.py check Unbrick-USB.zip
+          bash tests-phoneflow.sh Unbrick-USB.zip
       - uses: actions/upload-artifact@v4
-        with: { name: Unbrick-Stick, path: Unbrick-Stick.zip }
+        with: { name: Unbrick-USB, path: Unbrick-USB.zip }
       - uses: actions/upload-artifact@v4
         with: { name: MANIFEST.sha256, path: MANIFEST.sha256 }

@@ -45,9 +45,18 @@ Flagged files are never deleted automatically. Each one is:
 
 Your own antivirus may flag the `Quarantine/` folder when the stick is plugged in. That's expected.
 
-## Build your own stick
+## Make one with just your phone
 
-Three sizes. Every size covers the everyday problems; bigger sticks add what's needed to fix things fully offline.
+Computer won't start and your phone is all you have? On the phone, download **Unbrick-USB.zip** from the
+[latest release](https://github.com/arancool3000/unbrick/releases), tap it in the Files app to unzip, and copy
+everything inside the **Unbrick-USB** folder onto any FAT32 USB stick (16 or 32 GB sticks already are). Plug the stick
+into the broken computer and press its boot menu key (Dell F12, HP F9, Lenovo F12...). No other computer, installer
+or partitioning needed. Step by step, with formats and adapters: [Guide/Phone.md](Guide/Phone.md). The website in
+`docs/` is the same guide for phones.
+
+## Build your own stick (full edition)
+
+The full edition adds a Ventoy boot menu with Hiren's BootCD PE, a Windows rescue desktop that is too big for the phone edition (4.6 GB; FAT32 can't hold a file of 4 GB or more), and room for a Windows install image. Three sizes. Every size covers the everyday problems; bigger sticks add what's needed to fix things fully offline.
 
 | Size | Used | Adds |
 |---|---|---|

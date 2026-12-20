@@ -24,7 +24,7 @@ import hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time,
 API = "https://api.github.com/repos/arancool3000/unbrick/releases/latest"
 MANIFEST = "MANIFEST.sha256"
 SCOPE_DIRS = ("ScanAndFix", "Tools", "brand", "Unbrick.app")
-ROOT_FILES = ("Unbrick.exe", "Unbrick.desktop")
+ROOT_FILES = ("Unbrick.exe", "Unbrick.desktop", "Unbrick-Mac.zip")   # the phone edition ships the Mac app zipped
 SKIP_DIRS = {"Tools/clamav-db"}                       # virus definitions change every day
 JUNK_DIRS = {"__pycache__", ".Spotlight-V100", ".fseventsd", ".Trashes", "System Volume Information"}
 JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
@@ -324,7 +324,8 @@ def cmd_update(stick, args):
 
 
 def update_from(stick, args, steps, assets, work, tag, here):
-    zip_asset = assets.get(norm_asset("Unbrick-Stick.zip"))
+    zip_asset = assets.get(norm_asset("Unbrick-USB.zip")) or assets.get(norm_asset("Unbrick-Stick.zip"))
+    zip_name = zip_asset["name"] if zip_asset else "Unbrick-USB.zip"
     zpath, zf, prefix, znames = os.path.join(work, "stick.zip"), None, "", set()
 
     def open_zip():
@@ -335,11 +336,11 @@ def update_from(stick, args, steps, assets, work, tag, here):
         free = shutil.disk_usage(stick).free
         if zip_asset["size"] and free < zip_asset["size"] * 2 + (50 << 20):
             raise Stop(f"the stick needs about {mb * 2 + 50} MB free for the update and has {free >> 20} MB. Free some space and try again")
-        say(f"  Downloading Unbrick-Stick.zip ({mb} MB)...")
+        say(f"  Downloading {zip_name} ({mb} MB)...")
         try: fetch(zip_asset["url"], dest=zpath)
         except Exception as e: raise Stop(net_reason(e))
         try: zf = zipfile.ZipFile(zpath)
-        except (zipfile.BadZipFile, OSError): raise Stop("the downloaded Unbrick-Stick.zip is damaged. Try again later")
+        except (zipfile.BadZipFile, OSError): raise Stop(f"the downloaded {zip_name} is damaged. Try again later")
         znames = set(zf.namelist())
         tops = sorted((n for n in znames if n.rsplit("/", 1)[-1] == MANIFEST), key=lambda n: n.count("/"))
         prefix = tops[0][:-len(MANIFEST)] if tops else ""
@@ -401,7 +402,7 @@ def update_from(stick, args, steps, assets, work, tag, here):
             try:
                 with z.open(prefix + r) as src, open(dst, "wb") as out: shutil.copyfileobj(src, out, 1 << 20)
             except (OSError, zipfile.BadZipFile, RuntimeError):
-                raise Stop("the downloaded Unbrick-Stick.zip is damaged, so nothing was changed. Try again later")
+                raise Stop(f"the downloaded {zip_name} is damaged, so nothing was changed. Try again later")
             modes[r] = z.getinfo(prefix + r)
         try: good = sha256(dst) == new[r]
         except OSError: good = False
