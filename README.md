@@ -1,4 +1,4 @@
-# repair-stick
+# Unbrick
 
 A 16 GB USB stick that scans and repairs computers: Windows and Linux PCs, Raspberry Pis, and (from a working Mac) any drive you plug in.
 
@@ -56,8 +56,8 @@ Three sizes. Every size covers the everyday problems; bigger sticks add what's n
 You need a Linux computer (a Raspberry Pi works) for the last step, because Ventoy has no Mac version.
 
 ```bash
-git clone https://github.com/arancool3000/repair-stick.git
-cd repair-stick
+git clone https://github.com/arancool3000/unbrick.git
+cd unbrick
 ./build.sh 16                      # download only
 sudo ./build.sh 16 /dev/sdX        # build the stick. /dev/sdX is WIPED.
 WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   # add a Windows image you downloaded from microsoft.com
