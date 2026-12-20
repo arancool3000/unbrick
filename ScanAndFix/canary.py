@@ -43,32 +43,68 @@ FILES = {  # folder -> (file name, maker)
 }
 
 def homes():
-    if platform.system() == "Windows":
-        root = os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")
-        return [os.path.join(root, d) for d in os.listdir(root) if d.lower() not in ("public", "default", "default user", "all users") and os.path.isdir(os.path.join(root, d, "Documents"))]
-    base = "/Users" if platform.system() == "Darwin" else "/home"
-    return [os.path.join(base, d) for d in os.listdir(base) if not d.startswith(".") and d != "Shared" and os.path.isdir(os.path.join(base, d))]
+    try:
+        if platform.system() == "Windows":
+            root = os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")
+            return [os.path.join(root, d) for d in os.listdir(root) if d.lower() not in ("public", "default", "default user", "all users") and os.path.isdir(os.path.join(root, d, "Documents"))]
+        base = "/Users" if platform.system() == "Darwin" else "/home"
+        return [os.path.join(base, d) for d in os.listdir(base) if not d.startswith(".") and d != "Shared" and os.path.isdir(os.path.join(base, d))]
+    except OSError:
+        return []
+
+
+def same(path, data):
+    try:
+        with open(path, "rb") as f: return hashlib.sha256(f.read()).digest() == hashlib.sha256(data).digest()
+    except OSError: return None
+
+
+def write(path, data):
+    try:
+        with open(path, "xb") as f: f.write(data)          # "x": never replaces a file that's already there
+        return True
+    except FileExistsError: return True
+    except OSError: return False
+
 
 def main(stick):
-    vault = os.path.join(stick, "Vault", platform.node().split(".")[0]); os.makedirs(vault, exist_ok=True)
-    made = kept = 0
+    vault = os.path.join(stick, "Vault", platform.node().split(".")[0] or "computer")
+    try: os.makedirs(vault, exist_ok=True); vault_ok = True
+    except OSError: vault_ok = False
+    if not vault_ok:
+        print("  reference files: skipped (the stick can't be written to, so there'd be no original to compare with)"); return 0
+    made = kept = failed = 0; cache = {}
     for h in homes():
-        st = os.stat(h)
+        try: st = os.stat(h)
+        except OSError: continue
         for folder, (name, maker) in FILES.items():
             d = os.path.join(h, folder)
             if not os.path.isdir(d): continue
-            seed = name; data = maker(seed); p = os.path.join(d, name)
-            ref = os.path.join(vault, name)
-            if not os.path.exists(ref): open(ref, "wb").write(data)
+            if name not in cache: cache[name] = maker(name)
+            data = cache[name]; p = os.path.join(d, name); ref = os.path.join(vault, name)
+            if not os.path.exists(ref) and not write(ref, data):
+                print("  reference files: the stick is full or read-only, so none were added"); return 0
             if os.path.exists(p):
-                if hashlib.sha256(open(p, "rb").read()).digest() == hashlib.sha256(data).digest(): kept += 1; continue
-                print(f"WARNING a reference file was changed: {p}  (something edited it; worth a virus scan)")
+                r = same(p, data)
+                if r: kept += 1
+                elif r is False: print(f"WARNING a reference file was changed: {p}  (something edited it; worth a virus scan)")
                 continue
             if any(os.path.exists(p + e) for e in (".locked", ".encrypted", ".enc")): continue   # locked: leave it for unlock.py
-            open(p, "wb").write(data); made += 1
-            try: os.chown(p, st.st_uid, st.st_gid)
-            except (OSError, AttributeError): pass
-    print(f"  reference files: {kept} in place, {made} created (originals on the stick)")
+            if write(p, data):
+                made += 1
+                try: os.chown(p, st.st_uid, st.st_gid)
+                except (OSError, AttributeError): pass
+            else: failed += 1
+    msg = f"  reference files: {kept} in place, {made} created (originals on the stick)"
+    if failed: msg += f", {failed} folder(s) couldn't be written to"
+    print(msg)
+    return 0
+
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    except KeyboardInterrupt:
+        print("  reference files: stopped"); sys.exit(130)
+    except Exception as e:
+        print(f"  reference files: skipped ({type(e).__name__})"); sys.exit(0)

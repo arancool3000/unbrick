@@ -14,36 +14,79 @@ The keys are what a decryptor needs, including for strong ransomware. Standard l
 """
 import os, sys, time, signal, json
 
-STICK = sys.argv[1]; WATCH = [os.path.realpath(d) for d in sys.argv[2:]] or ["/home"]
-HOST = os.uname().nodename; OUT = os.path.join(STICK, "Quarantine", f"{HOST}-memory"); os.makedirs(OUT, exist_ok=True)
-ME = {os.getpid(), os.getppid()}
-SAFE = {"systemd", "systemd-journald", "init", "sshd", "python3-unbrick", "inotifywait", "dmesg", "Xorg", "gnome-shell"}
+STICK = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WATCH = [os.path.realpath(d) for d in sys.argv[2:] if os.path.isdir(d)] or ["/home"]
+HOST = os.uname().nodename
+SAFE = {"systemd", "systemd-journald", "systemd-logind", "init", "sshd", "python3-unbrick", "inotifywait", "dmesg",
+        "Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "dbus-daemon", "NetworkManager", "journalctl"}
 
-def say(t): print(time.strftime("%H:%M:%S ") + t, flush=True)
+
+def say(t):
+    try: print(time.strftime("%H:%M:%S ") + t, flush=True)
+    except (BrokenPipeError, OSError): pass
+
+
+def out_dir():
+    """Where the memory goes: the stick, or this computer if the stick can't be written."""
+    for d in (os.path.join(STICK, "Quarantine", f"{HOST}-memory"), f"/var/tmp/unbrick-memory"):
+        try:
+            os.makedirs(d, exist_ok=True)
+            t = os.path.join(d, ".write-test"); open(t, "w").close(); os.remove(t)
+            return d
+        except OSError: continue
+    return None
+
+
+def ancestors():
+    """This program and everything that started it (the app, live.py, the shell): never frozen."""
+    me = {os.getpid()}; p = os.getpid()
+    for _ in range(64):
+        try:
+            with open(f"/proc/{p}/stat") as f: p = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError): break
+        if p <= 1: break
+        me.add(p)
+    return me
+
+
+ME = ancestors()
+
 
 def procs():
-    for p in os.listdir("/proc"):
-        if p.isdigit() and int(p) not in ME: yield int(p)
+    try: pids = os.listdir("/proc")
+    except OSError: return
+    for p in pids:
+        if p.isdigit() and int(p) > 1 and int(p) not in ME:
+            try: os.readlink(f"/proc/{p}/exe")        # kernel threads have no program file: never touch them
+            except OSError: continue
+            yield int(p)
+
 
 def writes(pid):
     try:
-        for line in open(f"/proc/{pid}/io"):
-            if line.startswith("write_bytes:") or line.startswith("wchar:"): return int(line.split()[1])
-    except OSError: return None
+        with open(f"/proc/{pid}/io") as f:
+            for line in f:
+                if line.startswith("write_bytes:") or line.startswith("wchar:"): return int(line.split()[1])
+    except (OSError, ValueError, IndexError): return None
+
 
 def touches_watch(pid):
     """Has this process got a file open (or its working folder) inside a watched folder?"""
     try:
         if any(os.path.realpath(f"/proc/{pid}/cwd").startswith(w) for w in WATCH): return True
         for fd in os.listdir(f"/proc/{pid}/fd"):
-            t = os.readlink(f"/proc/{pid}/fd/{fd}")
+            try: t = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError: continue
             if any(t.startswith(w) for w in WATCH): return True
     except OSError: pass
     return False
 
+
 def name(pid):
-    try: return open(f"/proc/{pid}/comm").read().strip()
+    try:
+        with open(f"/proc/{pid}/comm") as f: return f.read().strip()
     except OSError: return "?"
+
 
 def culprits():
     a = {p: writes(p) for p in procs()}; time.sleep(1.0); out = []
@@ -54,15 +97,18 @@ def culprits():
         if rate > 200_000 or (rate > 20_000 and touches_watch(p)): out.append((rate, p))
     return [p for _, p in sorted(out, reverse=True)[:3]]
 
-def dump(pid, limit=1_500_000_000):
-    path = os.path.join(OUT, f"{name(pid)}-{pid}.mem"); total = 0
-    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as mem, open(path, "wb") as out:
+
+def dump(pid, out, limit=1_500_000_000):
+    path = os.path.join(out, f"{name(pid)}-{pid}.mem"); total = 0
+    with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as mem, open(path, "wb") as o:
         for line in maps:
-            addr, perms = line.split()[:2]
+            try:
+                addr, perms = line.split()[:2]
+                a, b = (int(x, 16) for x in addr.split("-"))
+            except ValueError: continue
             if "r" not in perms or "w" not in perms: continue          # keys live in writable memory
-            a, b = (int(x, 16) for x in addr.split("-"))
             if total + (b - a) > limit: break
-            try: mem.seek(a); out.write(mem.read(b - a)); total += b - a
+            try: mem.seek(a); o.write(mem.read(b - a)); total += b - a
             except (OSError, ValueError, OverflowError): pass
     return path, total
 
@@ -80,29 +126,69 @@ def expand(key):
         w.append(bytes(x ^ y for x, y in zip(w[i-nk], t)))
     return b"".join(w)
 
-def find_keys(path, max_bytes=400_000_000):
-    data = open(path, "rb").read(max_bytes); found = set()
-    for ks, need in ((16, 176), (32, 240)):
-        for i in range(0, len(data) - need, 4):          # schedules are word-aligned in practice
-            k = data[i:i + ks]
-            if k.count(0) > ks // 2 or len(set(k)) < ks // 3: continue
-            # cheap test on the first derived word before doing the whole expansion
-            nk = ks // 4; t = k[-4:]; t = bytes(SBOX[b] for b in t[1:] + t[:1]); t = bytes([t[0] ^ 1]) + t[1:]
-            if bytes(x ^ y for x, y in zip(k[:4], t)) != data[i + ks:i + ks + 4]: continue
-            if expand(k) == data[i:i + need]: found.add(k.hex())
+def find_keys(path, max_bytes=1_500_000_000, chunk=64 << 20):
+    """Read the memory copy in pieces (small computers have little RAM); pieces overlap so no key is cut in two."""
+    found = set(); pos = 0; tail = b""
+    with open(path, "rb") as f:
+        while pos < max_bytes:
+            block = f.read(chunk)
+            if not block: break
+            data = tail + block; pos += len(block)
+            for ks, need in ((16, 176), (32, 240)):
+                for i in range(0, len(data) - need, 4):          # schedules are word-aligned in practice
+                    k = data[i:i + ks]
+                    if k.count(0) > ks // 2 or len(set(k)) < ks // 3: continue
+                    # cheap test on the first derived word before doing the whole expansion
+                    t = k[-4:]; t = bytes(SBOX[b] for b in t[1:] + t[:1]); t = bytes([t[0] ^ 1]) + t[1:]
+                    if bytes(x ^ y for x, y in zip(k[:4], t)) != data[i + ks:i + ks + 4]: continue
+                    if expand(k) == data[i:i + need]: found.add(k.hex())
+            keep = 240 + (len(data) % 4)
+            tail = data[-keep:] if len(data) > keep else data
     return sorted(found)
 
-if __name__ == "__main__":
+
+def stop(p, sig):
+    try: os.kill(p, sig); return True
+    except (ProcessLookupError, PermissionError, OSError): return False
+
+
+def main():
+    if os.geteuid() != 0:
+        say("WARNING catching keys needs administrator rights (run from the Unbrick app, or with sudo)"); return 1
+    out = out_dir()
+    if not out: say("WARNING nowhere to save the program's memory (the stick and this computer are full or read-only)"); return 1
     bad = culprits()
-    if not bad: say("WARNING no process is writing heavily into your folders now (it may have finished)"); sys.exit(1)
-    for p in bad: os.kill(p, signal.SIGSTOP); say(f"FIXED froze '{name(p)}' (process {p}): it can't lock any more files")
-    report = {}
+    if not bad: say("WARNING no process is writing heavily into your folders now (it may have finished)"); return 1
+    frozen = []
     for p in bad:
+        n = name(p)
+        if stop(p, signal.SIGSTOP): frozen.append(p); say(f"FIXED froze '{n}' (process {p}): it can't lock any more files")
+        else: say(f"WARNING could not freeze '{n}' (process {p}): it may already have stopped")
+    report = {}
+    for p in frozen:
+        n = name(p)
         try:
-            path, n = dump(p); say(f"saved {n // 1048576} MB of its memory to the stick")
-            keys = find_keys(path); report[f"{name(p)}-{p}"] = keys
+            path, size = dump(p, out); say(f"saved {size // 1048576} MB of its memory")
+            keys = find_keys(path); report[f"{n}-{p}"] = keys
             say(f"FIXED found {len(keys)} encryption key(s) in its memory" if keys else "no encryption keys in its memory")
-        except OSError as e: say(f"WARNING could not read its memory: {e}")
-        os.kill(p, signal.SIGKILL); say(f"stopped '{name(p)}' for good")
-    json.dump(report, open(os.path.join(OUT, "keys.json"), "w"), indent=1)
-    say(f"keys saved to Quarantine/{HOST}-memory/keys.json (give them to a decryptor, or Unbrick tries them)")
+        except MemoryError:
+            say("WARNING not enough memory to search its memory for keys (the saved copy can be searched on another computer)")
+        except OSError:
+            say("WARNING could not read its memory (it may have exited)")
+        stop(p, signal.SIGKILL); say(f"stopped '{n}' for good")
+    try:
+        with open(os.path.join(out, "keys.json"), "w") as f: json.dump(report, f, indent=1)
+        where = "the stick's Quarantine folder" if out.startswith(STICK) else out
+        say(f"keys saved to {where} (keys.json: give them to a decryptor, or Unbrick tries them)")
+    except OSError:
+        say("WARNING could not save the keys file: " + (", ".join(k for v in report.values() for k in v) or "no keys"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        say("stopped"); sys.exit(130)
+    except Exception as e:
+        say(f"WARNING catching keys stopped unexpectedly ({type(e).__name__})"); sys.exit(1)

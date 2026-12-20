@@ -4,55 +4,103 @@
 #   sudo bash prepare.sh
 # Stores on the stick, under Prepared/<computer>/:
 #   1. a copy of every installed software package -> reinstall any broken program offline
-#   2. the disk layout and the boot files           -> rebuild a computer that won't start
+#   2. the disk layout, the boot files and a known-good copy of the startup disk list and sudo settings
+#                                                    -> rebuild a computer that won't start, restore admin rights
 #   3. repair data for the user's files and settings -> heal scrambled files offline (Protect)
 #   4. fresh virus definitions
 # Nothing on the computer is changed except a small marker file saying when it was prepared.
-[ "$(id -u)" = 0 ] || exec sudo MODE="${MODE:-ask}" bash "$0" "$@"
-STICK="$(cd "$(dirname "$0")/.." && pwd)"; HOST=$(hostname); P="$STICK/Prepared/$HOST"; mkdir -p "$P"
-say_() { echo "$*"; }
-free_mb() { df -Pm "$STICK" | awk 'NR==2{print $4}'; }
+# A failing part is reported in one plain line and the rest carries on; raw errors go to Reports/details/.
+if [ "$(id -u)" != 0 ]; then
+  if command -v sudo >/dev/null 2>&1 && sudo -v 2>/dev/null; then exec sudo MODE="${MODE:-ask}" bash "$0" "$@" 2>/dev/null; fi
+  echo "Preparing needs administrator rights, and sudo isn't working here. Log in as root and run it again."; exit 1
+fi
+STICK="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)"
+[ -n "$STICK" ] && [ -d "$STICK/ScanAndFix" ] || { echo "Could not find the Unbrick stick's folders. Run this from the stick."; exit 1; }
+cd / 2>/dev/null
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+HOST=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null); HOST=${HOST:-computer}
+P="$STICK/Prepared/$HOST"
+if ! { mkdir -p "$P" && : >>"$P/.write-test" && rm -f "$P/.write-test"; } 2>/dev/null; then
+  echo "The stick can't be written to (full or read-only), so nothing could be prepared. Free some space on it and try again."; exit 1
+fi
+mkdir -p "$STICK/Reports/details" 2>/dev/null
+EL="$STICK/Reports/details/prepare-$HOST.log"
+if { : >>"$EL"; } 2>/dev/null; then exec 2>>"$EL"; else exec 2>/dev/null; fi
+say_() { printf '%s\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+T() { local s=$1; shift; if have timeout; then timeout "$s" "$@"; else "$@"; fi; }
+free_mb() { df -Pm "$STICK" 2>/dev/null | awk 'NR==2{print $4+0}'; }
+net_ok() {   # ping is blocked on some networks, so also try a plain connection
+  T 4 ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || T 5 bash -c 'exec 9<>/dev/tcp/1.1.1.1/443' 2>/dev/null || T 5 bash -c 'exec 9<>/dev/tcp/9.9.9.9/443' 2>/dev/null
+}
+NET=""; net_ok && NET=1
 
 say_ "[1/4] Software packages (for offline reinstall)"
-if command -v apt-get >/dev/null && ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then
-  mkdir -p "$P/debs"; cd "$P/debs"
-  pk=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}=${Version}\n' | awk '$1=="ii"{print $2}')
-  need=$(apt-get --print-uris download $pk 2>/dev/null | awk "{s+=\$3} END{print int(s/1048576)}")
-  have=$(free_mb)
-  say_ "  $(echo "$pk" | wc -l) packages, about ${need} MB; ${have} MB free on the stick"
-  if [ "${need:-0}" -lt "$((have - 500))" ]; then
-    apt-get download $pk >/dev/null 2>&1   # already-stored versions are skipped
-    say_ "  stored $(ls *.deb 2>/dev/null | wc -l) packages ($(du -sh . | cut -f1))"
-  else say_ "  WARNING: not enough room on the stick for every package; storing the core system only"
-    apt-get download $(dpkg-query -W -f='${binary:Package} ${Priority}\n' | awk '$2=="required"||$2=="important"{print $1}') >/dev/null 2>&1; fi
-  cd - >/dev/null
-else say_ "  skipped: needs the internet (or not a Debian-family system)"; fi
+if ! have apt-get || ! have dpkg-query; then say_ "  skipped: not a Debian-family system"
+elif [ -z "$NET" ]; then say_ "  skipped: needs the internet"
+elif ! mkdir -p "$P/debs" 2>/dev/null || ! cd "$P/debs" 2>/dev/null; then say_ "  skipped: could not make a folder on the stick"
+else
+  pk=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}=${Version}\n' 2>/dev/null | awk '$1=="ii"{print $2}')
+  need=$(T 300 apt-get --print-uris download $pk 2>/dev/null | awk '{s+=$3} END{print int(s/1048576)}')
+  have_mb=$(free_mb); need=${need:-0}; have_mb=${have_mb:-0}
+  say_ "  $(printf '%s\n' "$pk" | grep -c .) packages, about ${need} MB; ${have_mb} MB free on the stick"
+  if [ "$need" -lt "$((have_mb - 500))" ]; then
+    T 3600 apt-get download $pk >/dev/null 2>&1   # already-stored versions are skipped
+    say_ "  stored $(ls ./*.deb 2>/dev/null | wc -l | tr -d ' ') packages ($(du -sh . 2>/dev/null | cut -f1))"
+  else
+    say_ "  WARNING: not enough room on the stick for every package; storing the core system only"
+    T 3600 apt-get download $(dpkg-query -W -f='${binary:Package} ${Priority}\n' 2>/dev/null | awk '$2=="required"||$2=="important"{print $1}') >/dev/null 2>&1
+    say_ "  stored $(ls ./*.deb 2>/dev/null | wc -l | tr -d ' ') packages"
+  fi
+  cd / 2>/dev/null
+fi
 
 say_ "[2/4] Disk layout and boot files (for a computer that won't start)"
-ROOTDISK=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -1)
-sfdisk -d "$ROOTDISK" > "$P/disk-layout.sfdisk" 2>/dev/null && say_ "  disk layout of $ROOTDISK saved"
+RS=$(findmnt -no SOURCE / 2>/dev/null); PK=""; [ -n "$RS" ] && PK=$(lsblk -no PKNAME "$RS" 2>/dev/null | head -1)
+if [ -n "$PK" ] && [ -b "/dev/$PK" ] && have sfdisk && T 60 sfdisk -d "/dev/$PK" >"$P/disk-layout.sfdisk" 2>/dev/null; then say_ "  disk layout of /dev/$PK saved"
+else rm -f "$P/disk-layout.sfdisk" 2>/dev/null; say_ "  disk layout: not saved (the system disk isn't a plain partitioned disk)"; fi
 for b in /boot/firmware /boot/efi /boot; do
-  if mountpoint -q "$b" || [ "$b" = /boot ]; then
-    tar -C "$b" -czf "$P/boot-$(echo $b | tr / _).tar.gz" . 2>/dev/null && say_ "  boot files from $b saved ($(du -sh "$P/boot-$(echo $b | tr / _).tar.gz" | cut -f1))"; fi
+  if mountpoint -q "$b" 2>/dev/null || { [ "$b" = /boot ] && [ -d /boot ]; }; then
+    out="$P/boot-$(printf '%s' "$b" | tr / _).tar.gz"
+    if T 600 tar -C "$b" -czf "$out" . 2>/dev/null; then say_ "  boot files from $b saved ($(du -sh "$out" 2>/dev/null | cut -f1))"
+    else rm -f "$out" 2>/dev/null; say_ "  WARNING: could not save the boot files from $b (stick full?)"; fi
+  fi
 done
-cp /etc/fstab "$P/" 2>/dev/null
-dpkg --get-selections > "$P/package-list.txt" 2>/dev/null
+cp /etc/fstab "$P/" 2>/dev/null && say_ "  startup disk list (fstab) saved"
+dpkg --get-selections >"$P/package-list.txt" 2>/dev/null
+# a known-good copy of the sudo settings: Scan & Fix restores it if they ever break (only if valid right now)
+if [ -f /etc/sudoers ] && have visudo && T 30 visudo -c >/dev/null 2>&1; then
+  rm -rf "$P/sudoers.d" 2>/dev/null; mkdir -p "$P/sudoers.d" 2>/dev/null
+  cp -p /etc/sudoers "$P/sudoers" 2>/dev/null && cp -p /etc/sudoers.d/* "$P/sudoers.d/" 2>/dev/null
+  chmod 0700 "$P/sudoers.d" 2>/dev/null; say_ "  sudo settings saved (they are valid now)"
+fi
 
 say_ "[3/4] Repair data for personal files and settings (Protect)"
-for d in /etc $(getent passwd | awk -F: '$3>=500 && $3<60000 && $6 ~ /^\/home/ {print $6}'); do
+for d in /etc $(getent passwd 2>/dev/null | awk -F: '$3>=500 && $3<60000 && $6 ~ /^\/home/ {print $6}'); do
   [ -d "$d" ] || continue
   sz=$(du -sm "$d" 2>/dev/null | cut -f1)
-  if [ "${sz:-0}" -lt 4000 ]; then bash "$STICK/ScanAndFix/protect-heal.sh" protect "$d" 2>&1 | tail -1 | sed "s#^#  $d: #"
-  else say_ "  $d is ${sz} MB: too big to protect automatically (use Protect on its important folders)"; fi
+  case "$sz" in ''|*[!0-9]*) sz=0;; esac
+  if [ "$sz" -lt 4000 ]; then
+    r=$(T 3600 bash "$STICK/ScanAndFix/protect-heal.sh" protect "$d" 2>/dev/null | tail -1)
+    say_ "  $(printf '%s' "$d" | sed 's#^/home/[^/]*#a home folder#'): ${r:-could not be protected (stick full?)}"
+  else say_ "  $(printf '%s' "$d" | sed 's#^/home/[^/]*#a home folder#') is ${sz} MB: too big to protect automatically (use Protect on its important folders)"; fi
 done
 
 say_ "[4/4] Virus definitions and reference files"
-python3 "$STICK/ScanAndFix/canary.py" "$STICK"
-FC=$(command -v freshclam || echo "$STICK/Tools/Linux/clamav-$(uname -m)/bin/freshclam")
-if [ -x "$FC" ] && ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then
-  printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$STICK/Tools/clamav-db" > /tmp/unbrick-fc.conf
-  LD_LIBRARY_PATH="$(dirname "$FC")/../lib" "$FC" --config-file=/tmp/unbrick-fc.conf --quiet && say_ "  definitions up to date"
-else say_ "  skipped: needs the internet"; fi
+if have python3; then T 600 python3 "$STICK/ScanAndFix/canary.py" "$STICK" 2>/dev/null
+else say_ "  reference files: skipped (python3 is missing on this computer)"; fi
+FC=$(command -v freshclam 2>/dev/null || echo "$STICK/Tools/Linux/clamav-$(uname -m 2>/dev/null)/bin/freshclam")
+if [ ! -x "$FC" ]; then say_ "  skipped: no virus scanner for this computer on the stick"
+elif [ -z "$NET" ]; then say_ "  skipped: needs the internet"
+else
+  mkdir -p "$STICK/Tools/clamav-db" 2>/dev/null
+  CONF=$(mktemp 2>/dev/null)
+  if [ -n "$CONF" ] && printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$STICK/Tools/clamav-db" >"$CONF" \
+     && LD_LIBRARY_PATH="$(dirname "$FC")/../lib" T 1800 "$FC" --config-file="$CONF" --quiet 2>/dev/null; then say_ "  definitions up to date"
+  else say_ "  WARNING: virus definitions could not be updated (the download failed); the ones on the stick are kept"; fi
+  [ -n "$CONF" ] && rm -f "$CONF"
+fi
 
-date '+%F %T' > /var/lib/unbrick-prepared 2>/dev/null; date '+%F %T' > "$P/prepared-on.txt"
-say_ ""; say_ "This computer is prepared. Stored on the stick: $(du -sh "$P" | cut -f1)"
+date '+%F %T' >/var/lib/unbrick-prepared 2>/dev/null; date '+%F %T' >"$P/prepared-on.txt" 2>/dev/null
+say_ ""; say_ "This computer is prepared. Stored on the stick: $(du -sh "$P" 2>/dev/null | cut -f1)"
+exit 0
