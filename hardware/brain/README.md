@@ -47,9 +47,10 @@ speed, use level 1 (stick and light in separate ports).
 | Alternative: Waveshare ESP32-S3-Zero (same idea, also has a WS2812 LED) | about £5 to £7 | The Pi Hut |
 | USB-A to USB-C cable or adapter (for computers with only USB-A ports, like a 2013 MacBook) | £2 to £4 | anywhere |
 
-The Super Mini's RGB LED is a WS2812 on **GPIO48** on most boards. Some clones differ; the firmware lets you change
-the pin. Buy a board that says **ESP32-S3** (not ESP32-C3, which has no native USB of the same kind) and preferably the
-"FH4R2" chip (4 MB flash, 2 MB PSRAM).
+The Super Mini's RGB LED is a WS2812 on **GPIO48** on most boards. Some clones differ; the pin is one setting in the
+firmware source (`kPinRgb`), so a different pin means rebuilding it. Buy a board that says **ESP32-S3** (not ESP32-C3:
+its USB is fixed in hardware and cannot carry the "Unbrick Brain" name the Unbrick program looks for) and preferably
+the "FH4R2" chip (4 MB flash, 2 MB PSRAM).
 
 ### Wiring
 
@@ -74,11 +75,12 @@ The two are completely separate USB devices. The light only knows what the Unbri
 | Item | Typical | Worst case |
 |---|---|---|
 | ESP32-S3, radio off, 80 to 160 MHz, USB running | 20 to 40 mA | 60 mA |
-| WS2812 LED (firmware caps brightness at about 20%) | 2 to 8 mA | 36 mA (full white, never used) |
+| WS2812 LED (firmware caps brightness at about 20%) | 2 to 8 mA | 36 to 60 mA (full white, never used; less at 3.3 V) |
 | Board power LED and regulator losses | 2 to 5 mA | 10 mA |
-| **Total** | **about 30 to 50 mA** | **about 105 mA** |
+| **Total** | **about 30 to 50 mA** | **about 105 to 130 mA** |
 
-A USB 2.0 port gives 500 mA (USB 3 gives 900 mA), so there is lots of margin.
+The brain is a USB 2.0 device, so by the USB rules it gets 500 mA on any port, USB 3 ports included (the 900 mA of a
+USB 3 port is only for USB 3 devices). That is still lots of margin.
 
 ### Case (optional, 3D-printed)
 
@@ -103,8 +105,11 @@ A clip-on sleeve so the board is not loose:
 
 Out of the box, an ESP32-S3 can be reflashed over USB by any program on the computer it is plugged into. That means a
 computer you are repairing, if it is infected, could in theory rewrite the board into something nasty (for example a
-fake keyboard) and the next computer you plug it into would get that. Level 1 is a prototype. Either lock the firmware
-(see "Security" below, which works on level 1 too) or only plug the light into computers you trust.
+fake keyboard) and the next computer you plug it into would get that. The brain firmware already ignores the usual
+"reboot into the updater" requests, but for a moment at every power-on the chip's built-in USB debug port appears
+before the firmware takes over, and a program that is watching for it can use that moment to start the updater. Level
+1 is a prototype. Either lock the board (see "Security" below, which works on level 1 too) or only plug the light into
+computers you trust.
 
 ---
 
@@ -121,7 +126,7 @@ All four are 4-port USB 2.0 high-speed hub controllers. For a hand-built level 2
 | Chip | Price, one chip (LCSC) | Availability | External parts | USB-C friendly? | Notes |
 |---|---|---|---|---|---|
 | **WCH CH334F** | about US$0.55 to 0.67 (about £0.45 to £0.55) | In stock at LCSC (C5187527, about 11,000 to 15,000 seen); also sold ready-made as the Adafruit CH334F breakouts | Fewest: **no crystal needed** (internal clock, 12 MHz crystal optional), built-in 5V to 3.3V regulator, a few capacitors | Yes: tiny QFN-24 (4 x 4 mm), crystal-free, so it fits a USB-C stick | Our pick for level 2 (via the Adafruit breakout) and level 3 |
-| **WCH CH335F** | not confirmed (thought to be close to the CH334F) | Listed at LCSC (C5137013) and JLCPCB assembly | Built-in regulator; crystal-free operation not confirmed for this variant | Yes: QFN-28 (4 x 4 mm) | **Multi-TT**: each port gets its own translator, so a full-speed device (the ESP32) never slows the others. Best on paper; check the datasheet before designing it in |
+| **WCH CH335F** | not confirmed (thought to be close to the CH334F) | Listed at LCSC (C5137013) and JLCPCB assembly | Built-in regulator; crystal-free operation not confirmed for this variant | Yes: QFN-28 (4 x 4 mm) | **Multi-TT**: each port gets its own translator. That only helps when two or more full-speed devices share the hub; the high-speed flash stick never goes through a translator on any of these chips, so for this design multi-TT gains nothing. Check the datasheet before designing it in |
 | **Terminus FE1.1s** | about US$0.34 to 0.77 (about £0.30 to £0.60) | In stock at LCSC (SSOP-28 C9359; QFN-24 versions also listed) | Needs a **12 MHz crystal** and its two capacitors, plus decoupling; built-in regulators | Possible, but the crystal adds size | Very common in cheap hubs. Single-TT. One forum report says it misbehaves when devices of different speeds share it (not verified by us); in our use only the ESP32 is full-speed, which is the normal case for a single-TT hub |
 | **Genesys GL850G** | about US$0.46 to 0.55 (about £0.35 to £0.45) | In stock at LCSC (GL850G-HHY22, C136617, tens of thousands seen) | Needs a **12 MHz crystal**, a reference resistor and several capacitors; built-in 5V to 3.3V regulator | Larger SSOP-28 package; fits, but not as small | Long track record, well documented. Single-TT |
 
@@ -206,7 +211,10 @@ well under the 500 mA limit (table below), so the fixes are:
 2. On a custom board (level 3), wire the hub chip's self-powered pin so it reports itself as self-powered. This is a
    common trick in single-case devices like this one. It bends the USB rules but is safe here because the total is
    well under 500 mA.
-3. Set the ESP32 firmware to ask for 100 mA.
+3. Set the ESP32 firmware to ask for 100 mA. **This one is required for level 2, not optional:** the Arduino USB code
+   the brain firmware is built on asks for **500 mA** unless told otherwise, so behind a bus-powered hub the computer
+   may refuse to switch on the brain itself. The fix is one line in the firmware, `USB.usbPower(100);` before
+   `USB.begin();`. Level 1 (straight into the computer) does not need it.
 
 We have not checked how the Adafruit breakout wires this pin. Test with your own stick before closing the case.
 
@@ -215,16 +223,18 @@ We have not checked how the Adafruit breakout wires this pin. Test with your own
 | Item | Typical | Worst case |
 |---|---|---|
 | ESP32-S3, Wi-Fi and Bluetooth **off** in firmware, USB running | 20 to 40 mA | 60 mA |
-| WS2812 RGB LED (brightness capped in firmware) | 2 to 8 mA | 36 mA |
+| WS2812 RGB LED (brightness capped in firmware) | 2 to 8 mA | 36 to 60 mA |
 | 0.96" OLED, a few lines of text | 6 to 12 mA | 25 to 30 mA (every pixel lit) |
 | Hub chip (CH334F class) | 30 to 50 mA | 85 mA (figure listed for the CH335F) |
 | Flash stick at USB 2.0 speed, reading | 60 to 150 mA | 200 to 250 mA |
-| **Total** | **about 120 to 260 mA** | **about 470 mA** |
+| **Total** | **about 120 to 260 mA** | **about 470 to 490 mA** |
 
 The worst case is every part at maximum at the same moment, which does not happen in practice (the firmware never
-lights every pixel and the LED at full white together). It still fits under a USB 2.0 port's **500 mA**. USB 3 ports
-(including the USB-A ports on 2013 MacBook Air and Pro models) give 900 mA. Heat is about 0.6 to 1.3 W typical and
-under 2.4 W even in the impossible worst case: the case gets barely warm, so no vents are needed.
+lights every pixel and the LED at full white together). It still fits, only just, under a USB 2.0 port's **500 mA**.
+The hub is a USB 2.0 device, so 500 mA is also what it is promised on a USB 3 port, including the USB-A ports on 2013
+MacBook Air and Pro models (900 mA is only for USB 3 devices). Do not add anything else that draws power. Heat is
+about 0.6 to 1.3 W typical and under 2.5 W even in the impossible worst case: the case gets barely warm, so no vents
+are needed.
 
 ### Case (3D-printed, level 2)
 
@@ -307,7 +317,7 @@ Notes:
   which covers the power budget above.
 - Old computers with only USB-A ports (for example a 2013 MacBook) need a USB-C (socket) to USB-A (plug) adapter.
   Those adapters are outside the USB-C rules because they can let a USB-C device draw too much from a USB-A port; that
-  risk does not apply here because this stick never draws more than about 470 mA, but use a well-made one.
+  risk does not apply here because this stick never draws more than about 490 mA, but use a well-made one.
 - Parts change: USB-C plug breakout about £1 to £3. Everything else and the case are as level 2; the plug opening
   becomes 8.5 x 2.6 mm and the plug sticks out about 6.5 mm.
 
@@ -334,26 +344,45 @@ board layout and is out of scope.
 ## Security: why the brain does not weaken "the stick cannot be attacked"
 
 Unbrick's promise is that the stick is not a way in, either into the computer being repaired or into the next
-computer. The brain keeps that promise because of five rules. The firmware and the hardware above follow all of them.
+computer. The brain keeps that promise because of five rules. The hardware above follows all of them. The firmware
+follows rules 1, 3 and 4 today; rule 2 (locking) is a separate step you do once per board, and the full version of it
+is not possible yet with the way the firmware is built (see rule 2).
 
 1. **No keyboard, mouse or network device. Ever.** The firmware only shows up as a USB serial port (the "CDC" class
-   every system has a built-in driver for). It never presents itself as a keyboard (HID), which is how "BadUSB"
-   attacks type commands into a computer. Unbrick's BadUSB guard (being added separately) would also switch off any
-   unexpected keyboard, including a tampered brain.
+   that Windows 10 and later, macOS and Linux have a built-in driver for). It never presents itself as a keyboard
+   (HID), which is how "BadUSB" attacks type commands into a computer. This is a promise of the firmware, not of the
+   chip: rewritten firmware could be a keyboard, which is why rule 2 matters. Unbrick's BadUSB guard (on its own
+   branch) is an extra layer: on Linux it switches off a new keyboard from a maker of programmable boards, which
+   includes the ESP32-S3's maker, or one that types faster than a person. On a Mac it only warns, and a tampered
+   board can lie about its maker, so it is a backstop, not the main defence.
 2. **Locked firmware.** On the ESP32-S3 you can permanently burn "eFuses" so that:
    - **Secure Boot v2** is on: the chip only runs firmware signed with your key. A program on an infected computer can
      no longer turn the brain into a keyboard, because its firmware would not be signed.
    - **Secure download mode** is on (or download mode is disabled): the USB flashing tool can no longer read the chip
-     and is limited to a few safe commands. Signed updates still work.
+     and is limited to a few safe commands. Signed updates still work. An infected computer could still erase the
+     brain's firmware (the light stops working), but it could not make it run anything unsigned.
    - USB JTAG debugging is disabled.
    - **Flash encryption** (optional): the firmware cannot be read out even by someone with the chip in their hands. It
      is not needed for safety because the brain holds no secrets, so it is optional.
    eFuses cannot be undone. Keep your signing key safe and off the stick; if you lose it you can never update that
    board again. Until the eFuses are burned, treat the brain as a prototype (see level 1's limit).
+
+   **Not possible yet with the current firmware build.** The brain firmware is built with PlatformIO's ready-made
+   Arduino package, and that package cannot switch Secure Boot on. It needs the firmware moved to a full ESP-IDF build
+   with Arduino as a component. Until then, a smaller lock works with the firmware as it is:
+   - burn `DIS_USB_SERIAL_JTAG` (switches off the chip's built-in USB debug port, which the firmware does not use; it
+     is the port an infected computer could catch at power-on to start the updater) and `DIS_USB_JTAG`;
+   - the firmware already ignores the "1200 baud" and DTR/RTS reboot-into-updater requests over its own USB port.
+   After that, the updater can only be started by holding the board's BOOT button while plugging it in, which a
+   program on the computer cannot do. Updating then means holding BOOT yourself. This is our reading of Espressif's
+   documents and has not been tried on a board: burn one spare board first and check it still lights up and can be
+   updated with BOOT held.
 3. **The storage is out of reach.** In levels 2 and 3 the flash stick and the ESP32 are two separate devices on two
    separate hub ports. USB devices cannot talk to each other; only the computer can talk to each of them. There is no
    wire from the ESP32 to the stick's data lines, only shared 5 V and ground. Even fully taken over, the ESP32 cannot
-   read, change or plant files on the stick. In level 1 they are not even in the same plug.
+   read, change or plant files on the stick directly. The only way round is through the computer, for example by
+   pretending to be a keyboard and typing commands, which is what rules 1 and 2 stop. In level 1 they are not even in
+   the same plug.
 4. **The light only shows what the computer tells it.** The brain has no sensors, makes no decisions and sends nothing
    back except "I'm here" and its firmware version. Wi-Fi and Bluetooth are **never switched on** by the firmware
    (and are left out of the build), so it cannot be reached over the air and cannot send anything anywhere. The worst a
@@ -373,8 +402,10 @@ or the whole stick). That is true of every USB stick.
 ## Test bench
 
 A good mix of test computers: one modern PC with USB-C, one older PC with a legacy BIOS, and an old Intel Mac. A 2013
-MacBook Air or Pro is ideal: it has USB 3 type A ports (900 mA), boots from USB with Option held at power on, and has a
-built-in driver for USB serial ports, so the brain appears without installing anything. Things to check on each:
+MacBook Air or Pro is ideal: it has USB 3 type A ports (500 mA for USB 2.0 devices like the brain and the level 2 hub),
+boots from USB with Option held at power on, and has a built-in driver for USB serial ports, so the brain appears
+without installing anything. The newest macOS these models run is macOS 11 Big Sur. Level 1 needs a USB-A to USB-C
+cable there. Things to check on each:
 
 - the stick and the brain both appear (macOS: System Information > USB shows the hub with both behind it);
 - no "not enough power" warning;
@@ -388,8 +419,13 @@ built-in driver for USB serial ports, so the brain appears without installing an
 - **Live prices and stock.** Distributor pages did not show live prices to our tools; figures come from recent
   snapshots on LCSC, Adafruit, The Pi Hut, Rapid, RobotShop UK, PriceRunner and OnBuy, and from search listings.
   Dollar prices were converted at roughly £0.75 to £0.80 per US dollar, which we did not check against a live rate.
-- **CH334F transaction-translator mode** (single or multi): not confirmed from the datasheet we could read. CH335F is
-  multi-TT. Whether the **CH335F** also runs without a crystal is not confirmed.
+- **CH334F transaction-translator mode** (single or multi): Adafruit's product page says the chip supports multi-TT;
+  not confirmed from the datasheet. It does not matter for this design (one full-speed device). Whether the
+  **CH335F** also runs without a crystal is not confirmed.
+- **The smaller lock in "Security" rule 2** (`DIS_USB_SERIAL_JTAG`): the eFuse names are checked against ESP-IDF's
+  ESP32-S3 eFuse table, but the effect has not been tried on a board.
+- **WS2812 worst-case current**: datasheets give about 60 mA at 5 V full white; at 3.3 V it is less. We used the
+  range.
 - **CH335F price**: not found.
 - **FE1.1s and GL850G external parts**: from their published reference designs as we know them (12 MHz crystal and
   built-in regulators); passive values not re-checked. The FE1.1s mixed-speed problem comes from one forum post.
@@ -408,6 +444,9 @@ built-in driver for USB serial ports, so the brain appears without installing an
 - ESP32-S3 USB full speed, Secure Boot v2, secure download mode, flash encryption: Espressif ESP32-S3 datasheet and
   ESP-IDF security guides (docs.espressif.com).
 - ESP32-S3 current: docs.deneyapkart.org (ESP32-S3 power consumption).
+- ESP32-S3 eFuse names: ESP-IDF `components/efuse/esp32s3/esp_efuse_table.csv`. Arduino USB default of 500 mA:
+  arduino-esp32 `cores/esp32/USB.cpp`. Secure Boot with PlatformIO's Arduino package: PlatformIO community forum
+  threads on Secure Boot for the ESP32-S3.
 - CH334F / CH335F: LCSC C5187527 and C5137013, JLCPCB part pages, WCH CH334/CH335 datasheet, Linux kernel binding
   wch,ch334.yaml, Adafruit CH334F breakout guide and product page 5999.
 - FE1.1s: LCSC C9359 / C6776948 / C5370767, Digi-Key forum overview, sudomod.com forum thread.
