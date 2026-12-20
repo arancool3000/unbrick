@@ -19,12 +19,13 @@ ok()   { PASSN=$((PASSN+1)); echo "PASS  $*"; }
 bad()  { FAILN=$((FAILN+1)); echo "FAIL  $*"; }
 check() { if eval "$1"; then ok "$2"; else bad "$2"; fi; }
 cleanup() {
-  cryptsetup close enc-test-setup 2>/dev/null; cryptsetup close enc-test-open 2>/dev/null
+  udevadm settle 2>/dev/null; cryptsetup close enc-test-setup 2>/dev/null; cryptsetup close enc-test-open 2>/dev/null
   for f in "$IMG".*; do for l in $(losetup -j "$f" 2>/dev/null | cut -d: -f1); do
     cryptsetup close "unbrick-$(basename "$l")" 2>/dev/null; losetup -d "$l" 2>/dev/null; done; done
-  rm -f "$IMG".*
+  rm -f "$IMG".*; rmdir /var/lib/unbrick-enc-test 2>/dev/null
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM
 newloop() { truncate -s "${2:-32M}" "$IMG.$1"; losetup -f --show "$IMG.$1"; }   # cleanup finds them by file
 # the gate, with no screen to ask on (setsid: no terminal), key (if any) on stdin
 gate() { local key=$1; shift
