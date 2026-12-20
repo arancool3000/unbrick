@@ -1,0 +1,9 @@
+downloads/
+Tools/clamav-db/
+Tools/Windows/*.exe
+Quarantine/*
+Reports/*
+!Quarantine/.keep
+!Reports/.keep
+*.iso
+.DS_Store

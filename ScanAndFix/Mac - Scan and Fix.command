@@ -1,0 +1,41 @@
+#!/bin/bash
+# Double-click to scan and repair this Mac. Asks for the Mac's password once (for disk checks).
+# Viruses are quarantined in an encrypted archive (password: infected), never auto-deleted.
+STICK="$(cd "$(dirname "$0")/.." && pwd)"
+STAMP=$(date +%F_%H%M); HOST=$(scutil --get ComputerName 2>/dev/null || hostname)
+REPORT="$STICK/Reports/$HOST-$STAMP.txt"; QDIR="$STICK/Quarantine/$HOST-$STAMP"
+mkdir -p "$STICK/Reports" "$QDIR"
+say_() { echo "$*" | tee -a "$REPORT"; }
+ask() { read -r -p "$1 [y/N] " a; [[ $a =~ ^[yY] ]]; }
+
+say_ "=== Scan & Fix: $HOST, $(date) ==="
+say_ ""; say_ "[1/6] Disk health"
+diskutil info / | grep -E "SMART|Device / Media|Volume Free" | sed 's/^/  /' | tee -a "$REPORT"
+
+say_ ""; say_ "[2/6] File system check (read-only)"
+if diskutil verifyVolume / 2>&1 | tee -a "$REPORT" | grep -q "appears to be OK"; then say_ "  OK"
+else say_ "  Problems found. Fixing the startup disk needs Recovery Mode: hold the power button at startup → Options → Disk Utility → First Aid."; fi
+
+say_ ""; say_ "[3/6] Apps that crashed recently"
+ls -t ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | grep -E "\.(ips|crash)$" | head -15 | sed 's/^/  /' | tee -a "$REPORT"
+
+say_ ""; say_ "[4/6] Things that start automatically"
+ls ~/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons 2>/dev/null | grep -v -E "^com\.apple|^$|:$" | sed 's/^/  /' | tee -a "$REPORT"
+
+say_ ""; say_ "[5/6] Free space and clean-up"
+df -h / | tail -1 | sed 's/^/  /' | tee -a "$REPORT"
+CACHE=$(du -sh ~/Library/Caches 2>/dev/null | cut -f1); say_ "  app caches: $CACHE"
+if ask "  Clear app caches (safe; apps rebuild them)?"; then rm -rf ~/Library/Caches/* 2>/dev/null; say_ "  caches cleared"; fi
+
+say_ ""; say_ "[6/6] Virus scan (ClamAV)"
+CLAM=$(command -v clamscan || ls "$STICK"/Tools/Mac/clamav/bin/clamscan 2>/dev/null)
+if [ -n "$CLAM" ]; then
+  "$CLAM" --database="$STICK/Tools/clamav-db" -r -i --no-summary ~ /Applications /Library 2>/dev/null | while IFS= read -r line; do
+    f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
+    say_ "  FOUND: $sig in $f"; bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty
+  done
+  grep -q "FOUND:" "$REPORT" || say_ "  nothing found"
+else say_ "  ClamAV not found on the stick"; fi
+
+say_ ""; say_ "Done. Report saved to $REPORT"
+read -r -p "Press Enter to close"
