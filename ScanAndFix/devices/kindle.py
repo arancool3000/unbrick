@@ -12,7 +12,7 @@ Works on Mac, Linux / Raspberry Pi and Windows with only the Python standard lib
   python3 kindle.py putback              6. copy rescued books back if any went missing
   python3 kindle.py baseline             remember the add-ons as they are now as "known-good"
   python3 kindle.py bisect start|good|bad|status|stop   find which changed add-on breaks it, half at a time
-  python3 kindle.py undo [session]       put everything a session moved to quarantine back (latest if not given)
+  python3 kindle.py undo [session|all]   put back what a session moved to quarantine (newest if not given)
   python3 kindle.py unreadable           the e-reader is plugged in but its drive won't open: look at why
 
 Options: --root <folder>  the e-reader's storage (if it isn't found by itself)
@@ -22,7 +22,7 @@ MODE=scan changes nothing; MODE=auto says yes only to steps that can be undone. 
 (or --yes-repair). Nothing is ever deleted from the e-reader: anything removed is moved to quarantine first, with
 a log, and 'undo' puts it back.
 """
-import datetime, hashlib, json, os, platform, re, secrets, shutil, sqlite3, struct, subprocess, sys, time
+import datetime, errno, hashlib, json, os, platform, re, secrets, shutil, sqlite3, struct, subprocess, sys, time
 
 OS = "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
 MODE = (os.environ.get("MODE") or "ask").strip().lower()
@@ -43,6 +43,15 @@ SCANFIX = os.path.join(STICK, "ScanAndFix")
 
 class Stop(Exception):
     """A plain-English reason to stop. Printed as-is, never as a traceback."""
+
+
+class DestError(Exception):
+    """Writing the copy failed (the stick or this computer is full or read-only), not reading the e-reader."""
+    def __init__(self, err=None): super().__init__(err); self.errno = err
+
+UNPLUGGED = ("The e-reader was unplugged (or its drive closed) part way through, so Unbrick stopped there and changed "
+             "nothing more. Plug it back in and run this again; anything already moved to quarantine can be put back "
+             "with 'undo'.")
 
 
 # ---------------------------------------------------------------- output the app understands
@@ -171,7 +180,7 @@ def jsave(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".new"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False); f.flush(); os.fsync(f.fileno())
+        json.dump(data, f, indent=1, ensure_ascii=True); f.flush(); os.fsync(f.fileno())
     os.replace(tmp, path)
 
 def writable_dir(*cands):
@@ -200,6 +209,50 @@ def inside(root, rel):
     p = os.path.realpath(os.path.join(root, rel))
     return p if p == r or p.startswith(r.rstrip(os.sep) + os.sep) else None
 
+def dev_of(path):
+    try: return os.stat(path).st_dev
+    except OSError: return None
+
+def is_readonly(path):
+    """True when nothing can be written in this folder (a locked or read-only drive)."""
+    try:
+        if hasattr(os, "statvfs") and os.statvfs(path).f_flag & getattr(os, "ST_RDONLY", 1): return True
+    except OSError:
+        pass
+    return OS != "windows" and os.path.isdir(path) and not os.access(path, os.W_OK)
+
+def copy_checked(src, dst, sha):
+    """Copy src to dst through a temporary name next to it, so a full or vanishing drive never leaves a half-written
+    file under the real name. Only our own temporary file is ever removed."""
+    tmp = os.path.join(os.path.dirname(dst), f".unbrick-restore-{secrets.token_hex(4)}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        if sha256_file(tmp) != sha: raise OSError(errno.EIO, "copy differs")
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            if os.path.lexists(tmp): os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+# Characters an e-reader's FAT/exFAT drive can't hold. Seeing one means this computer mangled the name (Linux opens
+# FAT drives with iso8859-1 names unless told 'utf8', and shows other letters as '?'). Such a file can be read and
+# removed, but never created again under that name, so it must never be moved off.
+FAT_BAD = re.compile(r'[?*<>|":\\\x00-\x1f]')
+
+def lossy_name(rel):
+    return any(FAT_BAD.search(part) for part in re.split(r"[\\/]", rel) if part)
+
+def safe_name(rel):
+    """A name any drive can store, for a rescued file whose own name the stick can't hold."""
+    base = os.path.basename(rel)
+    stem, ext = os.path.splitext(base)
+    tag = hashlib.sha256(os.fsencode(rel)).hexdigest()[:10]
+    stem = re.sub(r"[^A-Za-z0-9 ._()-]", "_", stem)[:60].strip(" .") or "file"
+    ext = re.sub(r"[^A-Za-z0-9.]", "_", ext)[:10]
+    return os.path.join("_renamed", f"{stem}-{tag}{ext}")
+
 def u16(b, o): return struct.unpack_from("<H", b, o)[0]
 def u32(b, o): return struct.unpack_from("<I", b, o)[0]
 def u64(b, o): return struct.unpack_from("<Q", b, o)[0]
@@ -223,6 +276,7 @@ class Reader:
         self.kind, self.root, self.dev, self.whole, self.fs, self.label, self.via, self.usb = \
             kind, root, dev, whole, fs, label, via, usb
         self.mount_opts = ""
+        self.anchor = dev_of(root) if root else None      # which drive the folder was on when we found it
 
     @property
     def name(self): return KIND_NAME.get(self.kind, "e-reader")
@@ -232,6 +286,16 @@ class Reader:
         if self.label: bits.append(f"drive '{clean(self.label)}'")
         if self.root: bits.append(f"open at {self.root}")
         return ", ".join(bits) + (f" ({self.dev}" + (f", {self.fs})" if self.fs else ")") if self.dev else "")
+
+
+def present(reader):
+    """Is the e-reader's storage still there? An unplugged drive's folder disappears, or (on Linux) stays behind as an
+    empty folder on the computer's own disk; either way nothing must be written there."""
+    if not reader.root or not os.path.isdir(reader.root): return False
+    return reader.anchor is None or dev_of(reader.root) == reader.anchor
+
+def still_there(reader):
+    if not present(reader): raise Stop(UNPLUGGED)
 
 
 def kind_of_root(root, label=""):
@@ -413,6 +477,7 @@ def pick_reader(args_root=None, args_dev=None, quiet=False):
 # ---------------------------------------------------------------- quarantine: moved, logged, undoable
 
 QROOT = None
+SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 def quarantine_base():
     global QROOT
@@ -420,12 +485,34 @@ def quarantine_base():
         QROOT = writable_dir(os.path.join(STICK, "Quarantine", "e-readers"), home_fallback("Quarantine"))
     return QROOT
 
+def quarantine_bases():
+    """Everywhere a quarantine can be (the stick first, then this computer), writable or not: undo only reads."""
+    return [os.path.join(STICK, "Quarantine", "e-readers"), home_fallback("Quarantine")]
+
+def sessions():
+    """[(made, base, session, log)] oldest first, from every quarantine place."""
+    out = []
+    for b in quarantine_bases():
+        try: names = os.listdir(b)
+        except OSError: continue
+        for n in names:
+            if not SESSION_RE.match(n): continue
+            log = jload(os.path.join(b, n, "restore-log.json"), None)
+            if isinstance(log, dict) and isinstance(log.get("items"), list):
+                out.append((str(log.get("made", "")), b, n, log))
+    out.sort(key=lambda x: (x[0], x[2]))
+    return out
+
+def outstanding(log):
+    return [it for it in log.get("items", []) if not it.get("restored_at")]
+
 class Quarantine:
     """Moves items off the e-reader into a folder on the stick (or this computer), checks every byte arrived,
-    and only then removes the original. restore-log.json records everything, so 'undo' can put it back."""
-    def __init__(self, reader, session=None):
+    writes the restore log, and only then takes the original off. 'undo' reads the log to put it back."""
+    def __init__(self, reader, session=None, base=None):
         self.reader = reader
-        base = quarantine_base()
+        base = base or quarantine_base()
+        self.base = base
         if session:
             self.session = session
         else:
@@ -437,6 +524,9 @@ class Quarantine:
         self.logp = os.path.join(self.dir, "restore-log.json")
         self.log = jload(self.logp, None) or {"session": self.session, "kind": reader.kind, "label": reader.label,
                                               "made": datetime.datetime.now().isoformat(timespec="seconds"), "items": []}
+        self.gone = False
+        self.readonly = False
+        self.mangled = False
 
     def _save(self):
         jsave(self.logp, self.log)
@@ -447,18 +537,36 @@ class Quarantine:
                         "Plug the e-reader in, then put it all back with:\n\n"
                         f"  python3 \"{me}\" undo {self.session}\n\n"
                         "(add --root <the e-reader's folder> if it isn't found by itself)\n")
-            with open(os.path.join(quarantine_base(), "latest.txt"), "w") as f: f.write(self.session + "\n")
+            with open(os.path.join(self.base, "latest.txt"), "w") as f: f.write(self.session + "\n")
         except OSError:
             pass
 
+    def _try_save(self):
+        try: self._save(); return True
+        except OSError: return False
+
+    def _root_ok(self, root):
+        if not os.path.isdir(root): return False
+        if os.path.abspath(root) == os.path.abspath(self.reader.root or ""): return present(self.reader)
+        return True
+
     def move(self, rel, reason):
-        """Move one file or folder (relative to the e-reader's root). Returns True when it's safely moved."""
+        """Move one file or folder (relative to the e-reader's root). True only when it's safely in quarantine,
+        recorded in the restore log, and off the e-reader."""
         src = os.path.join(self.reader.root, rel)
-        if not os.path.lexists(src): return False
-        dst = os.path.join(self.dir, "files", rel)
-        files, total = [], 0
-        if os.path.isdir(src) and not os.path.islink(src):
-            for d, dirs, fs in os.walk(src):
+        if not os.path.lexists(src) or not present(self.reader): return False
+        if is_readonly(os.path.dirname(src)):
+            self.readonly = True
+            warn(f"the e-reader is read-only, so {short(rel)} was left where it is", private=True)
+            return False
+        store, n = "files", 2          # never overwrite an earlier quarantined copy with the same name
+        while os.path.lexists(os.path.join(self.dir, store, rel)): store = f"files-{n}"; n += 1
+        files, dirs, total = [], [], 0
+        is_dir = os.path.isdir(src) and not os.path.islink(src)
+        mangled = lossy_name(rel)
+        if is_dir:
+            for d, ds, fs in os.walk(src):
+                for x in ds: dirs.append(os.path.relpath(os.path.join(d, x), self.reader.root))
                 for f in fs:
                     p = os.path.join(d, f)
                     files.append(os.path.relpath(p, self.reader.root))
@@ -468,17 +576,22 @@ class Quarantine:
             files = [rel]
             try: total = os.path.getsize(src)
             except OSError: total = 0
-        free = free_space(os.path.dirname(self.dir) if os.path.exists(os.path.dirname(self.dir)) else quarantine_base())
+        if mangled or any(lossy_name(x) for x in files + dirs):
+            self.mangled = True
+            warn(f"{short(rel)} has a name this computer shows wrongly, so it couldn't be put back under the same "
+                 "name: left where it is", private=True)
+            return False
+        free = free_space(os.path.dirname(self.dir) if os.path.exists(os.path.dirname(self.dir)) else self.base)
         if free is not None and free < total + 10 * MB:
             warn(f"not enough room in quarantine for {hsize(total)}; left it where it is")
             return False
-        record = {"rel": rel, "type": "dir" if os.path.isdir(src) else "file", "reason": reason,
+        record = {"rel": rel, "type": "dir" if is_dir else "file", "reason": reason, "store": store, "dirs": dirs,
                   "moved_at": datetime.datetime.now().isoformat(timespec="seconds"), "files": {}, "restored_at": None}
         try:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if record["type"] == "dir": os.makedirs(dst, exist_ok=True)
+            for x in [rel] + dirs if is_dir else []:
+                os.makedirs(os.path.join(self.dir, store, x), exist_ok=True)
             for f in files:
-                s, t = os.path.join(self.reader.root, f), os.path.join(self.dir, "files", f)
+                s, t = os.path.join(self.reader.root, f), os.path.join(self.dir, store, f)
                 os.makedirs(os.path.dirname(t), exist_ok=True)
                 shutil.copy2(s, t)
                 hs, ht = sha256_file(s), sha256_file(t)
@@ -488,57 +601,79 @@ class Quarantine:
         except OSError:
             warn(f"couldn't make a checked copy of {short(rel)}, so it was left where it is", private=True)
             return False
-        # every byte is safe in quarantine: now take it off the e-reader
+        # the restore log knows about it before anything leaves the e-reader, so an interrupted move can be undone
+        record["state"] = "moving"
+        self.log["items"].append(record)
+        if not self._try_save():
+            self.log["items"].remove(record)
+            warn(f"couldn't write the restore log, so {short(rel)} was left where it is (is the stick full or read-only?)", private=True)
+            return False
         try:
-            if record["type"] == "dir":
-                for d, dirs, fs in os.walk(src, topdown=False):
+            if is_dir:
+                for d, ds, fs in os.walk(src, topdown=False):
                     for f in fs: os.remove(os.path.join(d, f))
-                    for x in dirs:
-                        try: os.rmdir(os.path.join(d, x))
-                        except OSError: pass
+                    for x in ds: os.rmdir(os.path.join(d, x))
                 os.rmdir(src)
             else:
                 os.remove(src)
         except OSError:
-            warn(f"{short(rel)} was copied to quarantine but the e-reader wouldn't let go of it (read-only?)", private=True)
-            record["note"] = "original still on the e-reader"
-        self.log["items"].append(record); self._save()
+            # couldn't take all of it off: put back whatever did come off, so the e-reader is as it was
+            self.restore([rel])
+            record["note"] = "couldn't be taken off the e-reader; left in place"
+            self._try_save()
+            warn(f"{short(rel)} couldn't be taken off the e-reader (read-only or in use), so it was left in place", private=True)
+            return False
+        record["state"] = "moved"
+        self._try_save()
         return True
 
     def restore(self, rels=None, root=None):
-        """Put items back. Never overwrites a different file already there; that one is kept and the
-        quarantined copy goes next to it with '(from quarantine)' in its name."""
+        """Put items back, each file checked byte for byte. Never overwrites a different file already there; that
+        one is kept and the quarantined copy goes next to it with '(from quarantine)' in its name. Never creates
+        the e-reader's own folder: if it's gone (unplugged), it stops and the rest stays safely in quarantine."""
         root = root or self.reader.root
         done = bad = 0
         for it in reversed(self.log["items"]):
             if it.get("restored_at") or (rels is not None and it["rel"] not in rels): continue
+            if not self._root_ok(root):
+                self.gone = True; bad += 1; continue
             ok = True
+            store = os.path.join(self.dir, it.get("store", "files"))
             for f, (size, sha) in it["files"].items():
-                q = inside(os.path.join(self.dir, "files"), f)
-                t = inside(root, f)
+                q, t = inside(store, f), inside(root, f)
                 try:
                     if not q or not t: raise OSError("outside")
-                    if os.path.exists(t):
-                        if sha256_file(t) == sha: continue
+                    if os.path.lexists(t):
+                        if os.path.isfile(t) and sha256_file(t) == sha: continue
                         b, e = os.path.splitext(t); t = f"{b} (from quarantine){e}"
+                        if os.path.isfile(t) and sha256_file(t) == sha: continue
+                    if not self._root_ok(root): self.gone = True; raise OSError("gone")
                     os.makedirs(os.path.dirname(t), exist_ok=True)
-                    shutil.copy2(q, t)
-                    if sha256_file(t) != sha: raise OSError("differs")
+                    copy_checked(q, t, sha)
                 except OSError:
                     ok = False
-            if it["type"] == "dir":
-                try: os.makedirs(os.path.join(root, it["rel"]), exist_ok=True)
-                except OSError: pass
+            for d in ([it["rel"]] if it["type"] == "dir" else []) + list(it.get("dirs", [])):
+                t = inside(root, d)
+                try:
+                    if not t or not self._root_ok(root): raise OSError("gone")
+                    os.makedirs(t, exist_ok=True)
+                except OSError:
+                    ok = False
             if ok:
                 it["restored_at"] = datetime.datetime.now().isoformat(timespec="seconds"); done += 1
             else:
                 bad += 1
-                warn(f"couldn't put {short(it['rel'])} back completely (is the e-reader full or read-only?)", private=True)
-        self._save()
+                if not self.gone:
+                    warn(f"couldn't put {short(it['rel'])} back completely (is the e-reader full or read-only?)", private=True)
+        if self.gone:
+            warn("the e-reader disappeared (unplugged?) while things were going back. The rest is safe in quarantine: "
+                 "plug it back in and run undo again")
+        if not self._try_save() and done:
+            warn("the restore log on the stick couldn't be updated (read-only or full); running undo again is safe")
         return done, bad
 
     def moved(self):
-        return [it for it in self.log["items"] if not it.get("restored_at")]
+        return outstanding(self.log)
 
 
 # ---------------------------------------------------------------- step 1: rescue
@@ -577,32 +712,42 @@ def rescue_list(reader):
     return sorted(set(out)), errs
 
 def copy_tolerant(src, dst):
-    """Copy a file, reading around bad spots. Returns (sha256 of what was written, size, unreadable bytes)."""
+    """Copy a file, reading around bad spots. Returns (sha256 of what was written, size, unreadable bytes).
+    Reading the e-reader fails with OSError; writing the copy fails with DestError."""
     h, bad, size = hashlib.sha256(), 0, 0
-    with open(src, "rb") as fi, open(dst, "wb") as fo:
-        off = 0
-        while True:
-            try:
-                fi.seek(off); b = fi.read(MB)
-            except OSError:
-                b = bytearray()
-                for sub in range(0, MB, 65536):     # one bad spot: save everything around it
-                    try:
-                        fi.seek(off + sub); piece = fi.read(65536)
-                    except OSError:
-                        piece = b"\0" * 65536; bad += 65536
-                    b += piece
-                    if len(piece) < 65536: break
-                b = bytes(b)
+    with open(src, "rb") as fi:
+        try: fo = open(dst, "wb")
+        except OSError as e: raise DestError(e.errno)
+        try:
+            off = 0
+            while True:
                 try:
-                    end = os.path.getsize(src)
-                    if off + len(b) > end: bad -= max(0, off + len(b) - end); b = b[:max(0, end - off)]
+                    fi.seek(off); b = fi.read(MB)
                 except OSError:
-                    pass
-            if not b: break
-            fo.write(b); h.update(b); off += len(b); size += len(b)
-            if len(b) < MB and bad == 0: break
-        fo.flush(); os.fsync(fo.fileno())
+                    b = bytearray()
+                    for sub in range(0, MB, 65536):     # one bad spot: save everything around it
+                        try:
+                            fi.seek(off + sub); piece = fi.read(65536)
+                        except OSError:
+                            piece = b"\0" * 65536; bad += 65536
+                        b += piece
+                        if len(piece) < 65536: break
+                    b = bytes(b)
+                    try:
+                        end = os.path.getsize(src)
+                        if off + len(b) > end: bad -= max(0, off + len(b) - end); b = b[:max(0, end - off)]
+                    except OSError:
+                        pass
+                if not b: break
+                try: fo.write(b)
+                except OSError as e: raise DestError(e.errno)
+                h.update(b); off += len(b); size += len(b)
+                if len(b) < MB and bad == 0: break
+            try: fo.flush(); os.fsync(fo.fileno())
+            except OSError as e: raise DestError(e.errno)
+        finally:
+            try: fo.close()
+            except OSError: pass
     try: shutil.copystat(src, dst)
     except OSError: pass
     return h.hexdigest(), size, max(0, bad)
@@ -627,31 +772,68 @@ def rescue(reader, ctx):
     else:
         say(f"  Copying {len(files)} file{'s' if len(files) != 1 else ''} ({hsize(total)}) to {dest}")
     man = {"made": datetime.datetime.now().isoformat(timespec="seconds"), "kind": reader.kind, "label": reader.label,
-           "files": {}, "unreadable": [], "partial": []}
+           "files": {}, "unreadable": [], "partial": [], "not_saved": []}
+    where = "the stick" if dest.startswith(STICK) else "this computer"
+    full = False
     t0 = time.time()
     for i, rel in enumerate(files, 1):
         s, d = os.path.join(reader.root, rel), os.path.join(dest, rel)
         try:
-            os.makedirs(os.path.dirname(d), exist_ok=True)
-            sha, size, bad = copy_tolerant(s, d)
+            try:
+                try: os.makedirs(os.path.dirname(d), exist_ok=True)
+                except OSError as e: raise DestError(e.errno)
+                sha, size, bad = copy_tolerant(s, d); saved_as = None
+            except DestError as e:
+                if e.errno not in (errno.EINVAL, errno.ENAMETOOLONG, getattr(errno, "EILSEQ", -1), errno.ENOENT): raise
+                saved_as = safe_name(rel)                 # the stick can't hold this name: keep it under a safe one
+                d = os.path.join(dest, saved_as)
+                try: os.makedirs(os.path.dirname(d), exist_ok=True)
+                except OSError as e2: raise DestError(e2.errno)
+                sha, size, bad = copy_tolerant(s, d)
             man["files"][rel] = {"size": size, "sha256": sha, "bad_bytes": bad}
+            if saved_as: man["files"][rel]["saved_as"] = saved_as; man.setdefault("renamed", []).append(rel)
             if bad: man["partial"].append(rel)
+        except DestError as e:
+            man["not_saved"].append(rel)
+            full = full or e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
+            try:
+                if os.path.isfile(d): os.remove(d)      # our own half-written copy on the stick, not the e-reader's
+            except OSError:
+                pass
         except OSError:
             man["unreadable"].append(rel)
         if time.time() - t0 > 15 and i % 50 == 0:
             say(f"  ... {i} of {len(files)} copied"); t0 = time.time()
+    unplugged = not present(reader)
     man["unreadable"] += [e for e in errs if e not in man["unreadable"]]
     # verify: read every copy back and compare
-    bad_copies = [rel for rel, m in man["files"].items() if sha256_file(os.path.join(dest, rel)) != m["sha256"]]
-    man["verified"] = not bad_copies and bool(man["files"] or not files)
+    bad_copies = [rel for rel, m in man["files"].items() if sha256_file(os.path.join(dest, m.get("saved_as") or rel)) != m["sha256"]]
+    man["verified"] = not bad_copies and not man["not_saved"] and not unplugged and bool(man["files"] or not files)
     man["bad_copies"] = bad_copies
-    jsave(os.path.join(dest, "rescue-manifest.json"), man)
+    man["unplugged"] = unplugged
+    try:
+        jsave(os.path.join(dest, "rescue-manifest.json"), man)
+    except OSError:
+        man["verified"] = False
+        found(f"the list of what was rescued couldn't be written on {where} (is it full?), so the copy can't be counted as checked.")
     ok = len(man["files"]) - len(bad_copies)
-    if man["verified"]:
+    if unplugged:
+        found("the e-reader was unplugged (or its drive closed) during the copy, so the rescue copy isn't complete. "
+              "Nothing will be repaired on it.")
+    elif man["not_saved"]:
+        n = len(man["not_saved"])
+        found(f"{n} file{'s' if n != 1 else ''} couldn't be saved because {where} "
+              + ("is full." if full else "wouldn't accept them (read-only, or a name it can't store)."))
+        say("  The drive won't be repaired until every book is safely copied. Make room (or use a bigger stick) and run this again.")
+        for r in man["not_saved"][:10]: say(f"    not saved: {short(r)}", private=True)
+    elif man["verified"]:
         fixed(f"rescue copy made and checked: {ok} file{'s' if ok != 1 else ''} saved in {os.path.relpath(dest, STICK) if dest.startswith(STICK) else dest}")
     else:
         found(f"the rescue copy didn't check out ({len(bad_copies)} copies differ from what was read). "
               "The drive won't be repaired until a copy checks out.")
+    if man.get("renamed"):
+        warn(f"{len(man['renamed'])} file(s) have names {where} can't store, so they were saved under safe names in "
+             "_renamed/ (rescue-manifest.json lists the real names)")
     if man["partial"]:
         warn(f"{len(man['partial'])} file(s) had unreadable spots; everything around them was saved")
         for r in man["partial"][:10]: say(f"    partly saved: {short(r)}", private=True)
@@ -798,11 +980,14 @@ def repair_fs(reader):
             rc, out, err = run([tool, "-a", "-w", reader.dev], timeout=3600)
         if reader.root and not lx_remount(reader):
             warn("the drive was repaired but didn't open again by itself; unplug it and plug it back in")
+        else:
+            reader.anchor = dev_of(reader.root)
         return rc in (0, 1)
     if OS == "mac":
         rc, out, err = run(["diskutil", "repairVolume", reader.dev], timeout=3600)
         info = mac_info(reader.dev)
         if info.get("MountPoint"): reader.root = info["MountPoint"]
+        reader.anchor = dev_of(reader.root)
         return rc == 0
     rc, out, err = run(["chkdsk", reader.dev.rstrip("\\"), "/f", "/x"], timeout=7200)
     return rc in (0, 1)
@@ -1053,7 +1238,7 @@ def book_problem(path, ext, size):
     if head and not any(head):
         return "starts with nothing but empty space (a copy that never got its data)"
     if ext in MOBI_EXT:
-        if head[:4] in (b"CONT", b"\xeaDR") or head[:3] == b"TPZ": return None      # KFX / Topaz books
+        if head[:4] == b"CONT" or head[:3] in (b"\xeaDR", b"TPZ"): return None      # KFX (store) / Topaz books
         if len(head) < 78 or head[60:68] not in (b"BOOKMOBI", b"TEXtREAd") and ext != ".pdb":
             return "isn't a readable Kindle book inside (damaged or half-copied)"
         if head[60:68] in (b"BOOKMOBI", b"TEXtREAd"):
@@ -1183,6 +1368,13 @@ def clean_step(reader, ctx):
             fixed(f"moved to quarantine: {short(rel)}", private=True); moved += 1
             ctx.setdefault("quarantined", set()).add(rel)
     safe = [(rel, why) for rel, why, action in items if action == "move"]
+    if is_readonly(reader.root):
+        say(f"  The e-reader's drive is read-only (it's locked, or this computer opened it read-only), so nothing can be")
+        say(f"  moved off it. {len(items)} item(s) would have been looked at:")
+        for rel, why, action in items[:40]: say(f"    {short(rel)}: {why}", private=True)
+        say("  Your rescue copy has everything. Unplug it and plug it back in; a drive with file system errors is")
+        say("  often opened read-only, and the drive check (step 2) repairs that.")
+        return True
     if safe:
         say(f"  {len(safe)} item{'s' if len(safe) != 1 else ''} known to cause crashes, indexing loops or wasted space:")
         for rel, why in safe[:40]: say(f"    {short(rel)}: {why}", private=True)
@@ -1196,6 +1388,11 @@ def clean_step(reader, ctx):
         say(f"  {short(rel)}: {why}", private=True)
         if ask("Move it to quarantine? (can be undone)", auto_ok=False): do_move(rel, why)
         else: asked_no += 1
+    if q.readonly: say("  The e-reader turned out to be read-only, so some items stayed where they are.")
+    if q.mangled:
+        say("  Some names show up with '?' because this computer opened the e-reader without UTF-8 names. Those files")
+        say("  were left in place. Unplug it and plug it back in (desktops open it the right way), or on Linux open it")
+        say("  with:  sudo mount -o utf8 <its partition> <folder>   and run this again.")
     say(f"  {moved} troublemaker{'s' if moved != 1 else ''} moved to quarantine"
         + (f", {asked_no} left in place" if asked_no else "") + ".")
     if moved:
@@ -1371,63 +1568,137 @@ def bisect_cmd(reader, sub, all_addons=False):
         return 0
     if wbp:
         say("  (whatbroke.py is on the stick but doesn't offer bisect_suspects yet; using the built-in search.)")
+    # The built-in search finds every culprit, not just one. With the 'pending' add-ons in a fixed order, test k sets
+    # aside the confirmed culprits plus the first k pending ones. lo = a k known to still go wrong, hi = a k known to
+    # work. When hi = lo + 1, pending[hi-1] is a culprit; the ones after it are innocent. It's kept aside and the
+    # search goes on among the ones before it, until the e-reader works with only the culprits set aside.
     sp = bisect_state_path(reader)
     st = jload(sp, None)
     me = f"python3 {os.path.relpath(os.path.abspath(__file__), STICK)}"
-    def plan_round(st):
+    if st is not None and not all(k in st for k in ("session", "pending", "culprits", "lo", "hi", "test", "aside")):
+        if sub != "stop": raise Stop(f"The search was started by an older version of this tool. Stop it with:  {me} bisect stop")
+
+    def aside_for(st):
+        if st["test"] == "verify": return list(st["culprits"])
+        return list(st["culprits"]) + st["pending"][:st["test"]]
+
+    def apply(st):
+        """Make exactly aside_for(st) be in quarantine: put back what shouldn't be aside, then set aside the rest.
+        The state is saved before anything moves, so an interrupted round can always be stopped and undone."""
         q = Quarantine(reader, st["session"])
-        if st["round"] == 0:
-            batch = list(st["remaining"])
+        target = aside_for(st)
+        back = [u for u in st["aside"] if u not in target]
+        if back:
+            done, bad = q.restore(set(back))
+            out = {it["rel"] for it in q.moved()}
+            st["aside"] = [u for u in st["aside"] if u in out]
+            jsave(sp, st)
+            if bad:
+                raise Stop("Not everything could be put back on the e-reader (is it full, read-only or unplugged?). "
+                           f"Nothing else was moved. Sort that out, then run:  {me} bisect stop")
+        st["aside"] = sorted(set(st["aside"]) | set(target)); jsave(sp, st)
+        failed = [u for u in target if u not in {it["rel"] for it in q.moved()} and not q.move(u, "testing whether this add-on is the problem")]
+        out = {it["rel"] for it in q.moved()}
+        st["aside"] = [u for u in st["aside"] if u in out]; jsave(sp, st)
+        if failed:
+            done, bad = q.restore()
+            st["aside"] = [it["rel"] for it in q.moved()]
+            if not st["aside"]:
+                try: os.remove(sp)
+                except OSError: pass
+            else:
+                jsave(sp, st)
+            raise Stop(f"{len(failed)} add-on piece(s) couldn't be set aside (is the e-reader read-only, or the stick full?), "
+                       "so the search can't go on. " + ("Everything was put back." if not bad else
+                       f"Some things are still in quarantine; put them back with:  {me} bisect stop"))
+
+    def instructions(st):
+        st["round"] += 1; jsave(sp, st)
+        target = aside_for(st)
+        if st["test"] == "verify":
+            say(f"  Round {st['round']}: only the culprit{'s' if len(target) != 1 else ''} found so far "
+                f"{'are' if len(target) != 1 else 'is'} set aside; everything else is back, to check nothing else is to blame.")
         else:
-            batch = st["remaining"][:len(st["remaining"]) // 2]
-        for u in batch: q.move(u, "testing whether this add-on is the problem")
-        st["moved"] = batch; jsave(sp, st)
-        say(f"  Round {st['round'] + 1}: {len(batch)} of {len(st['remaining'])} suspect(s) moved to quarantine for now.")
-        for u in batch: say(f"    set aside: {short(u)}", private=True)
+            say(f"  Round {st['round']}: {len(target)} add-on piece(s) set aside for now.")
+        for u in target: say(f"    set aside: {short(u)}", private=True)
         say("  Now eject the e-reader, restart it (hold the power button, choose Restart), and use it the way that")
         say("  used to crash. Then plug it back in and tell Unbrick what happened:")
         say(f"    {me} bisect good    the problem is gone")
         say(f"    {me} bisect bad     it still happens")
+
+    def finish(st):
+        cul = st["culprits"]
+        if cul:
+            st["test"] = "verify"; apply(st)          # exactly the culprits stay aside
+        q = Quarantine(reader, st["session"])
+        if cul:
+            found(f"{'the add-on that causes' if len(cul) == 1 else str(len(cul)) + ' add-ons that cause'} the problem "
+                  f"{'has' if len(cul) == 1 else 'have'} been found")
+            for u in cul: say(f"    the culprit: {short(u)}", private=True)
+            try: os.remove(sp)
+            except OSError: pass
+            if ask(f"Keep {'it' if len(cul) == 1 else 'them'} in quarantine so the e-reader works? (can be undone)", auto_ok=True):
+                fixed(f"{'the culprit is' if len(cul) == 1 else 'the culprits are'} kept in quarantine; everything else is back")
+                say(f"  To put {'it' if len(cul) == 1 else 'them'} back:  {me} undo {q.session}")
+            else:
+                done, bad = q.restore()
+                say("  Put back. " + ("" if not bad else f"Some couldn't be: they're safe in {q.dir}"))
+        else:
+            done, bad = q.restore()
+            try: os.remove(sp)
+            except OSError: pass
+            say("  No add-on was to blame (everything is back in place).")
+        return 0
+
     if sub == "start":
-        if st: raise Stop(f"A search is already running (round {st['round'] + 1}). Use 'bisect good', 'bisect bad' or 'bisect stop'.")
+        if st: raise Stop(f"A search is already running (round {st.get('round', 0)}). Use 'bisect good', 'bisect bad' or 'bisect stop'.")
+        if is_readonly(reader.root): raise Stop("The e-reader's drive is read-only, so add-ons can't be set aside to test them.")
         sus = _bisect_suspects(reader, all_addons)
         q = Quarantine(reader)
-        st = {"session": q.session, "remaining": sus, "round": 0, "moved": []}
-        q._save()
-        say(f"  Looking for the culprit among {len(sus)} changed add-on piece(s).")
-        plan_round(st); return 0
+        if not q._try_save(): raise Stop("The quarantine folder can't be written (is the stick full or read-only?).")
+        st = {"session": q.session, "pending": sus, "culprits": [], "lo": 0, "hi": len(sus), "test": len(sus),
+              "aside": [], "round": 0}
+        jsave(sp, st)
+        say(f"  Looking for the culprit(s) among {len(sus)} changed add-on piece(s). First, all of them are set aside.")
+        apply(st); instructions(st); return 0
     if not st: raise Stop(f"No search is running. Start one with:  {me} bisect start")
     q = Quarantine(reader, st["session"])
     if sub == "status":
-        say(f"  Round {st['round'] + 1}; {len(st['remaining'])} suspect(s) left; {len(st['moved'])} set aside now."); return 0
+        say(f"  Round {st.get('round', 0)}; {len(st.get('culprits', []))} culprit(s) found so far; "
+            f"{len(st.get('pending', []))} add-on piece(s) still being looked at; {len(st.get('aside', []))} set aside now."); return 0
     if sub == "stop":
         done, bad = q.restore()
-        os.remove(sp); say(f"  Search stopped; {done} item(s) put back."); return 0 if not bad else 1
+        if bad: raise Stop(f"Search not stopped: {bad} item(s) couldn't be put back yet (is the e-reader plugged in and not full?). They're safe in {q.dir}")
+        os.remove(sp); say(f"  Search stopped; {done} item(s) put back."); return 0
     if sub not in ("good", "bad"): raise Stop("Say 'bisect good' (problem gone) or 'bisect bad' (still happens).")
-    moved = st["moved"]
-    q.restore(set(moved))
-    if st["round"] == 0 and sub == "bad":
-        os.remove(sp)
-        say("  With every changed add-on set aside it still went wrong, so the add-ons aren't the cause. All put back.")
-        say("  Next: the troublemakers step, the drive check, or a fresh official software update (step 5).")
-        return 0
-    st["remaining"] = moved if sub == "good" else [u for u in st["remaining"] if u not in moved]
-    st["round"] += 1
-    if len(st["remaining"]) == 1:
-        culprit = st["remaining"][0]
-        os.remove(sp)
-        found(f"the add-on that causes the problem has been found")
-        say(f"    the culprit: {short(culprit)}", private=True)
-        say("  It's back in place now. To keep it out, move it to quarantine (undoable):")
-        if ask("Move the culprit to quarantine now?", auto_ok=True):
-            q2 = Quarantine(reader)
-            if q2.move(culprit, "found by the add-on search as the cause of the problem"):
-                fixed("the culprit add-on was moved to quarantine")
-                say(f"  To put it back:  {me} undo {q2.session}")
-        return 0
-    if not st["remaining"]:
-        os.remove(sp); say("  No single add-on was to blame (everything is back in place)."); return 0
-    plan_round(st); return 0
+    good = sub == "good"
+    if st["test"] == "verify":
+        if good: return finish(st)
+        st["lo"], st["hi"] = 0, len(st["pending"])
+    elif st["round"] == 1 and not st["culprits"]:
+        if not good:
+            done, bad = q.restore()
+            if not bad: os.remove(sp)
+            say("  With every changed add-on set aside it still went wrong, so the add-ons aren't the cause."
+                + (" All put back." if not bad else f" Some couldn't be put back yet; they're safe in {q.dir}"))
+            say("  Next: the troublemakers step, the drive check, or a fresh official software update (step 5).")
+            return 0 if not bad else 1
+        st["hi"] = st["test"]
+    elif good:
+        st["hi"] = st["test"]
+    else:
+        st["lo"] = st["test"]
+    if st["hi"] - st["lo"] <= 1:
+        culprit = st["pending"][st["hi"] - 1]
+        st["culprits"].append(culprit)
+        st["pending"] = st["pending"][:st["hi"] - 1]
+        say(f"  Found a culprit: {short(culprit)}", private=True)
+        if not st["pending"]: return finish(st)
+        st["test"] = "verify"
+    else:
+        st["test"] = (st["lo"] + st["hi"]) // 2
+    jsave(sp, st)
+    apply(st); instructions(st); return 0
 
 def _bisect_suspects(reader, all_addons):
     base, changes, units = addon_changes(reader)
@@ -1529,6 +1800,7 @@ def putback(reader, ctx=None, rescue_dir=None):
         if not cands: say("  There's no rescue copy to put back from."); return True
         r = {"dest": cands[-1], "manifest": jload(os.path.join(cands[-1], "rescue-manifest.json"))}
     man, dest = r["manifest"], r["dest"]
+    still_there(reader)
     skip = ctx.get("quarantined", set())
     missing, differ = [], []
     for rel, m in man.get("files", {}).items():
@@ -1550,15 +1822,20 @@ def putback(reader, ctx=None, rescue_dir=None):
         say(f"  Not copied. They're all in {dest}"); return True
     q = ctx.get("quarantine") or Quarantine(reader); ctx["quarantine"] = q
     ok = bad = 0
-    for rel in missing + differ:
-        src, t = inside(dest, rel), inside(reader.root, rel)
+    todo = missing + differ
+    for i, rel in enumerate(todo):
+        if not present(reader):
+            bad += len(todo) - i
+            found("the e-reader was unplugged while books were going back; plug it in and run this step again.")
+            break
+        src, t = inside(dest, man["files"][rel].get("saved_as") or rel), inside(reader.root, rel)
         try:
             if not src or not t: raise OSError("outside")
+            if lossy_name(rel): raise OSError("name can't be written on this computer")
             if rel in differ and not q.move(rel, "replaced by the rescued copy (this is the damaged version)"):
                 bad += 1; continue
             os.makedirs(os.path.dirname(t), exist_ok=True)
-            shutil.copy2(src, t)
-            if sha256_file(t) != man["files"][rel]["sha256"]: raise OSError("differs")
+            copy_checked(src, t, man["files"][rel]["sha256"])
             ok += 1
         except OSError:
             bad += 1
@@ -1620,14 +1897,19 @@ def cmd_all(opts):
         say("  (scan only: nothing is copied, and nothing on the e-reader is changed)")
     else:
         rescue(reader, ctx)
+    still_there(reader)
     step(3, n, "Checking the e-reader's drive")
     checkdrive(reader, ctx)
+    still_there(reader)
     step(4, n, "Clearing known troublemakers (moved to quarantine, never deleted)")
     clean_step(reader, ctx)
+    still_there(reader)
     step(5, n, "Add-ons from a jailbreak")
     addons_step(reader, ctx)
+    still_there(reader)
     step(6, n, "Software version and official updates")
     firmware_step(reader, ctx)
+    still_there(reader)
     step(7, n, "Putting back anything that went missing")
     if ctx.get("rescue"): putback(reader, ctx)
     else: say("  (no rescue copy this time, so nothing to compare)")
@@ -1645,7 +1927,8 @@ def cmd_single(name, opts):
     say(f"  {reader.describe()}")
     ctx = {}
     if name == "rescue":
-        return 0 if rescue(reader, ctx) else 1
+        ok = rescue(reader, ctx); still_there(reader)
+        return 0 if ok else 1
     if name == "checkdrive":
         if not opts.get("rescue_dir"):
             state, s = check_fs(reader)
@@ -1665,23 +1948,56 @@ def cmd_single(name, opts):
         fixed(f"known-good list saved ({n} add-on piece{'s' if n != 1 else ''})"); return 0
     return 2
 
+def end_search_for(reader, session):
+    """An add-on search that used this quarantine session can't go on once its items are back: stop it."""
+    try: sp = bisect_state_path(reader)
+    except Stop: return
+    st = jload(sp, None)
+    if isinstance(st, dict) and st.get("session") == session:
+        try:
+            os.replace(sp, sp[:-len(".bisect.json")] + ".bisect-ended.json")
+            say("  (the add-on search that used it has been stopped)")
+        except OSError:
+            pass
+
 def cmd_undo(opts, session=None):
-    base = quarantine_base()
-    if not session: session = readf(os.path.join(base, "latest.txt")).strip()
-    if not session or not os.path.isfile(os.path.join(base, session, "restore-log.json")):
-        raise Stop("There's nothing in quarantine to put back" + (f" for '{clean(session)}'." if session else "."))
-    log = jload(os.path.join(base, session, "restore-log.json"), {})
+    """undo            put back the newest session that still has things in quarantine
+       undo <session>  that session;   undo all   every session that still has things in quarantine"""
+    if session and session.lower() != "all" and (not SESSION_RE.match(session) or ".." in session):
+        raise Stop(f"'{clean(session)[:40]}' isn't the name of a quarantine session. Run 'undo' alone for the latest one.")
+    every = sessions()
+    if session and session.lower() == "all":
+        targets = [x for x in every if outstanding(x[3])]
+        if not targets: raise Stop("There's nothing in quarantine to put back.")
+    elif session:
+        targets = [x for x in every if x[2] == session][-1:]
+        if not targets: raise Stop(f"There's nothing in quarantine to put back for '{clean(session)}'.")
+    else:
+        left = [x for x in every if outstanding(x[3])]
+        if not left: raise Stop("There's nothing in quarantine to put back.")
+        targets = left[-1:]
     reader, _ = pick_reader(opts.get("root"), opts.get("device"))
     if not reader: raise Stop("Plug the e-reader in (or say where it is with --root) so things can go back onto it.")
-    if log.get("label") and reader.label and log["label"] != reader.label and not opts.get("root"):
-        raise Stop("The e-reader plugged in now isn't the one these were taken from. Say which with --root if you're sure.")
-    q = Quarantine(reader, session)
-    left = q.moved()
-    if not left: say("  Everything from that session is already back."); return 0
-    done, bad = q.restore()
-    if done: fixed(f"{done} item(s) put back on the e-reader and checked")
-    if bad: found(f"{bad} item(s) couldn't be put back; they're still safe in {q.dir}")
-    return 0 if not bad else 1
+    still_there(reader)
+    rc = 0
+    for made, base, name, log in reversed(targets):
+        if log.get("label") and reader.label and log["label"] != reader.label and not opts.get("root"):
+            say(f"  Skipped {name}: the e-reader plugged in now isn't the one those were taken from (say which with --root if you're sure).")
+            rc = 1; continue
+        q = Quarantine(reader, name, base=base)
+        if not q.moved(): say(f"  Everything from {name} is already back."); continue
+        done, bad = q.restore()
+        end_search_for(reader, name)
+        if done: fixed(f"{done} item(s) put back on the e-reader and checked")
+        if bad:
+            found(f"{bad} item(s) couldn't be put back; they're still safe in {q.dir if not q.dir.startswith(STICK) else os.path.relpath(q.dir, STICK)}")
+            rc = 1
+        if q.gone: break
+    others = [x for x in sessions() if outstanding(x[3]) and x[2] not in {t[2] for t in targets}]
+    if others:
+        say(f"  {len(others)} other quarantine session(s) still hold items: {', '.join(x[2] for x in others[-5:])}")
+        say(f"  Put those back too with:  python3 {os.path.relpath(os.path.abspath(__file__), STICK)} undo all")
+    return rc
 
 def cmd_unreadable(opts):
     dev = opts.get("device")
@@ -1738,6 +2054,15 @@ def entry():
         rc = 0
     except MemoryError:
         say("This computer ran out of memory. Close other programs and try again."); rc = 1
+    except OSError as e:
+        if e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+            why = "A drive is full (the stick, the e-reader or this computer)."
+        elif e.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+            why = "A drive is read-only or locked (the stick, the e-reader or this computer's folder)."
+        else:
+            why = "A drive stopped answering or disappeared (unplugged?)."
+        say(f"{why} Unbrick stopped there; nothing more was changed. Anything already moved is in quarantine and "
+            "can be put back with 'undo'."); rc = 1
     except Exception as e:
         say(f"Something unexpected went wrong ({type(e).__name__}). Nothing more was changed; anything already moved "
             "is in quarantine and can be put back with 'undo'. Check the e-reader is still plugged in and try again.")
