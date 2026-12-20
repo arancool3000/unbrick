@@ -17,5 +17,7 @@ $zip = Join-Path $QDir ("{0}.7z" -f $hash.Substring(0,16))
 if (Test-Path $sevenZip) { & $sevenZip a -pinfected -mhe=on $zip $File | Out-Null }
 else { $zip = $zip -replace '\.7z$','.zip'; Compress-Archive -LiteralPath $File -DestinationPath $zip; Say "    (7zr.exe missing: zip is NOT encrypted)" }
 Say "    locked in quarantine: $zip"
-if ((Read-Host "    Delete the original now? [y/N]") -match '^[yY]') { Remove-Item -LiteralPath $File -Force; Say "    original deleted" }
+if ($env:MODE -eq 'scan') { Remove-Item -LiteralPath $zip -Force; Say "    (scan only: left in place)"; return }
+$del = if ($env:MODE -eq 'auto') { Say "    (automatic: original removed, safe copy kept in quarantine)"; $true } else { (Read-Host "    Delete the original now? [y/N]") -match '^[yY]' }
+if ($del) { Remove-Item -LiteralPath $File -Force; Say "    original deleted" }
 else { Say "    original left in place" }

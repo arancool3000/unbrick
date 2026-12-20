@@ -1,0 +1,50 @@
+#!/bin/bash
+# Start menu (Mac, Linux, Raspberry Pi). Counts down 10 seconds, then fixes everything safe by itself.
+# Press any key during the countdown to stop it and choose instead.
+DIR="$(cd "$(dirname "$0")" && pwd)"; STICK="$(dirname "$DIR")"
+case "$(uname -s)" in
+  Darwin) SCAN="$DIR/Mac - Scan and Fix.command";;
+  *)      SCAN="$DIR/Linux and Pi - Scan and Fix.sh";;
+esac
+WAIT=${WAIT:-10}
+
+clear 2>/dev/null
+cat <<'EOF'
+  ┌───────────────────────────────────────────┐
+  │              REPAIR STICK                 │
+  └───────────────────────────────────────────┘
+EOF
+stopped=no
+for ((s=WAIT; s>0; s--)); do
+  printf '\r  Auto-fix starts in %2d s.  Press any key to stop and choose.  ' "$s"
+  if read -r -s -n 1 -t 1 _ </dev/tty 2>/dev/null; then stopped=yes; break; fi
+done
+echo
+if [ "$stopped" = no ]; then
+  echo "  Starting automatic repair (safe fixes only; viruses are quarantined)..."
+  MODE=auto bash "$SCAN"; exit
+fi
+
+while true; do
+  cat <<'EOF'
+
+    1  Fix everything automatically   (safe fixes, quarantine viruses)
+    2  Scan only                      (change nothing, just report)
+    3  Scan, and ask me before each fix
+    4  Ask an AI to fix it            (Claude / ChatGPT)
+    5  Recover deleted files
+    6  Show the last report
+    q  Quit
+EOF
+  read -r -p "  Choose: " c </dev/tty
+  case $c in
+    1) MODE=auto bash "$SCAN";;
+    2) MODE=scan bash "$SCAN";;
+    3) MODE=ask  bash "$SCAN";;
+    4) bash "$DIR/ai-help.sh";;
+    5) bash "$DIR/recover.sh";;
+    6) r=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -- '-ai.txt' | head -1); [ -n "$r" ] && less "$r" || echo "  No reports yet.";;
+    q|Q) exit 0;;
+    *) echo "  Type a number from the list.";;
+  esac
+done

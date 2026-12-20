@@ -10,6 +10,8 @@ say_ "    size $(wc -c < "$f" | tr -d ' ') bytes, SHA256 $hash"
 say_ "    modified $(date -r "$f" 2>/dev/null)"
 command -v codesign >/dev/null && say_ "    signature: $(codesign -dv "$f" 2>&1 | grep -E 'Authority=' | head -1 || echo none)"
 say_ "    look it up: https://www.virustotal.com/gui/file/$hash"
+[ "${MODE:-ask}" = scan ] && { say_ "    (scan only: left in place)"; exit 0; }
 zip -q -j -P infected "$QDIR/${hash:0:16}.zip" "$f" && say_ "    locked in quarantine: $QDIR/${hash:0:16}.zip"
-read -r -p "    Delete the original now? [y/N] " a
+if [ "${MODE:-ask}" = auto ]; then a=y; say_ "    (automatic: original removed, safe copy kept in quarantine)"
+else read -r -p "    Delete the original now? [y/N] " a </dev/tty; fi
 if [[ $a =~ ^[yY] ]]; then rm -f "$f" && say_ "    original deleted"; else say_ "    original left in place"; fi

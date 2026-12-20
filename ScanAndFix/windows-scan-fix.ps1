@@ -1,12 +1,17 @@
 # Scan & Fix for Windows. Run from "Windows - Scan and Fix.bat".
 # Safe fixes run automatically; anything risky asks first. Viruses are quarantined, never auto-deleted.
+param([ValidateSet('auto','scan','ask')][string]$Mode = 'ask')
 $ErrorActionPreference = 'Continue'
+$env:MODE = $Mode
 $Stick  = Split-Path -Parent $PSScriptRoot
 $Stamp  = Get-Date -Format 'yyyy-MM-dd_HHmm'
 $Report = Join-Path $Stick "Reports\$env:COMPUTERNAME-$Stamp.txt"
 $QDir   = Join-Path $Stick "Quarantine\$env:COMPUTERNAME-$Stamp"
 function Say($t) { Write-Host $t; Add-Content -Path $Report -Value $t }
-function Ask($q) { (Read-Host "$q [y/N]") -match '^[yY]' }
+function Ask($q) {
+  if ($Mode -eq 'auto') { Say "$q -> yes (automatic)"; return $true }
+  if ($Mode -eq 'scan') { Say "$q -> skipped (scan only)"; return $false }
+  (Read-Host "$q [y/N]") -match '^[yY]' }
 
 Say "=== Scan & Fix: $env:COMPUTERNAME, $(Get-Date) ==="
 
@@ -21,11 +26,13 @@ if ($c -match 'found no problems') { Say "  OK" } else {
   Say "  Problems found:"; Say $c
   if (Ask "Schedule a full repair at next restart?") { cmd /c "echo Y| chkdsk $env:SystemDrive /f /r" | Out-Null; Say "  Repair scheduled for next restart" } }
 
+if ($Mode -eq 'scan') { Say "`n(scan only: skipping DISM and SFC repairs)" } else {
 Say "`n[3/7] Windows system image (DISM)"
 DISM /Online /Cleanup-Image /RestoreHealth 2>&1 | Select-Object -Last 3 | ForEach-Object { Say "  $_" }
 
 Say "`n[4/7] Windows system files (SFC)"
 sfc /scannow 2>&1 | Select-String -Pattern 'did not find|successfully repaired|unable to fix' | ForEach-Object { Say "  $_" }
+}
 
 Say "`n[5/7] Recent blue screens (BSOD)"
 $bsod = Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001,41} -MaxEvents 10 -ErrorAction SilentlyContinue

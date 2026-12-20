@@ -6,7 +6,12 @@ STAMP=$(date +%F_%H%M); HOST=$(scutil --get ComputerName 2>/dev/null || hostname
 REPORT="$STICK/Reports/$HOST-$STAMP.txt"; QDIR="$STICK/Quarantine/$HOST-$STAMP"
 mkdir -p "$STICK/Reports" "$QDIR"
 say_() { echo "$*" | tee -a "$REPORT"; }
-ask() { read -r -p "$1 [y/N] " a; [[ $a =~ ^[yY] ]]; }
+ask() {   # MODE=auto: yes to safe fixes. MODE=scan: change nothing. Otherwise ask.
+  case "${MODE:-ask}" in
+    auto) echo "$1 -> yes (automatic)" | tee -a "$REPORT"; return 0;;
+    scan) echo "$1 -> skipped (scan only)" | tee -a "$REPORT"; return 1;;
+  esac
+  read -r -p "$1 [y/N] " a </dev/tty; [[ $a =~ ^[yY] ]]; }
 
 say_ "=== Scan & Fix: $HOST, $(date) ==="
 say_ ""; say_ "[1/6] Disk health"
@@ -38,6 +43,5 @@ if [ -n "$CLAM" ]; then
 else say_ "  ClamAV not found on the stick"; fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"
-read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a
-[[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"
+[ "${MODE:-ask}" = ask ] && read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a </dev/tty && [[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"
 read -r -p "Press Enter to close"
