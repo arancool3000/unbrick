@@ -41,15 +41,25 @@ Your own antivirus may flag the `Quarantine/` folder when the stick is plugged i
 
 ## Build your own stick
 
-You need a Linux computer (a Raspberry Pi works) for the final step, because Ventoy has no Mac version.
+Three sizes. Every size covers the everyday problems; bigger sticks add what's needed to fix things fully offline.
+
+| Size | Used | Adds |
+|---|---|---|
+| **16 GB** | ~8 GB | Hiren's BootCD PE, SystemRescue, Rescuezilla (disk imaging), MemTest86+ (RAM test), ClamAV + definitions, TestDisk/PhotoRec, Android platform-tools, Raspberry Pi OS image, driver installer, offline AI (Qwen 2.5 1.5B via llama.cpp) |
+| **32 GB** | ~11 GB + your Windows image | Stronger offline AI (Qwen 2.5 3B), room for a Windows 11 install image (offline DISM repair and reinstall) and the essential driver packs |
+| **64 GB** | | Room for the full offline driver library and iPhone firmware |
+
+You need a Linux computer (a Raspberry Pi works) for the last step, because Ventoy has no Mac version.
 
 ```bash
 git clone https://github.com/arancool3000/repair-stick.git
 cd repair-stick
-./build.sh /dev/sdX        # sdX = your USB stick. It is WIPED.
+./build.sh 16                      # download only
+sudo ./build.sh 16 /dev/sdX        # build the stick. /dev/sdX is WIPED.
+WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   # add a Windows image you downloaded from microsoft.com
 ```
 
-`build.sh` downloads every third-party tool from its official site (about 5 GB), installs Ventoy on the stick and copies everything across. Without a device it only downloads.
+Windows install images and Microsoft tools can't be redistributed, so you download those yourself.
 
 ## Limits
 
