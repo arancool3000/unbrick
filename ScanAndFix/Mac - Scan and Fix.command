@@ -1,63 +1,499 @@
 #!/bin/bash
-# Double-click to scan and repair this Mac. Asks for the Mac's password once (for disk checks).
+# Double-click to scan and repair this Mac. Works with the bash that ships with macOS (3.2).
+#   MODE=scan  change nothing, just report
+#   MODE=ask   ask before every fix (the default)
+#   MODE=auto  apply the safe fixes by itself; anything that removes or changes settings asks or is skipped
 # Viruses are quarantined in an encrypted archive (password: infected), never auto-deleted.
-STICK="$(cd "$(dirname "$0")/.." && pwd)"
-STAMP=$(date +%F_%H%M); HOST=$(scutil --get ComputerName 2>/dev/null || hostname)
+# Nothing a person sees should ever be a raw error: problems are explained in one plain line, and the
+# technical details go to a log file next to the quarantine folder.
+
+# ---------- setup ----------
+MODE=$(printf '%s' "${MODE:-ask}" | tr 'A-Z' 'a-z')
+case "$MODE" in auto|scan|ask) ;; *) echo "Unknown mode '$MODE': using 'ask' (asks before every fix)."; MODE=ask;; esac
+export MODE
+
+STICK="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)"
+STAMP=$(date +%F_%H%M)
+HOST=$(scutil --get ComputerName 2>/dev/null || hostname -s 2>/dev/null || echo Mac)
+HOST=$(printf '%s' "$HOST" | tr -c 'A-Za-z0-9._ -' '_')
+PHOST=$(hostname -s 2>/dev/null || echo Mac)      # same name prepare-mac.sh and canary.py use
 REPORT="$STICK/Reports/$HOST-$STAMP.txt"; QDIR="$STICK/Quarantine/$HOST-$STAMP"
-mkdir -p "$STICK/Reports" "$QDIR"
+if ! mkdir -p "$STICK/Reports" "$QDIR" 2>/dev/null || ! : >>"$REPORT" 2>/dev/null; then
+  # stick full or read-only: keep going, save the report on this Mac instead
+  TMPBASE=$(mktemp -d "${TMPDIR:-/tmp}/unbrick.XXXXXX" 2>/dev/null || echo "${TMPDIR:-/tmp}")
+  REPORT="$TMPBASE/$HOST-$STAMP.txt"; QDIR="$TMPBASE/quarantine"; mkdir -p "$QDIR" 2>/dev/null
+  echo "Note: the stick is full or read-only, so the report is saved on this Mac: $REPORT"
+fi
+DETAILS="$QDIR/details.log"
+# Every raw error from here on goes to the details log, never to the screen.
+exec 2>>"$DETAILS" || exec 2>/dev/null
+
+TTY_OK=no
+if { exec 3</dev/tty; } 2>/dev/null; then TTY_OK=yes; exec 3<&-; fi
+IS_ROOT=no; [ "$(id -u)" = 0 ] && IS_ROOT=yes
+
+# Whose Mac is this? When run with admin rights, look at the person who started it, not root.
+if [ "$IS_ROOT" = yes ]; then
+  TUSER="${SUDO_USER:-}"
+  if [ -z "$TUSER" ] || [ "$TUSER" = root ]; then TUSER=$(stat -f %Su /dev/console 2>/dev/null); fi
+  case "$TUSER" in ""|root|_*) TUSER="";; esac
+else TUSER=$(id -un 2>/dev/null); fi
+USER_HOME=""
+[ -n "$TUSER" ] && USER_HOME=$(dscl . -read "/Users/$TUSER" NFSHomeDirectory 2>/dev/null | awk '{print $2; exit}')
+[ -d "$USER_HOME" ] || USER_HOME="$HOME"
+TUID=$(stat -f %u "$USER_HOME" 2>/dev/null)
+
 say_() { echo "$*" | tee -a "$REPORT"; }
+warn() { say_ "  WARNING: $*"; }
+fixed() { say_ "  $(date +%H:%M:%S) FIXED $*"; }
+pretty() { local p="$1"; case "$p" in "$USER_HOME"/*) p="~${p#"$USER_HOME"}";; esac; printf '%s' "$p"; }
+num() { case "$1" in ''|*[!0-9]*) return 1;; *) return 0;; esac; }
+human_age() {   # seconds -> "3 days" / "5 hours" / "12 minutes"
+  local s=$1; [ "$s" -lt 0 ] && s=$(( -s ))
+  if [ "$s" -ge 172800 ]; then echo "$(( s / 86400 )) days"
+  elif [ "$s" -ge 7200 ]; then echo "$(( s / 3600 )) hours"
+  else echo "$(( s / 60 )) minutes"; fi
+}
+mb_of() { du -sk "$1" 2>/dev/null | awk '{printf "%d", $1/1024}'; }
+
 ask() {   # MODE=auto: yes to safe fixes. MODE=scan: change nothing. Otherwise ask.
-  case "${MODE:-ask}" in
-    auto) echo "$1 -> yes (automatic)" | tee -a "$REPORT"; return 0;;
-    scan) echo "$1 -> skipped (scan only)" | tee -a "$REPORT"; return 1;;
+  case "$MODE" in
+    auto) say_ "$1 -> yes (automatic)"; return 0;;
+    scan) say_ "$1 -> skipped (scan only)"; return 1;;
   esac
-  read -r -p "$1 [y/N] " a </dev/tty; [[ $a =~ ^[yY] ]]; }
+  if [ "$TTY_OK" != yes ]; then say_ "$1 -> skipped (no one here to answer)"; return 1; fi
+  local a=""; printf '%s [y/N] ' "$1"; read -r a </dev/tty; echo "$1 -> ${a:-no}" >>"$REPORT"
+  case "$a" in [yY]*) return 0;; *) return 1;; esac
+}
+ask_person() {  # like ask, but automatic mode never says yes: only a person can approve this
+  if [ "$MODE" = auto ]; then say_ "$1 -> left as it is (needs your OK: choose 'Scan, and ask me before each fix')"; return 1; fi
+  ask "$1"
+}
+as_root() {     # run one command with admin rights, quietly; fails if nobody can give them
+  if [ "$IS_ROOT" = yes ]; then "$@"
+  elif [ "$TTY_OK" = yes ] && command -v sudo >/dev/null; then sudo "$@" </dev/tty
+  else return 1; fi
+}
+have_python() { # /usr/bin/python3 is only a stub until Apple's developer tools are installed
+  local p; p=$(command -v python3) || return 1
+  if [ "$p" = /usr/bin/python3 ]; then xcode-select -p >/dev/null 2>&1 || return 1; fi
+  return 0
+}
+sig_of() {      # apple | unsigned | adhoc | missing | unknown | dev:<who signed it>
+  local p="$1" out who
+  [ -e "$p" ] || { echo missing; return; }
+  out=$(codesign -dv --verbose=2 "$p" 2>&1)
+  case "$out" in
+    *"not signed at all"*) echo unsigned;;
+    *"Signature=adhoc"*) echo adhoc;;
+    *"Authority=Software Signing"*|*"Authority=Apple Mac OS Application Signing"*) echo apple;;
+    *Authority=*) who=$(printf '%s\n' "$out" | sed -n 's/^Authority=//p' | head -1 | sed -e 's/^Developer ID Application: //' -e 's/^Apple Development: //' -e 's/ ([A-Z0-9]*)$//'); echo "dev:$who";;
+    *) echo unknown;;
+  esac
+}
 
+N=11
 say_ "=== Scan & Fix: $HOST, $(date) ==="
-say_ ""; say_ "[1/6] Disk health"
-diskutil info / | grep -E "SMART|Device / Media|Volume Free" | sed 's/^/  /' | tee -a "$REPORT"
+case "$MODE" in scan) say_ "Mode: scan only (nothing is changed)";; auto) say_ "Mode: automatic (safe fixes only)";; *) say_ "Mode: ask before each fix";; esac
+[ "$IS_ROOT" = yes ] || say_ "Note: running without admin rights, so a few checks may be limited."
 
-say_ ""; say_ "[2/6] File system check (read-only)"
-if diskutil verifyVolume / 2>&1 | tee -a "$REPORT" | grep -q "appears to be OK"; then say_ "  OK"
-else say_ "  Problems found. Fixing the startup disk needs Recovery Mode: hold the power button at startup → Options → Disk Utility → First Aid."; fi
+# ---------- 1. disk health ----------
+say_ ""; say_ "[1/$N] Disk health"
+INFO=$(diskutil info / 2>/dev/null)
+if [ -z "$INFO" ]; then say_ "  could not read the disk details (diskutil did not answer); skipped"
+else
+  smart=$(printf '%s\n' "$INFO" | awk -F: '/SMART Status/{sub(/^ */,"",$2); print $2; exit}')
+  media=$(printf '%s\n' "$INFO" | awk -F: '/Media Name/{sub(/^ */,"",$2); print $2; exit}')
+  say_ "  ${media:+disk: $media, }health check (SMART): ${smart:-not reported by this disk}"
+  case "$smart" in
+    *Failing*|*failing*) warn "the disk reports it is FAILING. Back up your files now (Time Machine or copy them to another drive), then replace the disk.";;
+  esac
+fi
 
-say_ ""; say_ "[3/6] Apps that crashed recently"
-ls -t ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | grep -E "\.(ips|crash)$" | head -15 | sed 's/^/  /' | tee -a "$REPORT"
+# ---------- 2. file system ----------
+say_ ""; say_ "[2/$N] File system check (read-only)"
+VLOG=$(diskutil verifyVolume / 2>&1); echo "$VLOG" >>"$DETAILS"
+if printf '%s\n' "$VLOG" | grep -q "appears to be OK"; then say_ "  OK: no file system errors"
+elif printf '%s\n' "$VLOG" | grep -qiE "corrupt|invalid|incorrect|needs to be repaired|error.*found"; then
+  warn "the startup disk has file system errors. Fixing it needs Recovery Mode: shut down, hold the power button (Apple silicon) or Command-R (Intel) at startup, then Options > Disk Utility > First Aid."
+else say_ "  could not finish the check right now (the disk may be busy). Try again later, or run First Aid in Disk Utility."; fi
 
-say_ ""; say_ "[4/6] Things that start automatically"
-ls ~/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons 2>/dev/null | grep -v -E "^com\.apple|^$|:$" | sed 's/^/  /' | tee -a "$REPORT"
+# ---------- 3. free space ----------
+say_ ""; say_ "[3/$N] Free space and clean-up"
+free_k=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}'); size_k=$(df -Pk / 2>/dev/null | awk 'NR==2{print $2}')
+cfree=$(printf '%s\n' "$INFO" | sed -n 's/.*Container Free Space:.*(\([0-9]*\) Bytes).*/\1/p' | head -1)
+num "$cfree" && free_k=$(( cfree / 1024 ))
+LOW=no
+if num "$free_k" && num "$size_k" && [ "$size_k" -gt 0 ]; then
+  free_gb=$(( free_k / 1048576 )); size_gb=$(( size_k / 1048576 )); pct=$(( free_k * 100 / size_k ))
+  say_ "  free space: ${free_gb} GB of ${size_gb} GB (${pct}%)"
+  if [ "$free_gb" -lt 5 ]; then LOW=yes; warn "very little free space (${free_gb} GB). The Mac can freeze, apps can crash and updates fail below about 10 GB."
+  elif [ "$free_gb" -lt 15 ] || [ "$pct" -lt 10 ]; then LOW=yes; warn "free space is low (${free_gb} GB). Try to keep at least 15 GB free."
+  else say_ "  OK"; fi
+else say_ "  could not read the free space; skipped"; fi
+CACHES="$USER_HOME/Library/Caches"
+cache_mb=$(mb_of "$CACHES"); num "$cache_mb" || cache_mb=0
+say_ "  app caches: ${cache_mb} MB"
+if [ "$LOW" = yes ]; then
+  say_ "  Where the space could come from (nothing here is deleted for you):"
+  for pair in "$USER_HOME/.Trash|the Trash (empty it from the Dock)" \
+              "$USER_HOME/Downloads|Downloads (old installers and disk images)" \
+              "$USER_HOME/Library/Application Support/MobileSync/Backup|old iPhone and iPad backups (Finder > your device > Manage Backups)" \
+              "$USER_HOME/Library/Developer/Xcode/DerivedData|Xcode build files (safe to delete; Xcode rebuilds them)" \
+              "$USER_HOME/Library/Developer/CoreSimulator|Xcode simulators (Xcode > Settings > Platforms)" \
+              "$USER_HOME/Library/Containers/com.apple.mail/Data/Library/Mail Downloads|Mail attachments that were opened" \
+              "$USER_HOME/Movies|Movies"; do
+    p="${pair%%|*}"; what="${pair#*|}"; [ -d "$p" ] || continue
+    m=$(mb_of "$p"); num "$m" || continue
+    [ "$m" -ge 500 ] && say_ "    $(( m / 1024 )).$(( (m % 1024) * 10 / 1024 )) GB  $what"
+  done
+  snaps=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c "com.apple.TimeMachine")
+  num "$snaps" && [ "$snaps" -gt 0 ] && say_ "    $snaps Time Machine local snapshots (macOS removes these by itself when space runs out)"
+  say_ "  Tip: Apple menu > System Settings > General > Storage shows what uses the space, with safe one-click clean-ups."
+fi
+if [ "$LOW" = yes ] || [ "$cache_mb" -ge 2048 ]; then
+  if [ -d "$CACHES" ] && ask "  Clear app caches (safe; apps rebuild them; Apple's own caches are left alone)?"; then
+    find "$CACHES" -mindepth 1 -maxdepth 1 ! -name 'com.apple.*' -exec rm -rf {} + 2>/dev/null
+    after=$(mb_of "$CACHES"); num "$after" || after=$cache_mb
+    fixed "app caches cleared ($(( cache_mb - after )) MB freed)"
+  fi
+fi
 
-say_ ""; say_ "[5/6] Free space and clean-up"
-df -h / | tail -1 | sed 's/^/  /' | tee -a "$REPORT"
-CACHE=$(du -sh ~/Library/Caches 2>/dev/null | cut -f1); say_ "  app caches: $CACHE"
-if ask "  Clear app caches (safe; apps rebuild them)?"; then rm -rf ~/Library/Caches/* 2>/dev/null; say_ "  caches cleared"; fi
+# ---------- 4. date and time ----------
+say_ ""; say_ "[4/$N] Date and time"
+NET_REACHED=no
+date_header() { curl -sI --max-time 8 "$@" https://www.apple.com 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="date:"{sub(/^[^:]*:[ ]*/,""); print; exit}'; }
+clock_offset() {   # seconds this Mac is ahead (+) or behind (-) of apple.com; empty if unknown
+  local h r
+  CERT_FAILED=no; h=$(date_header)
+  if [ -z "$h" ]; then h=$(date_header -k); [ -n "$h" ] && CERT_FAILED=yes; fi
+  [ -n "$h" ] || return 1
+  NET_REACHED=yes
+  r=$(LC_ALL=C date -j -u -f "%a, %d %b %Y %H:%M:%S" "${h% GMT}" +%s 2>/dev/null) || return 1
+  num "$r" || return 1
+  echo $(( $(date -u +%s) - r ))
+}
+off=$(clock_offset)
+if num "${off#-}"; then
+  aoff=${off#-}
+  if [ "$aoff" -le 300 ]; then
+    if [ "$aoff" -lt 60 ]; then say_ "  OK: the clock is right (within a minute of Apple's clock)"
+    else say_ "  OK: the clock is right (within $(human_age "$aoff") of Apple's clock)"; fi
+  else
+    if [ "${off:0:1}" = "-" ]; then dir="behind (in the past)"; else dir="ahead (in the future)"; fi
+    warn "this Mac's clock is $(human_age "$aoff") $dir. Wrong time breaks secure websites, Wi-Fi sign-in, iCloud and updates."
+    [ "$CERT_FAILED" = yes ] && say_ "  (secure websites are already refusing to connect because of it)"
+    nt=$(systemsetup -getusingnetworktime 2>/dev/null)
+    case "$nt" in *Off*) say_ "  'Set time and date automatically' is switched off.";; esac
+    if ask "  Set the clock from Apple's time server and keep it set automatically?"; then
+      as_root systemsetup -setusingnetworktime on >/dev/null 2>&1
+      as_root sntp -sS time.apple.com >/dev/null 2>&1
+      off2=$(clock_offset)
+      if num "${off2#-}" && [ "${off2#-}" -le 300 ]; then fixed "the clock is now correct"
+      else say_ "  could not set the clock automatically. Open System Settings > General > Date & Time and switch on 'Set time and date automatically'."; fi
+    fi
+  fi
+else
+  yr=$(date +%Y)
+  say_ "  could not check the time online (no internet connection). This Mac says: $(date)"
+  if num "$yr" && { [ "$yr" -lt 2025 ] || [ "$yr" -gt 2045 ]; }; then
+    warn "the year looks wrong ($yr). Set the date in System Settings > General > Date & Time."; fi
+fi
 
-say_ ""; say_ "[extra] Battery, network, hardware test"
+# ---------- 5. security settings ----------
+say_ ""; say_ "[5/$N] Security protections"
+sip=$(csrutil status 2>/dev/null)
+case "$sip" in
+  *"status: enabled."*) say_ "  System Integrity Protection: on (good)";;
+  *disabled*) warn "System Integrity Protection is OFF. Malware can change macOS itself. To turn it on: start in Recovery Mode, open Terminal and type 'csrutil enable', then restart.";;
+  *[Cc]ustom*|*unknown*) warn "System Integrity Protection is only partly on. To turn it fully on: start in Recovery Mode, open Terminal and type 'csrutil enable', then restart.";;
+  *) say_ "  System Integrity Protection: could not be read";;
+esac
+gk=$(spctl --status 2>/dev/null)
+case "$gk" in
+  *"assessments enabled"*) say_ "  Gatekeeper (blocks unknown apps): on (good)";;
+  *"assessments disabled"*) warn "Gatekeeper is OFF, so any downloaded app can run without a check. Turn it on in System Settings > Privacy & Security > 'Allow applications from: App Store and identified developers'.";;
+  *) say_ "  Gatekeeper: could not be read";;
+esac
+fv=$(fdesetup status 2>/dev/null)
+case "$fv" in
+  *"is On"*) say_ "  FileVault disk encryption: on";;
+  *"is Off"*) say_ "  FileVault disk encryption: off (if this Mac is lost or stolen, its files can be read. Turn on in System Settings > Privacy & Security > FileVault)";;
+esac
+
+# ---------- 6. backups ----------
+say_ ""; say_ "[6/$N] Backups (Time Machine)"
+dest=$(tmutil destinationinfo 2>/dev/null)
+TMPL=/Library/Preferences/com.apple.TimeMachine.plist
+last=$(plutil -extract Destinations xml1 -o - "$TMPL" 2>/dev/null | sed -n 's/.*<date>\(.*\)<\/date>.*/\1/p' | sort | tail -1)
+last_s=""
+[ -n "$last" ] && last_s=$(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$last" +%s 2>/dev/null)
+if ! num "$last_s"; then
+  lb=$(tmutil latestbackup 2>/dev/null | sed -n 's/.*\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]-[0-9]\{6\}\).*/\1/p' | tail -1)
+  [ -n "$lb" ] && last_s=$(date -j -f "%Y-%m-%d-%H%M%S" "$lb" +%s 2>/dev/null)
+fi
+if num "$last_s"; then
+  age=$(( $(date +%s) - last_s ))
+  if [ "$age" -gt 1209600 ]; then warn "the last Time Machine backup was $(human_age "$age") ago. Plug in the backup drive (or check the network backup) so it can catch up."
+  else say_ "  last backup: $(human_age "$age") ago (good)"; fi
+elif printf '%s' "$dest" | grep -q "No destinations"; then
+  warn "Time Machine is not set up, so nothing is backing up this Mac. Plug in an external drive and choose it in System Settings > General > Time Machine."
+elif [ -n "$dest" ]; then say_ "  Time Machine is set up, but the date of the last backup could not be read (give the app Full Disk Access to check)."
+else say_ "  could not read the Time Machine settings"; fi
+
+# ---------- 7. things that start automatically ----------
+say_ ""; say_ "[7/$N] Things that start automatically"
+BASE="$STICK/Prepared/$PHOST/startup-paths.txt"
+NOW=$(date +%s); RECENT=$(( 14 * 86400 )); n_items=0; n_bad=0; n_new=0
+is_new_since_prep() { [ -f "$BASE" ] && ! grep -Fqx "$1" "$BASE" 2>/dev/null; }
+report_item() {   # $1 label  $2 file that starts it  $3 program it runs  $4 kind (program|script|shell)
+  local label="$1" src="$2" prog="$3" kind="$4" s note="" age m
+  n_items=$(( n_items + 1 ))
+  m=$(stat -f %m "$src" 2>/dev/null)
+  if num "$m" && [ $(( NOW - m )) -lt "$RECENT" ]; then age=$(human_age $(( NOW - m ))); note=", added or changed $age ago"; n_new=$(( n_new + 1 )); fi
+  if is_new_since_prep "$src"; then note="$note, new since this Mac was prepared"; fi
+  if [ "$kind" = shell ]; then n_bad=$(( n_bad + 1 )); warn "$label runs a shell command, not a signed program$note (file: $(pretty "$src"))"; return; fi
+  s=$(sig_of "$prog")
+  case "$s" in
+    apple) say_ "  $label: Apple program$note";;
+    dev:*) say_ "  $label: signed by ${s#dev:}$note";;
+    missing) say_ "  $label: points to a program that no longer exists (left over from an uninstalled app; harmless)$note";;
+    unsigned|adhoc)
+      n_bad=$(( n_bad + 1 ))
+      if [ "$kind" = script ]; then warn "$label runs an unsigned script: $(pretty "$prog")$note"
+      else warn "$label runs an unsigned program: $(pretty "$prog")$note"; fi;;
+    *) say_ "  $label: signature could not be checked ($(pretty "$prog"))$note";;
+  esac
+}
+PB=/usr/libexec/PlistBuddy
+for dir in "$USER_HOME/Library/LaunchAgents" /Library/LaunchAgents /Library/LaunchDaemons; do
+  [ -d "$dir" ] || continue
+  for f in "$dir"/*.plist; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f" .plist)
+    case "$name" in com.apple.*) continue;; esac
+    prog=$("$PB" -c "Print :Program" "$f" 2>/dev/null); a0=$("$PB" -c "Print :ProgramArguments:0" "$f" 2>/dev/null)
+    [ -z "$prog" ] && prog="$a0"
+    if [ -z "$prog" ]; then n_items=$(( n_items + 1 )); say_ "  $name: no program listed (part of an app's helper set-up)"; continue; fi
+    kind=program
+    [ -f "$prog" ] && [ "$(head -c 2 "$prog" 2>/dev/null)" = "#!" ] && kind=script
+    case "$(basename "$prog")" in
+      sh|bash|zsh|dash|ksh|csh|tcsh|env|python|python3|perl|ruby|osascript|node)
+        payload=""; i=1
+        while [ $i -lt 12 ]; do
+          arg=$("$PB" -c "Print :ProgramArguments:$i" "$f" 2>/dev/null) || break
+          [ "$arg" = "-c" ] && { kind=shell; break; }
+          case "$arg" in /*) if [ -f "$arg" ]; then case "$arg" in /bin/*|/usr/bin/*|/sbin/*|/usr/sbin/*|/System/*) ;; *) payload="$arg"; break;; esac; fi;; esac
+          i=$(( i + 1 ))
+        done
+        [ -n "$payload" ] && { prog="$payload"; kind=script; };;
+    esac
+    case "$dir" in */LaunchDaemons) where="background service";; "$USER_HOME"/*) where="background agent, your account";; *) where="background agent";; esac
+    report_item "$name ($where)" "$f" "$prog" "$kind"
+  done
+done
+if command -v sfltool >/dev/null; then   # login items (System Settings > General > Login Items), macOS 13 and later
+  sfltool dumpbtm 2>/dev/null | awk '
+    /^ #[0-9]+:$/ { if (t ~ /login item/ && u != "" && u != "(null)") print u; t=""; u="" }
+    /^ +Type: /   { sub(/^ +Type: /,""); t=$0 }
+    /^ +URL: /    { sub(/^ +URL: /,""); u=$0 }
+    END           { if (t ~ /login item/ && u != "" && u != "(null)") print u }' | sort -u >"$QDIR/login-items.txt" 2>/dev/null
+  while IFS= read -r url; do
+    p=$(printf '%s' "$url" | sed -e 's#^file://##' -e 's#/$##' -e 's/%20/ /g')
+    [ -n "$p" ] || continue
+    report_item "$(basename "$p" .app) (login item)" "$p" "$p" program
+  done <"$QDIR/login-items.txt"
+  rm -f "$QDIR/login-items.txt"
+fi
+if [ "$n_items" -eq 0 ]; then say_ "  nothing extra starts automatically"
+else say_ "  $n_items checked: $n_bad not signed, $n_new added or changed in the last 2 weeks. Nothing was removed."
+  [ "$n_bad" -gt 0 ] && say_ "  If you don't recognise an unsigned item, don't delete it yourself: run 'Ask an AI' or a virus scan first. Login items can be switched off in System Settings > General > Login Items."
+fi
+
+# ---------- 8. crashes ----------
+say_ ""; say_ "[8/$N] Apps that crashed recently"
+crashes=$(find "$USER_HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -maxdepth 1 -type f ! -name '.*' \( -name '*.ips' -o -name '*.crash' -o -name '*.panic' \) -mtime -14 2>/dev/null \
+  | sed -e 's#.*/##' -e 's/[-_][0-9]\{4\}-[0-9][0-9]-[0-9][0-9]-[0-9]\{6\}.*$//' -e 's/\.ips$//' -e 's/\.crash$//' -e 's/^ExcUserFault_//' \
+  | grep -v -E '^(JetsamEvent|com\.apple\.|Resource|stacks|shutdown_stall|LowBattery|SiriSearchFeedback|$)' | sort | uniq -c | sort -rn)
+if [ -z "$crashes" ]; then say_ "  none in the last 2 weeks"
+else
+  printf '%s\n' "$crashes" | head -12 | while read -r cnt app; do
+    case "$app" in panic*|Kernel*)
+      warn "this Mac restarted by itself after a serious error $cnt time(s) in 2 weeks (kernel panic). Install macOS updates, unplug add-on devices, and run Apple Diagnostics (see step $(( N - 1 )))."; continue;; esac
+    if [ "$cnt" -ge 3 ]; then warn "$app keeps crashing ($cnt times in 2 weeks). Update it, or reinstall it if updating doesn't help."
+    else say_ "  $app: crashed $cnt time(s) in 2 weeks"; fi
+  done
+fi
+
+# ---------- 9. browser notification spam ----------
+say_ ""; say_ "[9/$N] Pop-ups from websites (browser notifications)"
+say_ "  Fake 'virus found' pop-ups come from websites allowed to send notifications, not from real malware."
+read -r -d '' NOTIFY_PY <<'PY'
+import json, os, re, shutil, subprocess, sys, time
+home, action, stamp, counts = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+BROWSERS = (("Chrome", "Google Chrome", "Library/Application Support/Google/Chrome"),
+            ("Edge", "Microsoft Edge", "Library/Application Support/Microsoft Edge"),
+            ("Brave", "Brave Browser", "Library/Application Support/BraveSoftware/Brave-Browser"))
+SCAMMY = re.compile(r"virus|malware|antivir|defen[cd]|protect|secur|clean|alert|warn|threat|scan|repair|fix|"
+                    r"prize|winner|reward|gift|captcha|robot|verif|allow|push|notif|subscri|click|tube-|news-", re.I)
+CHEAP_TLDS = (".top", ".xyz", ".icu", ".buzz", ".click", ".monster", ".work", ".cfd", ".sbs", ".quest", ".rest", ".cyou", ".bond")
+
+def host(pattern):
+    h = re.sub(r"^[a-z-]+://", "", pattern.split(",")[0], flags=re.I).split("/")[0]
+    if h.count(":") == 1: h = h.split(":")[0]
+    return h.replace("[*.]", "").lower()
+
+def scammy(h): return bool(SCAMMY.search(h)) or h.endswith(CHEAP_TLDS)
+
+def running(app):
+    try: return subprocess.run(["pgrep", "-x", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except Exception: return True   # unsure: treat as open, so nothing is changed
+
+def allowed_sites(prefs):
+    n = prefs.get("profile", {}).get("content_settings", {}).get("exceptions", {}).get("notifications", {})
+    if not isinstance(n, dict): return n, []
+    return n, [k for k, v in n.items() if isinstance(v, dict) and v.get("setting") == 1]
+
+total = sus = 0
+for name, app, rel in BROWSERS:
+    base = os.path.join(home, rel)
+    if not os.path.isdir(base): continue
+    try: profiles = sorted(d for d in os.listdir(base) if d not in ("System Profile", "Guest Profile") and os.path.isfile(os.path.join(base, d, "Preferences")))
+    except OSError: print(f"  {name}: its settings could not be read; skipped"); continue
+    for prof in profiles:
+        p = os.path.join(base, prof, "Preferences"); label = name if prof == "Default" else f"{name} ({prof})"
+        try:
+            with open(p, encoding="utf-8") as f: prefs = json.load(f)
+            notif, sites = allowed_sites(prefs)
+        except Exception:
+            print(f"  {label}: its settings file could not be read (damaged or in use); skipped"); continue
+        if action == "list":
+            if not sites: print(f"  {label}: no website may send notifications"); continue
+            print(f"  {label}: {len(sites)} website(s) may send notifications:")
+            for s in sites:
+                h = host(s); bad = scammy(h); total += 1; sus += bad
+                print(f"    {h}{'   <-- looks like a scam' if bad else ''}")
+            continue
+        targets = [s for s in sites if action == "all" or scammy(host(s))]
+        if not targets: continue
+        if running(app):
+            print(f"  {label} is open, so its settings were not changed. Quit {name} (menu > Quit) and run Scan and Fix again."); continue
+        bak = p + ".unbrick-backup-" + stamp; i = 2
+        while os.path.exists(bak): bak = p + ".unbrick-backup-" + stamp + "-" + str(i); i += 1   # never overwrite an older backup
+        try:
+            st = os.stat(p); shutil.copy2(p, bak)
+            try: os.chown(bak, st.st_uid, st.st_gid)
+            except OSError: pass
+        except Exception:
+            print(f"  {label}: could not save a backup of its settings, so nothing was changed"); continue
+        try:
+            for s in targets: notif.pop(s, None)
+            tmp = p + ".unbrick-tmp"
+            with open(tmp, "w", encoding="utf-8") as f: json.dump(prefs, f, separators=(",", ":"))
+            os.chmod(tmp, st.st_mode & 0o7777)
+            try: os.chown(tmp, st.st_uid, st.st_gid)
+            except OSError: pass
+            os.replace(tmp, p)
+            print(f"  {time.strftime('%H:%M:%S')} FIXED {label}: {len(targets)} website(s) can no longer send notifications (old settings backed up next to the original)")
+        except Exception:
+            try: os.remove(p + ".unbrick-tmp")
+            except OSError: pass
+            print(f"  {label}: could not change its settings; nothing was changed (backup kept)")
+if action == "list":
+    with open(counts, "w") as f: f.write(f"{total} {sus}\n")
+PY
+if ! have_python; then
+  say_ "  skipped: needs Python 3, which this Mac doesn't have yet. To check by hand: in Chrome, Edge or Brave open Settings > Privacy and security > Site settings > Notifications."
+else
+  CNT="$QDIR/notify-counts.txt"; : >"$CNT" 2>/dev/null
+  python3 -I -c "$NOTIFY_PY" "$USER_HOME" list "$STAMP" "$CNT" 2>>"$DETAILS" | tee -a "$REPORT"
+  read -r total sus <"$CNT" 2>/dev/null; rm -f "$CNT"
+  num "$total" || total=0; num "$sus" || sus=0
+  if [ "$total" -eq 0 ]; then say_ "  none: no website in Chrome, Edge or Brave can send pop-ups"
+  else
+    [ "$sus" -gt 0 ] && warn "$sus website(s) that look like scams can send notifications. These cause fake virus pop-ups."
+    if [ "$sus" -gt 0 ] && ask "  Stop the $sus scam-looking website(s) from sending notifications (browser settings are backed up first)?"; then
+      python3 -I -c "$NOTIFY_PY" "$USER_HOME" sus "$STAMP" /dev/null 2>>"$DETAILS" | tee -a "$REPORT"
+    fi
+    rest=$(( total - sus ))
+    if [ "$rest" -gt 0 ] && ask_person "  Also stop the other $rest website(s)? Say no to keep ones you trust, like mail or chat"; then
+      python3 -I -c "$NOTIFY_PY" "$USER_HOME" all "$STAMP" /dev/null 2>>"$DETAILS" | tee -a "$REPORT"
+    fi
+  fi
+fi
+say_ "  Safari: Safari > Settings > Websites > Notifications. Firefox: Settings > Privacy & Security > Notifications."
+say_ "  Tip: when a website asks to 'Allow notifications', choose Block. Real virus warnings never come from a website."
+
+# ---------- 10. battery, network, hardware ----------
+say_ ""; say_ "[10/$N] Battery, network, hardware test"
 BAT=$(system_profiler SPPowerDataType 2>/dev/null)
-if echo "$BAT" | grep -q "Cycle Count"; then
-  cyc=$(echo "$BAT" | awk -F: '/Cycle Count/{gsub(/ /,"",$2);print $2;exit}')
-  cond=$(echo "$BAT" | awk -F: '/Condition/{sub(/^ */,"",$2);print $2;exit}')
-  maxc=$(echo "$BAT" | awk -F: '/Maximum Capacity/{gsub(/[ %]/,"",$2);print $2;exit}')
-  say_ "  battery: ${maxc:-?}% of its original capacity, $cyc charge cycles, condition: ${cond:-unknown}"
-  if [ "${cond:-Normal}" != "Normal" ] || [ "${maxc:-100}" -lt 80 ] 2>/dev/null || [ "${cyc:-0}" -gt 1000 ] 2>/dev/null; then
-    say_ "  WARNING: the battery is worn. This laptop may shut down suddenly or not turn on away from the charger. Plan a battery replacement."; fi
+if printf '%s\n' "$BAT" | grep -q "Cycle Count"; then
+  cyc=$(printf '%s\n' "$BAT" | awk -F: '/Cycle Count/{gsub(/ /,"",$2);print $2;exit}')
+  cond=$(printf '%s\n' "$BAT" | awk -F: '/Condition/{sub(/^ */,"",$2);print $2;exit}')
+  maxc=$(printf '%s\n' "$BAT" | awk -F: '/Maximum Capacity/{gsub(/[ %]/,"",$2);print $2;exit}')
+  say_ "  battery: ${maxc:-?}% of its original capacity, ${cyc:-?} charge cycles, condition: ${cond:-unknown}"
+  worn=no
+  [ -n "$cond" ] && [ "$cond" != "Normal" ] && worn=yes
+  num "$maxc" && [ "$maxc" -lt 80 ] && worn=yes
+  num "$cyc" && [ "$cyc" -gt 1000 ] && worn=yes
+  [ "$worn" = yes ] && warn "the battery is worn. This laptop may shut down suddenly or not turn on away from the charger. Plan a battery replacement."
 else say_ "  no battery (desktop Mac)"; fi
-if ping -c1 -t3 1.1.1.1 >/dev/null 2>&1; then say_ "  internet OK"; else say_ "  no internet connection"
-  if ask "  Flush the DNS cache and renew the network address?"; then sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; sudo ipconfig set en0 DHCP 2>/dev/null; say_ "  network refreshed"; fi; fi
+online() { ping -c1 -t3 1.1.1.1 >/dev/null 2>&1 || curl -sI --max-time 6 https://www.apple.com >/dev/null 2>&1 || curl -skI --max-time 6 https://www.apple.com >/dev/null 2>&1; }
+if [ "$NET_REACHED" = yes ] || online; then say_ "  internet OK"
+else
+  say_ "  no internet connection"
+  if ask "  Refresh the network (clear the DNS cache and ask the router for a new address)?"; then
+    ok=yes
+    as_root dscacheutil -flushcache >/dev/null 2>&1 || ok=no
+    as_root killall -HUP mDNSResponder >/dev/null 2>&1
+    for dev in $(networksetup -listallhardwareports 2>/dev/null | awk '/^Device:/{print $2}'); do
+      # renew only connections that already get their address automatically (never touch a fixed address)
+      ipconfig getpacket "$dev" >/dev/null 2>&1 && as_root ipconfig set "$dev" DHCP >/dev/null 2>&1
+    done
+    if [ "$ok" = no ]; then say_ "  could not refresh the network: it needs admin rights. Restart the Mac and the router instead."
+    else
+      i=0; while [ $i -lt 10 ] && ! online; do sleep 2; i=$(( i + 1 )); done
+      if online; then fixed "network refreshed: the internet works again"
+      else say_ "  still no internet. Check Wi-Fi is on and connected, then restart the router."; fi
+    fi
+  fi
+fi
 say_ "  For a full hardware test: shut down, then hold the power button (Apple silicon) or D (Intel) at startup for Apple Diagnostics."
 
-say_ ""; say_ "[6/6] Virus scan (ClamAV)"
-CLAM=$(command -v clamscan || ls "$STICK"/Tools/Mac/clamav/bin/clamscan 2>/dev/null)
+# ---------- 11. viruses ----------
+say_ ""; say_ "[11/$N] Virus scan (ClamAV)"
+CLAM=""
+for c in "$(command -v clamscan 2>/dev/null)" "$STICK/Tools/Mac/clamav/bin/clamscan"; do
+  [ -n "$c" ] && [ -x "$c" ] && { CLAM="$c"; break; }
+done
+DB="$STICK/Tools/clamav-db"
 [ -d "$STICK/Tools/Mac/clamav/etc/certs" ] && export CVD_CERTS_DIR="$STICK/Tools/Mac/clamav/etc/certs"
-if [ -n "$CLAM" ]; then
-  "$CLAM" --database="$STICK/Tools/clamav-db" -r -i --no-summary --exclude-dir=Quarantine ~ /Applications /Library  2>"$QDIR/scan-errors.txt" | while IFS= read -r line; do
+if [ -z "$CLAM" ]; then say_ "  skipped: the virus scanner is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
+elif ! ls "$DB"/*.cvd "$DB"/*.cld >/dev/null 2>&1; then
+  warn "the virus scan could not run: the virus definitions are missing from the stick. Run prepare-mac.sh with internet to download them."
+else
+  ERRS="$QDIR/scan-errors.txt"; before=$(grep -c "FOUND:" "$REPORT" 2>/dev/null); num "$before" || before=0
+  "$CLAM" --database="$DB" -r -i --no-summary --exclude-dir=Quarantine "$USER_HOME" /Applications /Library 2>"$ERRS" | while IFS= read -r line; do
+    case "$line" in *" FOUND") ;; *) continue;; esac
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
-    say_ "  FOUND: $sig in $f"; if [ -t 0 ] || [ -r /dev/tty -a "${MODE:-ask}" = ask ]; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty; else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
+    say_ "  FOUND: $sig in $(pretty "$f")"
+    if [ "$TTY_OK" = yes ] && [ "$MODE" = ask ]; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty
+    else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
   done
-  if grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then say_ "  WARNING: the virus scan could not run: $(grep -m1 -E 'Error|ERROR|Broken' "$QDIR/scan-errors.txt")"
-  elif ! grep -q "FOUND:" "$REPORT"; then say_ "  nothing found"; fi
-else say_ "  ClamAV not found on the stick"; fi
+  after=$(grep -c "FOUND:" "$REPORT" 2>/dev/null); num "$after" || after=0
+  if grep -qiE "Library not loaded|dyld|Bad CPU type|cannot execute" "$ERRS" 2>/dev/null; then
+    warn "the virus scan could not run: the scanner on the stick doesn't work on this Mac. Update the stick with build.sh."
+  elif grep -qiE "database|Broken|Malformed|cl_load|No supported" "$ERRS" 2>/dev/null; then
+    warn "the virus scan could not run: the virus definitions on the stick are damaged or too old. Run prepare-mac.sh with internet to refresh them."
+  elif [ "$after" -eq "$before" ]; then say_ "  nothing found"; fi
+  skipped=$(grep -ciE "Permission denied|Operation not permitted|Can't open" "$ERRS" 2>/dev/null); num "$skipped" || skipped=0
+  [ "$skipped" -gt 0 ] && say_ "  ($skipped files could not be read because macOS protects them. To scan everything, give Terminal Full Disk Access in System Settings > Privacy & Security.)"
+fi
 
 say_ ""; say_ "Done. Report saved to $REPORT"
-[ "${MODE:-ask}" = ask ] && read -r -p "Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] " a </dev/tty && [[ $a =~ ^[yY] ]] && bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT"
-read -r -p "Press Enter to close"
+if [ "$MODE" = ask ] && [ "$TTY_OK" = yes ]; then
+  printf 'Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] '; a=""; read -r a </dev/tty
+  case "$a" in [yY]*) bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT" </dev/tty;; esac
+fi
+if [ "$TTY_OK" = yes ] && [ -t 1 ]; then printf 'Press Enter to close '; read -r _ </dev/tty; fi
+exit 0
