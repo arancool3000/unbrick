@@ -4,22 +4,14 @@ Five research passes (other rescue toolkits, malware defence, repair techniques,
 merged, de-duplicated, and with anything Unbrick already does removed. Ranked by how many people it helps and how much
 it can save or lose. Items raised by several passes independently are marked ×N.
 
-## Must do before selling
-1. **Secure Boot 2026** ×3: Microsoft's 2011 Secure Boot certificates expire June/October 2026 and old boot loaders are
-   being revoked (BlackLotus fix). The stick's boot loader needs current signing, or updated PCs refuse it. Report the
-   PC's Secure Boot state and whether the 2023 certificate is present.
-2. **BitLocker first** ×4: before any boot, firmware or disk repair, detect BitLocker, make sure the recovery key is saved
-   (show the key ID and aka.ms/myrecoverykey), suspend/resume protection around changes, and unlock offline before
-   repairing. Same for FileVault and Linux LUKS (back up the LUKS header first).
-3. **Safety net before every fix** ×3: preview ("what will happen"), dry-run, restore point / snapshot, undo log, and
-   resume after reboot.
-4. **Copy a failing disk before repairing it** ×3: if a disk shows errors or bad health, image it with ddrescue (mapfile)
-   and repair the copy. Offer "save my files first" to an external drive.
-5. **Licensing** ×2: no Hiren's BootCD or Windows PE on sold sticks (download on the user's machine instead); GPL source
-   offer on the stick; check stress-ng's licence. Terms of sale, product liability insurance, EU Cyber Resilience Act.
-   (Needs a lawyer.)
-6. **Signing**: Mac Developer ID + notarisation; Windows OV certificate or Azure signing (company); build the app as a
-   folder not one file, sign every build, submit releases to Microsoft to avoid false alarms.
+## Do first (protects your own data)
+1. **Secure Boot 2026** ×3: updated PCs will refuse out-of-date boot loaders. Detect a refused boot and walk the user
+   through it; report the PC's Secure Boot state and whether the 2023 certificate is present.
+2. **BitLocker first** ×4: detect BitLocker/FileVault/LUKS before boot, firmware or disk repairs; make sure the recovery key
+   is saved; suspend/resume around changes; unlock before repairing; back up LUKS headers.
+3. **Safety net before every fix** ×3: preview in the activity feed, dry-run, restore point / snapshot, undo log, resume
+   after reboot. (The countdown keeps auto-fixing, with this net underneath.)
+4. **Copy a failing disk before repairing it** ×3: ddrescue image first, repair the copy; "save my files first".
 
 ## Biggest real-world losses (malware)
 7. **"Paste this command" scams (ClickFix)**: check Run-box history for script engines and LOLBins.
@@ -66,5 +58,9 @@ it can save or lose. Items raised by several passes independently are marked ×N
 30. Shareable redacted diagnosis report; repair-shop export; bloatware removal; partition manager / move to a new SSD;
     owner-only local password reset (Microsoft accounts and BitLocker excluded); network backup to a NAS.
 
-## Decision needed from the owner
-- The 10-second countdown: keep auto-fixing, or auto-scan then one Fix button (the trust research recommends the latter).
+
+## Later, only if Unbrick is ever sold
+- Licensing for resale: no Hiren's/Windows PE on sold sticks; GPL source offer; stress-ng licence check.
+- Terms of sale, product liability insurance, EU Cyber Resilience Act, privacy notice for customers. (Needs a lawyer.)
+- Paid Windows code signing; false-positive avoidance on customers' PCs; SBOM and build attestations.
+- Optional now: Mac Developer ID signing + notarisation (only removes the right-click > Open step on your own Macs).
