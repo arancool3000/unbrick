@@ -16,6 +16,8 @@ pause
 exit /b 1
 :admin
 where powershell >nul 2>&1 || goto nops
+:: missing extras (virus definitions first) download in the background, hidden; repairs don't wait
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0finish-stick.ps1" fetch -Background -Quiet >nul 2>&1
 set "PY=%~dp0..\Tools\Windows\python\python.exe"
 if not exist "%PY%" goto syspy
 "%PY%" "%~dp0gui.py"

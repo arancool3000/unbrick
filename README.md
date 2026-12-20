@@ -102,6 +102,31 @@ WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   # add a Windows image you down
 
 Windows install images and Microsoft tools can't be redistributed, so you download those yourself.
 
+## A stick made on a phone finishes itself
+
+The download for a phone has to stay small, so it leaves out the big extras: virus definitions, the offline AI
+model, driver and phone tools, Pi OS, and the apps if they're missing. The first time the stick is opened on a
+computer with internet (Windows, Mac, Linux, or the rescue system), it fetches them by itself in the background,
+most important first (virus definitions first). Repairs start straight away with what's already there and use the
+new files next time.
+
+- Every file comes from its official source and is checked against its SHA-256 (the virus definitions are checked
+  by ClamAV's own signature). A damaged download is thrown away; a broken one carries on where it stopped, even on
+  another computer.
+- No internet: nothing is downloaded, repairs that need nothing extra still run, and the missing items are listed.
+- Small sticks get the most important items that fit; FAT32 sticks never get a file over 4 GB in one piece.
+- Only missing files are added: a file already on the stick (say, a newer app from the release) is never replaced.
+- While it downloads, the computer may say the stick is in use when you eject it. `finish-stick stop` ends the
+  download so the stick can be ejected; it carries on next time.
+- The list of extras is `ScanAndFix/components.json`. Results: `Reports/stick-finishing.txt`.
+
+```bash
+bash ScanAndFix/finish-stick.sh            # what's there and what's missing (Mac, Linux)
+bash ScanAndFix/finish-stick.sh fetch      # download what's missing now
+bash ScanAndFix/finish-stick.sh stop       # stop a background download, so the stick can be ejected
+powershell -ExecutionPolicy Bypass -File ScanAndFix\finish-stick.ps1 fetch   # Windows
+```
+
 ## Is my stick genuine? Keeping it up to date
 
 Every released stick carries `MANIFEST.sha256` (a fingerprint of each of its own files) and `VERSION`.

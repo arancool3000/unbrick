@@ -17,3 +17,13 @@ Vault/
 Unbrick.app/
 Tools/Mac/clamav-legacy/
 rescue-out/
+# extras the stick downloads for itself (finish-stick.sh / finish-stick.ps1)
+.unbrick-finish/
+Tools/AI/
+Tools/Pi/
+Tools/Drivers/
+Tools/*/platform-tools/
+Tools/Windows/testdisk/
+Tools/Windows/python/
+/Unbrick.exe
+/Unbrick-Mac*.zip

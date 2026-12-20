@@ -141,6 +141,63 @@ def cmd_manifest(stick, args):
     return EXIT_OK
 
 
+def extras_owned(stick):
+    """Files the stick fetched for itself (ScanAndFix/components.json, by finish-stick) that the fingerprint list
+    doesn't know. -> {relative path: True if it checks out}. A file only counts as a downloaded extra if it still
+    matches what was downloaded: the list's SHA-256 for a single file (size only for files over 64 MB, which are data
+    such as AI models), the total size for one stored in pieces, and the fingerprints finish-stick recorded when it
+    unpacked an archive. Anything else in those places is reported as "added", like any other unknown file."""
+    out, singles, pieces = {}, {}, {}
+    try:
+        with open(os.path.join(stick, "ScanAndFix", "components.json"), encoding="utf-8") as f: comps = json.load(f).get("components") or []
+    except (OSError, ValueError, AttributeError):
+        return out
+    for c in comps if isinstance(comps, list) else []:
+        for x in (c.get("files") or []) if isinstance(c, dict) else []:
+            if not isinstance(x, dict) or x.get("unpack"): continue
+            rel, size, h = x.get("save_as"), x.get("size"), str(x.get("sha256") or "").lower()
+            if not isinstance(rel, str) or not safe_extra(rel) or not isinstance(size, int): continue
+            singles[rel] = (size, h)
+            pieces[rel] = size
+    for rel, (size, h) in singles.items():
+        p = os.path.join(stick, rel)
+        if os.path.isfile(p):
+            try: out[rel] = os.path.getsize(p) == size and (size > (64 << 20) or sha256(p) == h)
+            except OSError: out[rel] = False
+    for rel, size in pieces.items():   # name.001, name.002, ... (too big for FAT32 in one piece) and name.pieces.txt
+        names = []
+        for i in range(1, 1000):
+            q = f"{rel}.{i:03d}"
+            if not os.path.isfile(os.path.join(stick, q)): break
+            names.append(q)
+        if not names: continue
+        try: whole = sum(os.path.getsize(os.path.join(stick, q)) for q in names) == size
+        except OSError: whole = False
+        for q in names: out[q] = whole
+        out[rel + ".pieces.txt"] = whole
+    rec = os.path.join(stick, ".unbrick-finish", "unpacked")
+    try: lists = [n for n in os.listdir(rec) if n.endswith(".sha256")]
+    except OSError: lists = []
+    for n in lists:
+        try:
+            with open(os.path.join(rec, n), encoding="utf-8") as f: lines = f.read().splitlines()
+        except (OSError, ValueError): continue
+        for line in lines:
+            m = re.match(r"^([0-9a-f]{64})  (.+)$", line)
+            if not m or not safe_extra(m.group(2)) or "/" not in m.group(2): continue
+            rel = m.group(2)
+            try: out[rel] = sha256(os.path.join(stick, rel)) == m.group(1)
+            except OSError: out[rel] = False
+    return out
+
+
+def safe_extra(rel):
+    """Where finish-stick may put an extra: under Tools/ (not the virus definitions), or an app at the top."""
+    if not rel or "\\" in rel or rel.startswith("/") or ":" in rel or any(p in ("", ".", "..") for p in rel.split("/")): return False
+    if rel.startswith("Tools/"): return safe_rel(rel)
+    return "/" not in rel and rel.endswith((".exe", ".zip"))
+
+
 def compare(stick, expected, only=None):
     """-> (altered, gone, unexpected, unreadable), each a sorted list of paths."""
     def wanted(r): return not only or r.split("/")[0] in only
@@ -153,7 +210,9 @@ def compare(stick, expected, only=None):
         try:
             if sha256(p) != h: altered.append(r)
         except OSError: unreadable.append(r)
-    unexpected = sorted(have - set(exp))
+    extra = [r for r in have - set(exp)]
+    owned = extras_owned(stick) if extra else {}
+    unexpected = sorted(r for r in extra if not owned.get(r))
     return altered, gone, unexpected, unreadable
 
 
