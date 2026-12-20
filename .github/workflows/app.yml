@@ -1,7 +1,7 @@
 name: Build Unbrick app
 on:
   push:
-    paths: ["ScanAndFix/gui.py", "ScanAndFix/gui.html", "brand/**", ".github/workflows/app.yml"]
+    paths: ["ScanAndFix/gui.py", "ScanAndFix/gui.html", "brand/**", ".github/workflows/app.yml", ".github/scripts/**"]
   workflow_dispatch:
 jobs:
   build:
@@ -12,12 +12,36 @@ jobs:
             name: Unbrick-Windows
           - os: macos-latest
             name: Unbrick-Mac
+          # Older Intel Macs (2013-2015 MacBook Air/Pro on macOS 10.15 Catalina or 11 Big Sur).
+          # macos-15-intel is GitHub's last Intel image (retired in 2027); after that, build this on macos-latest
+          # with --target-arch x86_64: the python.org Python and PyObjC used here are universal2.
+          - os: macos-15-intel
+            name: Unbrick-Mac-Intel
+            intel: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: ${{ !matrix.intel }}
         with: { python-version: "3.12" }
-      - run: pip install pywebview pyinstaller pillow
+      - if: ${{ !matrix.intel }}
+        run: pip install pywebview pyinstaller pillow
+      - name: Python for older Macs (python.org universal2 build; it and its PyObjC wheels run on macOS 10.13 and later)
+        if: matrix.intel
+        run: |
+          curl -fsSL --retry 3 -o py.pkg https://www.python.org/ftp/python/3.13.11/python-3.13.11-macos11.pkg
+          sudo installer -pkg py.pkg -target / >/dev/null
+          /Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13 -m venv venv
+          echo "$PWD/venv/bin" >> "$GITHUB_PATH"
+      - name: App tools for older Macs (pinned; PyObjC as prebuilt universal2 wheels only)
+        if: matrix.intel
+        env: { MACOSX_DEPLOYMENT_TARGET: "10.15" }
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q --only-binary=pyobjc-core,pyobjc-framework-Cocoa,pyobjc-framework-Quartz,pyobjc-framework-WebKit,pyobjc-framework-Security,pyobjc-framework-UniformTypeIdentifiers \
+            pywebview==6.2.1 pyinstaller==6.22.3 pyobjc-core==13.1 pyobjc-framework-Cocoa==13.1 pyobjc-framework-Quartz==13.1 \
+            pyobjc-framework-WebKit==13.1 pyobjc-framework-Security==13.1 pyobjc-framework-UniformTypeIdentifiers==13.1
+          python -c "import platform, sys; print(sys.version, platform.machine())"
       - name: Windows icon
         if: runner.os == 'Windows'
         run: python -c "from PIL import Image; Image.open('brand/unbrick-icon-1024.png').save('brand/Unbrick.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
@@ -25,16 +49,29 @@ jobs:
         if: runner.os == 'Windows'
         run: pyinstaller --noconfirm --onefile --windowed --uac-admin --name Unbrick --icon brand/Unbrick.ico ScanAndFix/gui.py
       - name: Build (Mac)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !matrix.intel
         run: |
           pyinstaller --noconfirm --windowed --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app ScanAndFix/gui.py
           cd dist && ditto -c -k --keepParent Unbrick.app Unbrick-Mac.zip
+      - name: Build (older Intel Macs, macOS 10.15 and later)
+        if: matrix.intel
+        env: { MACOSX_DEPLOYMENT_TARGET: "10.15" }
+        run: |
+          pyinstaller --noconfirm --windowed --target-arch x86_64 --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app ScanAndFix/gui.py
+          A="dist/Unbrick (Intel Mac).app"; mv dist/Unbrick.app "$A"
+          # stop here rather than ship an app that a 10.15 / 11 Mac would refuse to open
+          python3 .github/scripts/macos-min.py --arch x86_64 --max 10.15 "$A"
+          M=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$A/Contents/Info.plist" 2>/dev/null || echo none)
+          echo "LSMinimumSystemVersion: $M"
+          case "$M" in none|10.9*|10.1[0-5]*) ;; *) echo "The app says it needs macOS $M, newer than 10.15"; exit 1;; esac
+          cd dist && ditto -c -k --keepParent "Unbrick (Intel Mac).app" Unbrick-mac-intel.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: |
             dist/Unbrick.exe
             dist/Unbrick-Mac.zip
+            dist/Unbrick-mac-intel.zip
 
   stick-zip:
     # Drag-and-drop setup: unzip onto any USB stick. (The boot menu for dead computers needs build.sh.)
@@ -49,9 +86,12 @@ jobs:
           set -e; S=Unbrick; mkdir -p $S
           cp art/Unbrick-Windows/Unbrick.exe $S/
           (cd $S && unzip -q ../art/Unbrick-Mac/Unbrick-Mac.zip)
+          (cd $S && unzip -q "../art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip")   # "Unbrick (Intel Mac).app"
           cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
           cp -r Tools/Mac/clamav $S/Tools/Mac/
+          sudo apt-get install -y -qq libarchive-tools >/dev/null
+          bash .github/scripts/mac-clamav-legacy.sh "$PWD/$S/Tools/Mac/clamav-legacy" "$PWD/dl" || true   # older Macs; the scan explains if missing
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           V=1.5.5
           for a in x86_64 aarch64; do

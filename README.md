@@ -10,6 +10,8 @@ Unbrick is a real app, not a web page: open **Unbrick.exe** on Windows or **Unbr
 
 The Mac app isn't signed by Apple yet, so the first time, right-click it and choose Open.
 
+On an older Intel Mac (macOS 10.15 Catalina or 11 Big Sur, e.g. a 2013 MacBook), open **Unbrick (Intel Mac).app** instead. [Guide/Old-Mac.md](Guide/Old-Mac.md) covers testing on one, booting the stick on it, and running the scan over SSH.
+
 ## What's on the stick
 
 | Folder | What it does |
