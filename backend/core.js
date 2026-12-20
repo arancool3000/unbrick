@@ -322,6 +322,22 @@ export async function publish(env) {
       .bind(c.sha256, c.size, now, source).run();
     added += r.meta && r.meta.changes ? r.meta.changes : 0;
   }
+  // Fresh malware from MalwareBazaar (CC0 data), so every stick gets it without needing its own abuse.ch key.
+  if (env.MB_API_KEY) {
+    try {
+      const res = await fetch("https://mb-api.abuse.ch/api/v1/", { method: "POST",
+        headers: { "Auth-Key": env.MB_API_KEY, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ query: "get_recent", selector: "100" }).toString() });
+      const j = await res.json();
+      for (const d of (j && j.data) || []) {
+        const h = String(d.sha256_hash || "").toLowerCase(), size = Number(d.file_size) || 0;
+        if (!/^[0-9a-f]{64}$/.test(h) || size <= 0) continue;
+        const r = await db.prepare(`INSERT OR IGNORE INTO blocklist (sha256, size, added, source) VALUES (?1, ?2, ?3, 'malwarebazaar')`)
+          .bind(h, size, now).run();
+        added += r.meta && r.meta.changes ? r.meta.changes : 0;
+      }
+    } catch (e) { /* MalwareBazaar unreachable this round: the community list is still published */ }
+  }
   await db.prepare(`INSERT OR IGNORE INTO blocklist (sha256, size, added, source)
                     SELECT sha256, size, ?1, 'maintainer' FROM overrides WHERE action = 'block' AND size > 0`).bind(now).run();
   const { results: rows } = await db.prepare(

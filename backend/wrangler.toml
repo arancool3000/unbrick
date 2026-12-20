@@ -13,7 +13,7 @@ database_name = "unbrick-community"
 database_id = "7cf0a085-69a8-48b7-abd4-dac62dab1c6a"   # placeholder: replace with the id from `wrangler d1 create`
 
 [triggers]
-crons = ["17 */6 * * *"]   # decide and sign a new blocklist every 6 hours
+crons = ["17 * * * *"]   # decide and sign a new blocklist every 6 hours
 
 [vars]
 MIN_STICKS = "3"          # a hash is listed only when this many different sticks reported it ...
