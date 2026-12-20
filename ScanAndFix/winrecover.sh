@@ -10,20 +10,20 @@ STAMP=$(date +%Y%m%d-%H%M%S); UNDO="$STICK/Undo/windows-recover"; LOG="$STICK/Re
 mkdir -p "$UNDO" "$(dirname "$LOG")" 2>/dev/null || { UNDO=/tmp/unbrick-undo; LOG=/tmp/windows-recover.log; mkdir -p "$UNDO"; }
 exec 2>>"$LOG"
 say() { echo "  $*"; }
-W=/mnt/unbrick-windows; E=/mnt/unbrick-esp
+W=/mnt/unbrick-windows; E=/mnt/unbrick-esp   # WINRECOVER_DISK=/dev/sdX limits the search to one disk (the boot doctor sets it)
 BOOTMGR='{9dea862c-5cdd-4e70-acc1-f32b344d4795}'
 
 # ---------- find and open Windows ----------
 find_windows() {
   local dev
-  for dev in $(lsblk -rpno NAME,FSTYPE | awk '$2=="ntfs"{print $1}'); do
+  for dev in $(lsblk -rpno NAME,FSTYPE ${WINRECOVER_DISK:-} | awk '$2=="ntfs"{print $1}'); do
     mkdir -p "$W"; mountpoint -q "$W" && umount "$W"
     if ntfs-3g -o ro "$dev" "$W" 2>/dev/null; then
       if [ -d "$W/Windows/System32/config" ]; then umount "$W"; WINDEV=$dev; return 0; fi
       umount "$W"
     fi
   done
-  for dev in $(lsblk -rpno NAME,FSTYPE | awk '$2=="BitLocker"{print $1}'); do
+  for dev in $(lsblk -rpno NAME,FSTYPE ${WINRECOVER_DISK:-} | awk '$2=="BitLocker"{print $1}'); do
     say "Windows on $dev is locked with BitLocker. Unbrick can't change it from here without the recovery key."
     say "Find the key at aka.ms/myrecoverykey (on your phone), then use Windows' own repair screen."; return 2
   done
@@ -31,7 +31,8 @@ find_windows() {
 }
 open_windows_rw() {
   find_windows || return 1
-  if ! ntfs-3g -o rw,remove_hiberfile=no "$WINDEV" "$W" 2>>"$LOG"; then
+  # plain rw: ntfs-3g itself refuses a hibernated (Fast Startup) Windows, which is what we want ("remove_hiberfile=no" is rejected by ntfs-3g 2022+)
+  if ! ntfs-3g -o rw "$WINDEV" "$W" 2>>"$LOG"; then
     say "Windows is hibernated or was shut down with Fast Startup, so it can't be changed safely from here."
     say "Start Windows if you can, choose Restart (not Shut down), then start from the stick again."
     say "If Windows won't start at all, use the Windows recovery screen: Troubleshoot > Advanced > Command Prompt."
@@ -44,7 +45,7 @@ backup() { local dst="$UNDO/$STAMP"; mkdir -p "$dst"; cp -a "$1" "$dst/$(echo "$
 
 find_esp() {
   local dev
-  for dev in $(lsblk -rpno NAME,PARTTYPE,FSTYPE | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" || $2=="0xef"{print $1}'); do
+  for dev in $(lsblk -rpno NAME,PARTTYPE,FSTYPE ${WINRECOVER_DISK:-} | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" || $2=="0xef"{print $1}'); do
     mkdir -p "$E"; mountpoint -q "$E" && umount "$E"
     mount -t vfat "$dev" "$E" 2>>"$LOG" && { [ -d "$E/EFI" ] && { ESPDEV=$dev; return 0; }; umount "$E"; }
   done
