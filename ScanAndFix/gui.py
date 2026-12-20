@@ -126,7 +126,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
-TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective")
+TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -175,6 +175,11 @@ def tool_cmd(t, what, p):
     if t == "usbguard": return py("badusb_guard.py", env=env)
     if t == "hwdetective": return py("hwdetective.py", env=env)
     if t == "phonereviver": return py("phonereviver.py", "undo" if what == "undo" else "doctor", env=env)
+    if t == "disksurgeon":   # check explains, fix also tests every repair on a copy; writing needs --apply and a typed word in a terminal
+        d = clean_text(p.get("name"), 300)
+        d = "/dev/" + d if re.fullmatch(r"(disk\d+(s\d+)?|sd[a-z]+\d*|nvme\d+n\d+(p\d+)?|mmcblk\d+(p\d+)?|loop\d+(p\d+)?)", d) else os.path.expanduser(d)
+        if not (re.fullmatch(r"/dev/[a-z0-9]+", d) and os.path.exists(d)) and not os.path.isfile(d): raise Nope("Type the disk (like /dev/sdb or disk4) or the path of a disk image.")
+        return py("disksurgeon.py", d, env=env)
     raise Nope("That button doesn't do anything on this computer.")
 
 def build(action, p):
