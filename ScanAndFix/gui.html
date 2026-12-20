@@ -161,7 +161,7 @@ h1 .tag{margin-left:8px}
       <h1>Repair</h1><p class="sub">Disk, system files, services, crash history, network, viruses.</p>
       <div class="tool"><div class="h"><b>Repair</b><button class="pill dark" onclick="go('auto')">Run</button></div><p>Safe fixes run without asking. Flagged files go to quarantine first.</p></div>
       <div class="tool"><div class="h"><b>Check only</b><button class="pill" onclick="go('scan')">Run</button></div><p>Report only. Nothing is changed.</p></div>
-      <div class="tool nix-only" data-need="live" data-why="Linux and Raspberry Pi only"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer and fixes damage the moment it happens: deleted or changed system files, viruses, locked files, crashing services, disk errors.</p></div>
+      <div class="tool" data-need="live"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer and steps in the moment something goes wrong: catches new ransomware and spyware by what they do, copies your files before they're changed, freezes the program and cuts its internet. On Linux and Pi it also fixes damaged system files, crashing services and disk errors.</p></div>
       <div class="tool nix-only" data-need="guardian_unix"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian-unix',{what:'status'})">Status</button><button class="pill" onclick="go('guardian-unix',{what:'uninstall'})">Remove</button><button class="pill dark" onclick="go('guardian-unix',{what:'install'})">Install</button></div><p>Stays on this computer after the stick is unplugged and keeps watch for damage and ransomware. Remove takes it off again.</p></div>
       <div class="tool win-only"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian')">Install</button></div><p>Stays on this PC: Defender hardened, ransomware tripwire, Vault copies on the stick.</p></div>
     </div>
@@ -256,11 +256,13 @@ h1 .tag{margin-left:8px}
     <div class="page view hide" data-v="settings" data-t="Settings">
       <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
       <h2>When Unbrick opens</h2>
-      <div class="tool" data-need="live" data-why="Linux and Raspberry Pi only"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
+      <div class="tool" data-need="live"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
       <h2>This stick</h2>
       <div class="tool" data-need="selfcheck"><div class="h"><b>Check the stick</b><button class="pill" onclick="go('selfcheck',{what:'verify'})">Verify</button><button class="pill" onclick="go('selfcheck',{what:'update'})">Update</button></div>
         <p>Verify makes sure the stick's own tools are complete and undamaged. Update brings them up to date.</p></div>
+      <div class="tool"><div class="h"><b>Start Unbrick when this stick is plugged in</b><button class="pill" onclick="go('autostart',{what:'status'})">Status</button><button class="pill dark" onclick="go('autostart',{what:'install'})">Turn on</button><button class="pill" onclick="go('autostart',{what:'uninstall'})">Turn off</button></div>
+        <p>Sets up this computer so that plugging in this stick (and only this stick, checked by its signed file list) opens Unbrick by itself. Computers never run anything from a USB stick on their own, so this has to be switched on once per computer.</p></div>
       <h2>Advanced</h2>
       <div class="tool nix-only" data-need="servermode"><div class="h"><b>Server mode</b><button class="pill" onclick="go('servermode',{what:'status'})">Status</button><button class="sw" id="swserver" role="switch" aria-checked="false" aria-label="Server mode" onclick="toggleServer()"><i></i></button></div>
         <p>For a server or Raspberry Pi with no screen: Unbrick keeps checking and repairing it on its own, without this window.</p></div>
@@ -298,7 +300,7 @@ function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
 document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true});
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
-  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
+  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
   drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick'};
 const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
   'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},

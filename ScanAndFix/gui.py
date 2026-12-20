@@ -30,6 +30,9 @@ class Nope(Exception):
     """A plain-English reason a job can't start. Shown to the person exactly as written."""
 
 # tools other parts of the stick provide; if one isn't there yet the person gets this name in a plain line
+
+try: import brain_hook               # optional ESP32 status light / screen on the stick; silent when there isn't one
+except Exception: brain_hook = None
 TOOL_NAMES = {"drivetools.py": "Drive tools", "guardian-unix.sh": "Guardian", "selfcheck.py": "Stick check",
               "servermode.sh": "Server mode", "recover.sh": "Recover files", "protect-heal.sh": "Protect & heal",
               "live-migrate.sh": "Live Migrate", "activerepair.sh": "ActiveRepair", "live.py": "Live protection",
@@ -121,7 +124,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "fixers/gadgets/gadgets.py": "Gadget memory cards", "fixers/selfhosted/selfhosted.py": "Home server fixes",
                    "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard"})
-ADMIN_PY |= {"diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
+ADMIN_PY |= {"behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
 TOOLS = ("diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover",
          "kindle", "phones", "explain", "report", "usbguard")
 
@@ -177,8 +180,13 @@ def build(action, p):
         d = check_drive(p.get("drive"), "recover")
         return sh("recover.sh", env={"RS_DEV": d["dev"], "RS_QUERY": clean_text(p.get("query")), "RS_TYPES": check_types(p.get("types"))})
     if action == "live":
-        if OS != "Linux": raise Nope("Live protection runs on Linux and Raspberry Pi for now.")
-        return py("live.py", STICK)
+        # Live protection = the repair watcher (Linux) plus the behaviour guard that catches new malware by what it does
+        if OS == "Windows": return ps("behaviour-windows.ps1", "-Stick", STICK)
+        if OS == "Darwin": return py("behaviour-mac.py", STICK)
+        need("live.py"); beh = os.path.join(HERE, "behaviour.py")
+        if not os.path.isfile(beh): return py("live.py", STICK)
+        return ["bash", "-c", 'python3 "$1" watch & B=$!; trap "kill $B 2>/dev/null" EXIT; python3 "$2" "$3"', "live",
+                beh, os.path.join(HERE, "live.py"), STICK], {"UNBRICK_STICK": STICK}, None
     if action == "activerepair":
         if OS != "Linux": raise Nope("ActiveRepair is for a Raspberry Pi or Linux server. Run Unbrick on that computer.")
         return sh("activerepair.sh", choice(p, "what", ("status", "on", "off"), "status"), clean_text(p.get("dest"), 300))
@@ -221,6 +229,10 @@ def build(action, p):
             if not os.path.isdir(d): raise Nope("Couldn't find the folder to unlock. Check the spelling.")
             a += ["--decrypt-dir", d]
         return py("analyze-ransomware.py", *a)
+    if action == "autostart":
+        what = choice(p, "what", ("install", "uninstall", "status"), "status")
+        if OS == "Windows": return ps("autostart-install.ps1", what, *(["-Yes"] if what != "status" else []))
+        return sh("autostart-install.sh", what, *(["--yes"] if what != "status" else []))
     if action == "tool":
         return tool_cmd(choice(p, "id", TOOLS), choice(p, "what", ("check", "fix", "undo"), "check"), p)
     if action == "disks":
@@ -595,7 +607,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/run":
             action = str(p.get("action") or "")
             c = build(action, p)            # raises Nope with a plain reason if it can't run
-            job = secrets.token_hex(6); JOBS[job] = {"q": queue.Queue(), "done": False}
+            job = secrets.token_hex(6); JOBS[job] = {"q": (brain_hook.Queue(problem=PROBLEM) if brain_hook else queue.Queue()), "done": False}
             threading.Thread(target=run, args=(job, *c), kwargs={"action": action}, daemon=True).start()
             self.js({"job": job})
         elif u.path == "/stop":
