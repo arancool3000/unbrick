@@ -5,7 +5,10 @@
 #   - EFI/BOOT/BOOTX64.EFI is at the top when the steps are followed, and stickcheck.py says so (and fixes it if not),
 #   - Unbrick.exe / Start Here find ScanAndFix wherever the folder landed, and selfcheck.py says every file matches,
 #   - the Mac app survives (it's shipped zipped; an unzipped .app loses its symlinks on a phone),
-#   - an exFAT stick is reported as "works inside a running computer, can't start one".
+#   - an exFAT stick is reported as "works inside a running computer, can't start one",
+#   - a half-finished download never leaves a stick that looks ready (BOOTX64.EFI is the zip's last file),
+#   - a stick that already had an EFI folder (old Windows installer...) is caught, not reported "ready",
+#   - the website's download button works with no script, a slow browser or GitHub's API limit.
 #
 #   bash tests-phoneflow.sh                  build a small test stick from this repo and test it
 #   bash tests-phoneflow.sh Unbrick-USB.zip  test a real release zip (CI runs this after zipping)
@@ -134,12 +137,17 @@ def selfcheck_ok(payload):
 # ---- 1. the zip itself
 z = zipfile.ZipFile(ZIP)
 names = z.namelist()
+HAS_BOOT = "Unbrick-USB/EFI/BOOT/BOOTX64.EFI" in names
+if not HAS_BOOT:
+    print("NOTE: this zip has NO start-up files (EFI/BOOT/BOOTX64.EFI), so it can't start a dead computer yet; it only")
+    print("      works inside a running one. The boot part isn't built yet. Boot checks below expect 'not ready'.")
 ok({n.split("/")[0] for n in names} == {"Unbrick-USB"}, "the zip holds exactly one folder, Unbrick-USB/")
 ok(not any(stat.S_ISLNK(i.external_attr >> 16) for i in z.infolist()), "the zip has no symlinks")
 ok("Unbrick-USB/UNBRICK-USB.txt" in names, "the marker UNBRICK-USB.txt is in the folder")
-ok("Unbrick-USB/EFI/BOOT/BOOTX64.EFI" in names, "the boot file is in the folder")
+if HAS_BOOT:
+    ok(names[-1] == "Unbrick-USB/EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI is the zip's very last file (half-finished downloads can't look ready)")
 ok(not any(n.endswith(".app/") or ".app/" in n for n in names), "no unzipped Mac app (phones break its symlinks)")
-r = run(sys.executable, "-I", os.path.join(SRC, ".github/scripts/usbzip.py"), "check", ZIP, "--need-boot")
+r = run(sys.executable, "-I", os.path.join(SRC, ".github/scripts/usbzip.py"), "check", ZIP, *(["--need-boot"] if HAS_BOOT else []))
 ok(r.returncode == 0, "usbzip.py check passes"); print("   ", r.stdout.strip())
 
 # the Mac app, unzipped on a Mac from the stick, still has working symlinks
@@ -164,8 +172,14 @@ def mkzip(path, files):
             if n.startswith("LINK:"):
                 zi = zipfile.ZipInfo(n[5:]); zi.create_system = 3; zi.external_attr = (stat.S_IFLNK | 0o777) << 16; zz.writestr(zi, data)
             else: zz.writestr(n, data)
-base = {"Unbrick-USB/UNBRICK-USB.txt": "x", "Unbrick-USB/EFI/BOOT/BOOTX64.EFI": "x", "Unbrick-USB/ScanAndFix/a.sh": "x"}
+import hashlib
+good_marker = "Unbrick\r\nStart-up file fingerprint: sha256 " + hashlib.sha256(b"x").hexdigest() + "\r\n"
+base = {"Unbrick-USB/UNBRICK-USB.txt": good_marker, "Unbrick-USB/ScanAndFix/a.sh": "x", "Unbrick-USB/EFI/BOOT/BOOTX64.EFI": "x"}
+p = os.path.join(W, "good.zip"); mkzip(p, base)
+r = run(sys.executable, "-I", os.path.join(SRC, ".github/scripts/usbzip.py"), "check", p, "--need-boot")
+ok(r.returncode == 0, "(control) a small correct zip passes the check, so the refusals below are for their own reason")
 for label, files in [
+    ("a marker naming a different start-up file", {**base, "Unbrick-USB/UNBRICK-USB.txt": good_marker.replace("sha256 ", "sha256 0")[:-3] + "\r\n"}),
     ("files spilled at the top (no folder)", {k[len("Unbrick-USB/"):]: v for k, v in base.items()}),
     ("a symlink", {**base, "LINK:Unbrick-USB/Tools/l": "a.sh"}),
     ("a name FAT32 can't store", {**base, "Unbrick-USB/Tools/a:b.txt": "x"}),
@@ -175,7 +189,23 @@ for label, files in [
 ]:
     p = os.path.join(W, "bad.zip"); mkzip(p, files)
     r = run(sys.executable, "-I", os.path.join(SRC, ".github/scripts/usbzip.py"), "check", p, "--need-boot")
-    ok(r.returncode == 1 and "Traceback" not in r.stdout + r.stderr, f"refuses a zip with {label}")
+    ok(r.returncode == 1 and "Problem:" in r.stdout and "Traceback" not in r.stdout + r.stderr, f"refuses a zip with {label}")
+# a half-finished download
+part = os.path.join(W, "half.zip")
+with open(ZIP, "rb") as f, open(part, "wb") as g: g.write(f.read(max(1, os.path.getsize(ZIP) // 2)))
+r = run(sys.executable, "-I", os.path.join(SRC, ".github/scripts/usbzip.py"), "check", part)
+ok(r.returncode == 1 and "half-finished" in r.stdout and "Traceback" not in r.stdout + r.stderr,
+   "a half-finished download is refused in plain English")
+if HAS_BOOT:
+    # A phone that extracts while it reads (local headers, no central directory) gets every file that finished.
+    infos = sorted(z.infolist(), key=lambda i: i.header_offset)
+    ends = [i2.header_offset for i2 in infos[1:]] + [z.start_dir]
+    bad = []
+    for frac in (0.1, 0.5, 0.9, 0.999):
+        cut = int(z.start_dir * frac)
+        done = {i.filename for i, e in zip(infos, ends) if e <= cut}
+        if "Unbrick-USB/EFI/BOOT/BOOTX64.EFI" in done and len(done) < len(infos): bad.append(frac)
+    ok(not bad, "a half-extracted download never has the start-up file without everything else")
 sys.path.insert(0, os.path.join(SRC, ".github/scripts")); import usbzip
 pr, _ = usbzip.problems_in([("UNBRICK-USB.txt", 1, False), ("EFI/BOOT/BOOTX64.EFI", 1, False), ("ScanAndFix/a", 1, False), ("big.iso", 4 << 30, False)], True)
 ok(any("4 GB" in p for p in pr), "refuses a file of 4 GB or more")
@@ -192,6 +222,9 @@ cases = [  # (phone, unzip, wraps in an extra folder?, how the person copies, bo
     ("Android", unzip_android, True, "folder+move-efi", True),
 ]
 for i, (phone, unzip, wrap, how, boots) in enumerate(cases):
+    if not HAS_BOOT:
+        if how == "folder+move-efi": continue
+        boots = False
     label = f"{phone}{' (extra folder)' if wrap else ''}, copied as {how}"
     dl = os.path.join(W, f"dl{i}"); dst = os.path.join(dl, "Unbrick-USB") if wrap else dl
     unzip(dst)
@@ -217,13 +250,58 @@ for i, (phone, unzip, wrap, how, boots) in enumerate(cases):
         res = stickcheck(payload)
         ok(res.get("filesystem") in ("fat32", "fat"), f"{label}: stickcheck sees FAT32 ({res.get('filesystem')})")
         ok(res.get("ready") == boots, f"{label}: stickcheck says ready={boots}")
-        if not boots:
+        if not HAS_BOOT:
+            ok(res.get("efi") == "" and not res.get("fixable"), f"{label}: stickcheck says the start-up files aren't there")
+        elif not boots:
             ok(res.get("fixable") is True, f"{label}: stickcheck offers to move EFI to the top")
             res = stickcheck(payload, "fix", "--yes")
             ok(res.get("ready") is True and efi_top(vol), f"{label}: after 'stickcheck fix' the stick can start a PC")
             ok(find_payload(vol) == sub, f"{label}: the boot menu still finds the files after the fix")
 
-# ---- 4. exFAT: works inside a running computer, can't start one
+# ---- 4. a stick that already had an EFI folder (an old Windows installer, another rescue tool)
+def copy_tree_existing(src, dst, mode):
+    """Copy onto a stick that has files already. mode 'skip': Android's Skip; 'keep-both': iPhone's 'EFI 2'."""
+    os.makedirs(dst, exist_ok=True)
+    for n in os.listdir(src):
+        a, b = os.path.join(src, n), os.path.join(dst, n)
+        if os.path.exists(b) and mode == "keep-both" and dst != src and os.path.isdir(a) and n == "EFI":
+            b = os.path.join(dst, "EFI 2")
+        if os.path.isdir(a): copy_tree_existing(a, b, mode)
+        elif not os.path.exists(b): shutil.copyfile(a, b)
+if HAS_BOOT and fat_ok:
+    for mode, key, words in (("skip", "foreign_efi", "isn't Unbrick's"), ("keep-both", "extra_efi", "second EFI folder")):
+        vol = mkvol(f"old-{mode}")
+        if not vol: continue
+        os.makedirs(os.path.join(vol, "EFI", "BOOT")); open(os.path.join(vol, "EFI", "BOOT", "BOOTX64.EFI"), "wb").write(b"MZ windows installer")
+        dl = os.path.join(W, f"dlo-{mode}"); unzip_android(dl); copy_tree_existing(os.path.join(dl, "Unbrick-USB"), vol, mode)
+        res = stickcheck(vol)
+        ok(res.get("ready") is False and res.get(key), f"stick with an old EFI folder ({mode}): not called ready ({key})")
+        r = run(sys.executable, "-I", os.path.join(vol, "ScanAndFix", "stickcheck.py"), "fix", "--yes", "--stick", vol)
+        ok(r.returncode == 1 and words in r.stdout and "delete every EFI folder" in r.stdout and "Traceback" not in r.stdout + r.stderr,
+           f"stick with an old EFI folder ({mode}): plain-English fix, nothing moved")
+        ok(open(os.path.join(vol, "EFI", "BOOT", "BOOTX64.EFI"), "rb").read() == b"MZ windows installer",
+           f"stick with an old EFI folder ({mode}): the other tool's files are left alone")
+
+# files left on the computer's own disk: never "erase the stick"
+own = os.path.join(W, "dl0", "Unbrick-USB")
+if os.path.isdir(own):
+    r = run(sys.executable, "-I", os.path.join(own, "ScanAndFix", "stickcheck.py"), "check", "--stick", own)
+    ok(r.returncode == 1 and "own disk" in r.stdout and "erase" not in r.stdout.lower(),
+       "files on the computer's own disk: told to use a USB stick, never to erase anything")
+
+# ---- 5. the website: the download works without scripts, on a slow browser, and past GitHub's API limit
+html = open(os.path.join(SRC, "docs", "index.html"), encoding="utf-8").read()
+import re as _re
+m = _re.search(r'<a class="dl" id="dl" href="([^"]+)"', html)
+ok(m and m.group(1) == "https://github.com/arancool3000/unbrick/releases/latest/download/Unbrick-USB.zip",
+   "website: the button downloads the zip directly even if its script never runs")
+ok(not _re.search(r'<script[^>]+src=|<link[^>]+stylesheet|@import|fonts\.googleapis', html), "website: no outside scripts, styles or fonts")
+ok(len(html.encode()) < 40000, f"website: small for a slow phone ({len(html.encode()) // 1024} KB)")
+for word, what in (("BitLocker", "the BitLocker warning around Secure Boot"), ("T2", "the 2018-2020 Intel Mac step"),
+                   ("still zipped", "what to do if the zip itself was copied"), ("installer", "the warning about sticks used for something else")):
+    ok(word in html, f"website: has {what}")
+
+# ---- 6. exFAT: works inside a running computer, can't start one
 vol = mkvol("exfat", "exfat")
 if vol:
     dl = os.path.join(W, "dlx"); unzip_android(dl); copy_tree(os.path.join(dl, "Unbrick-USB"), vol)

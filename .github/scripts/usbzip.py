@@ -18,7 +18,7 @@ Why the layout is what it is (Guide/Phone.md has the research):
     characters.
 Only the Python 3 standard library. Messages are plain English; the exit code is 0 (fine), 1 (problems found).
 """
-import os, stat, sys, time, zipfile
+import hashlib, os, re, stat, sys, time, zipfile
 
 TOP = "Unbrick-USB"
 MARKER = "UNBRICK-USB.txt"
@@ -35,7 +35,8 @@ MARKER_TEXT = """This is an Unbrick repair stick.
 
 If this computer still starts:
   Windows: open Unbrick.exe (or ScanAndFix > Start Here (Windows).bat)
-  Mac:     open Unbrick-Mac.zip, then the Unbrick app it unpacks (right-click > Open the first time)
+  Mac:     open Unbrick-Mac.zip, then the Unbrick app it unpacks. The first time, right-click it > Open
+           (macOS 15 or later: System Settings > Privacy & Security > Open Anyway)
   Linux:   run ScanAndFix/Start Here (Linux and Pi).sh
 
 If this computer won't start:
@@ -49,6 +50,23 @@ For the computer to start from the stick, the EFI folder must be at the top of t
 
 This file also tells Unbrick where its files are, so please leave it here.
 """
+FINGERPRINT = re.compile(r"Start-up file fingerprint: sha256 ([0-9a-f]{64})")
+
+
+def sha256_of(f):
+    h = hashlib.sha256()
+    for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    return h.hexdigest()
+
+
+def fingerprint_problem(marker_text, boot_hash):
+    """The marker records BOOTX64.EFI's fingerprint, so a stick can tell its own start-up file from one left over
+    from whatever was on the stick before. A stale or missing record would make that check wrong."""
+    m = FINGERPRINT.search(marker_text or "")
+    if boot_hash is None: return ""
+    if not m: return f"{MARKER} doesn't record the start-up file's fingerprint (run prepare after adding the EFI folder)"
+    if m.group(1) != boot_hash: return f"{MARKER} records a different start-up file than {BOOT} (run prepare again)"
+    return ""
 
 
 def say(s=""):
@@ -150,7 +168,11 @@ def cmd_prepare(stick, need_boot):
     for n in sorted(os.listdir(stick)):
         if n.endswith(".app") and os.path.isdir(os.path.join(stick, n)):
             say(f"  Packed {n} into {pack_app(stick, n)} (phones can't copy a Mac app's shortcuts).")
-    with open(os.path.join(stick, MARKER), "w", newline="\r\n") as f: f.write(MARKER_TEXT)
+    text = MARKER_TEXT
+    boot = os.path.join(stick, *BOOT.split("/"))
+    if os.path.isfile(boot):
+        with open(boot, "rb") as f: text += f"\nStart-up file fingerprint: sha256 {sha256_of(f)}\n"
+    with open(os.path.join(stick, MARKER), "w", newline="\r\n") as f: f.write(text)
     problems, warnings = problems_in(scan_dir(stick), need_boot)
     return report(problems, warnings, "The folder is ready to zip.")
 
@@ -171,26 +193,49 @@ def cmd_zip(stick, out):
     if problems: return report(problems, warnings, "")
     tmp = out + ".part"
     total = 0
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6, strict_timestamps=False) as z:
-        z.write(stick, TOP + "/")
-        for d, dirs, files in os.walk(stick):
-            dirs[:] = sorted(x for x in dirs if not is_junk(x))
-            for n in dirs: z.write(os.path.join(d, n), f"{TOP}/{os.path.relpath(os.path.join(d, n), stick).replace(os.sep, '/')}/")
-            for n in sorted(files):
-                if is_junk(n): continue
-                a = os.path.join(d, n); arc = f"{TOP}/{os.path.relpath(a, stick).replace(os.sep, '/')}"
-                kind = zipfile.ZIP_STORED if n.lower().endswith(STORE) else zipfile.ZIP_DEFLATED
-                z.write(a, arc, compress_type=kind); total += os.path.getsize(a)
-    os.replace(tmp, out)
+    fp = folder_fingerprint_problem(stick)
+    if fp: return report([fp], warnings, "")
+    # Order: everything else first, the EFI folder last and BOOTX64.EFI the very last file. A half-finished download
+    # unzipped by a phone that extracts as it reads then has no start-up file, so the stick plainly isn't ready
+    # (no EFI folder at the top) instead of starting with half its files missing.
+    plain, efi = [], []                       # (path inside the stick, is a folder), in folder order
+    for d, dirs, files in os.walk(stick):
+        dirs[:] = sorted(x for x in dirs if not is_junk(x))
+        for n, isdir in [(x, True) for x in dirs] + [(x, False) for x in sorted(files) if not is_junk(x)]:
+            r = os.path.relpath(os.path.join(d, n), stick).replace(os.sep, "/")
+            (efi if r.split("/")[0].upper() == "EFI" else plain).append((r, isdir))
+    efi.sort(key=lambda e: e[0] == BOOT)      # stable: BOOTX64.EFI moves to the very end, the rest keep their order
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6, strict_timestamps=False) as z:
+            z.write(stick, TOP + "/")
+            for r, isdir in plain + efi:
+                a = os.path.join(stick, *r.split("/"))
+                if isdir: z.write(a, f"{TOP}/{r}/"); continue
+                kind = zipfile.ZIP_STORED if r.lower().endswith(STORE) else zipfile.ZIP_DEFLATED
+                z.write(a, f"{TOP}/{r}", compress_type=kind); total += os.path.getsize(a)
+        os.replace(tmp, out)
+    except OSError:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise
     size = os.path.getsize(out)
     say(f"  {out}: {mb(size)} to download, {mb(total)} once unzipped ({len(entries)} files).")
     say(f"  A phone needs about {mb(size + total)} free to download and unzip it, and the stick needs {mb(total)}.")
     return 0
 
 
+def folder_fingerprint_problem(stick):
+    boot = os.path.join(stick, *BOOT.split("/"))
+    if not os.path.isfile(boot): return ""
+    try:
+        with open(os.path.join(stick, MARKER), encoding="utf-8", errors="replace") as f: text = f.read()
+    except OSError: return ""          # a missing marker is reported by problems_in
+    with open(boot, "rb") as f: return fingerprint_problem(text, sha256_of(f))
+
+
 def cmd_check(zpath, need_boot):
     try: z = zipfile.ZipFile(zpath)
-    except (OSError, zipfile.BadZipFile): say(f"  {zpath} can't be opened as a zip file."); return 1
+    except (OSError, zipfile.BadZipFile): say(f"  {zpath} can't be opened as a zip file (a half-finished download looks like this)."); return 1
     with z:
         infos = z.infolist()
     tops = {i.filename.split("/")[0] for i in infos}
@@ -205,6 +250,17 @@ def cmd_check(zpath, need_boot):
         entries.append((rel, i.file_size, link))
     more, warnings = problems_in(entries, need_boot)
     problems += more
+    names = {i.filename for i in infos}
+    if f"{TOP}/{BOOT}" in names and f"{TOP}/{MARKER}" in names:
+        try:
+            with zipfile.ZipFile(zpath) as z2:
+                with z2.open(f"{TOP}/{BOOT}") as f: bh = sha256_of(f)
+                fp = fingerprint_problem(z2.read(f"{TOP}/{MARKER}").decode("utf-8", "replace"), bh)
+        except (OSError, zipfile.BadZipFile, RuntimeError):
+            fp = "the zip is damaged: its files can't be read back"
+        if fp: problems.append(fp)
+        if infos[-1].filename != f"{TOP}/{BOOT}":
+            warnings.append(f"{BOOT} isn't the last file in the zip, so a half-finished download could still look ready")
     unz = sum(s for _, s, _ in entries)
     rc = report(problems, warnings, f"{os.path.basename(zpath)} is phone-safe: {mb(os.path.getsize(zpath))} download, "
                                     f"{mb(unz)} unzipped, {len(entries)} files.")

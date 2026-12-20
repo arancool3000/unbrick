@@ -11,7 +11,8 @@ The website (`docs/index.html`) is the short version of this page, for people wh
 ## What you need
 
 - A USB stick, **16 or 32 GB** is easiest (see [the format](#4-is-the-stick-fat32)). Anything on it stays, unless you
-  have to erase it.
+  have to erase it. **Exception:** if the stick was used for something that starts computers (a Windows installer,
+  another rescue tool), it already has an EFI folder, and the computer would start that instead. Erase it first.
 - A way to plug the stick into the phone (see [connectors](#connectors)).
 - About twice the download size free on the phone (the zip, plus the unzipped folder), and Wi-Fi.
 
@@ -58,6 +59,13 @@ top of the stick.
 **Check:** open the stick. A folder called **EFI** must be at the top. If you copied the whole Unbrick-USB folder
 instead, that's fine: open it on the stick and **move only the EFI folder** to the top of the stick. Unbrick finds
 the rest of its files inside the folder.
+
+**Other things you might see:**
+- `Unbrick-USB.zip` on the stick: that's the zipped file. Go back to step 2, then copy what's inside the folder.
+- A folder called **EFI 2** (iPhone), or the phone asks to **Replace** or **Skip** files (Android): the stick already
+  had an EFI folder. Erase the stick (step 4) and copy again. Unbrick's check spots this too.
+- Two folders, **Unbrick-USB** and **Unbrick-USB 2**: you downloaded twice. Delete both and the zips, and start again
+  from step 1, so you don't copy a half-finished one.
 
 Wait for the copy to finish before unplugging (iPhone: the progress circle in the corner disappears; Android: the
 notification goes away). There's no "eject" on a phone; finishing the copy is enough.
@@ -106,9 +114,17 @@ Plug the stick into the computer, switch it on, and tap the boot menu key straig
 Shift while choosing Restart). Choose **Use a device** and pick the stick, or **Troubleshoot > Advanced options > UEFI
 Firmware Settings**, and choose the stick in the boot list.
 
-**It ignores the stick:** check the EFI folder is at the top and the stick is FAT32, try another USB port (directly on
-the computer, not a hub), and if a Secure Boot message appears, switch Secure Boot off in the firmware settings for
-the repair and back on afterwards.
+**It ignores the stick:** check the EFI folder is at the top and the stick is FAT32, and try another USB port (directly
+on the computer, not a hub).
+
+**"Secure Boot", "security violation", "did not authenticate"** (or it just starts as usual): Secure Boot is refusing
+the stick. Press the settings key (usually F2, Del or F10; HP: Esc then F10), set **Secure Boot** to Disabled, save,
+start from the stick and do the repair. **Switch Secure Boot back on before Windows starts again.** If Windows starts
+while it's off, it may ask for a **BitLocker recovery key**; switching Secure Boot back on usually stops that, and
+otherwise the key is in the Microsoft account at aka.ms/myrecoverykey (open it on the phone).
+
+**Intel Macs from 2018 to 2020 (T2 chip)** refuse USB sticks until allowed once: hold Cmd+R at start-up, Utilities >
+Startup Security Utility, enter the Mac's password, choose **No Security** and **Allow booting from external media**.
 
 Macs with Apple silicon (M1 and later) and Chromebooks can't start from a USB stick at all (see
 [Chromebook.md](Chromebook.md)).
@@ -179,6 +195,9 @@ Other packaging rules (enforced by `.github/scripts/usbzip.py`):
   paths short enough for Windows even when copied two folders deep.
 - Big, already-compressed files (`.iso`, `.zip`, virus definitions) are **stored, not compressed**, so a phone unzips
   them as fast as it can copy.
+- **`EFI/BOOT/BOOTX64.EFI` is the zip's very last file**, and `UNBRICK-USB.txt` records its fingerprint. A
+  half-finished download that a phone unzips anyway then has no start-up file (the "EFI at the top" check fails, so
+  people try again), and Unbrick's check can tell its own EFI folder from one left on the stick by something else.
 
 ## Size
 
@@ -196,6 +215,17 @@ out of date. A phone needs roughly twice the download free; both copies can be d
   checks the same search order in Python.
 - Android can't make a stick over 32 GB FAT32. iPhones can, from iOS 18.
 - Lightning iPhones need Apple's powered adapter, and some sticks draw too much power even then.
+- **No start-up files are built yet.** CI's `Unbrick-USB.zip` has no `EFI/BOOT/BOOTX64.EFI` until the boot part
+  (rescue system) lands, so today it only works inside a running computer; `tests-phoneflow.sh` says so in a NOTE.
+  Don't publish the website before the zip can start a computer: its steps promise that.
+- **Secure Boot.** Most PCs ship with it on, and it refuses anything not signed for it. The boot part should start
+  through a Microsoft-signed shim (as Ubuntu and Debian do) with a current SBAT level, so most PCs start it without
+  changing settings; the 2011 Microsoft certificates expired in 2026, so test on PCs with only the 2011 and only the
+  2023 certificate. Some PCs (Secured-core) don't trust third-party loaders at all; for those the Secure Boot steps
+  above are the only way.
+- Windows on ARM laptops (Snapdragon) need `BOOTAA64.EFI`, which isn't included; they use the stick only while running.
+- Phones can't check that the download is genuine. Only link to the GitHub release (the website does); a copy of the
+  site elsewhere could hand out something else.
 
 ## For developers
 

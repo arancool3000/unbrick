@@ -14,7 +14,7 @@ The rest of the files may sit at the top or in a folder: the boot menu finds the
 Exit codes: 0 ready to start a PC, 1 works only inside a running computer (the reason is printed), 2 couldn't check.
 Only the Python 3 standard library.
 """
-import json, os, platform, plistlib, shutil, subprocess, sys
+import hashlib, json, os, platform, plistlib, re, shutil, subprocess, sys
 
 MARKER = "UNBRICK-USB.txt"
 BOOT = ("EFI", "BOOT", "BOOTX64.EFI")
@@ -83,6 +83,63 @@ def fs_type(root):
     return r.strip()
 
 
+def internal_disk(root):
+    """True when the drive is plainly part of this computer (so it must never be called 'the stick' or erased),
+    False when it's plainly removable, None when it can't be told."""
+    try:
+        if OS == "Windows":
+            sysdrive = (os.environ.get("SystemDrive") or "C:").rstrip("\\") + "\\"
+            return True if root.lower() == sysdrive.lower() else None
+        if OS == "Darwin":
+            out = _run(["diskutil", "info", "-plist", root])
+            info = plistlib.loads(out) if out else {}
+            if "Internal" not in info: return None
+            return bool(info.get("Internal")) and not info.get("RemovableMedia") and not info.get("Ejectable")
+        dev = ""
+        with open("/proc/self/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 2 and parts[1].replace("\\040", " ") == root: dev = parts[0]
+        if not dev.startswith("/dev/"): return None
+        name = os.path.basename(os.path.realpath(dev))
+        sysp = os.path.realpath(os.path.join("/sys/class/block", name))
+        if not os.path.exists(sysp) or name.startswith(("loop", "mmcblk", "sr")): return None
+        if "/usb" in sysp: return False
+        disk = sysp if os.path.exists(os.path.join(sysp, "removable")) else os.path.dirname(sysp)
+        try:
+            with open(os.path.join(disk, "removable")) as f:
+                if f.read().strip() == "1": return False
+        except OSError: pass
+        return True if name.startswith(("nvme", "sd", "vd", "xvd", "hd", "dm-")) else None
+    except Exception:
+        return None
+
+
+def boot_fingerprint(stick):
+    """The sha256 of Unbrick's own BOOTX64.EFI, as recorded in UNBRICK-USB.txt when the zip was made ('' if not)."""
+    try:
+        with open(os.path.join(stick, MARKER), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"Start-up file fingerprint: sha256 ([0-9a-f]{64})", f.read())
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    return h.hexdigest()
+
+
+def extra_efi_folders(root):
+    """'EFI 2', 'EFI (1)', 'EFI copy'...: what a phone makes when the stick already had an EFI folder."""
+    try: names = os.listdir(root)
+    except OSError: return []
+    return sorted(n for n in names if re.fullmatch(r"efi[ _-]*(\(?\d+\)?|copy.*|kopie.*)", n, re.I)
+                  and os.path.isdir(os.path.join(root, n)))
+
+
 FS_WORDS = {"fat32": "FAT32", "fat": "FAT", "exfat": "exFAT", "ntfs": "NTFS", "apfs": "APFS (Mac only)",
             "hfs": "Mac OS Extended", "ext": "Linux (ext)"}
 
@@ -106,24 +163,37 @@ def find_efi(root, stick):
 def check(stick):
     root = drive_root(stick)
     fs = fs_type(root)
-    where, _ = find_efi(root, stick)
+    where, efi_file = find_efi(root, stick)
     rel = os.path.relpath(stick, root)
     res = {"stick": stick, "drive": root, "filesystem": fs, "files_in": "" if rel == "." else rel.replace(os.sep, "/"),
            "efi": where, "marker": os.path.isfile(os.path.join(stick, MARKER))}
     reasons = []
-    if root in ("/", "C:\\") or (OS == "Darwin" and root == "/System/Volumes/Data"):
+    if root in ("/", "C:\\") or (OS == "Darwin" and root == "/System/Volumes/Data") or internal_disk(root) is True:
         res.update(ready=False, fixable=False, own_disk=True,
                    reasons=["these files are on this computer's own disk, not on a USB stick"])
         return res
     if fs in ("exfat", "ntfs", "apfs", "hfs", "ext"):
         reasons.append(f"the stick is {FS_WORDS[fs]}, and a computer can only start from a FAT32 stick")
+    want = boot_fingerprint(stick)
+    if where == "top" and want:
+        try: theirs = file_sha256(efi_file)
+        except OSError: theirs = ""
+        if theirs and theirs != want:
+            res["foreign_efi"] = True
+            reasons.append("the EFI folder at the top of the stick isn't Unbrick's: it was left there by whatever was on "
+                           "the stick before, so the computer would start that instead")
+    dup = extra_efi_folders(root)
+    if dup:
+        res["extra_efi"] = dup
+        reasons.append(f"there is a second EFI folder at the top (\"{dup[0]}\"): the phone kept the stick's old EFI folder "
+                       "and gave Unbrick's another name")
     if where == "folder":
         reasons.append(f"the EFI folder is inside \"{res['files_in']}\" instead of at the top of the stick")
     elif not where:
         reasons.append("the EFI folder (the start-up files) isn't on the stick")
     res["ready"] = not reasons and fs in ("fat32", "fat")
     res["reasons"] = reasons
-    res["fixable"] = where == "folder" and fs in ("fat32", "fat")
+    res["fixable"] = where == "folder" and fs in ("fat32", "fat") and not dup
     return res
 
 
@@ -141,9 +211,13 @@ def explain(res):
     for r in res["reasons"]: say(f"    - {r}.")
     if res.get("own_disk"):
         say("  Fix it: copy Unbrick onto a USB stick (Guide/Phone.md shows how, even from a phone)."); return 1
-    if res["fixable"]: say("  Fix it: choose \"Make it start PCs\" (stickcheck.py fix), or move the EFI folder to the top of the stick yourself.")
+    if res.get("foreign_efi") or res.get("extra_efi"):
+        say("  Fix it: on the stick, delete every EFI folder at the top, then copy Unbrick's files across again.")
+        say("  (Or erase the stick as FAT32 first, so only Unbrick is on it.)")
+    elif res["fixable"]: say("  Fix it: choose \"Make it start PCs\" (stickcheck.py fix), or move the EFI folder to the top of the stick yourself.")
     elif res["filesystem"] in ("exfat", "ntfs", "apfs", "hfs", "ext"):
-        say("  Fix it: copy the files off, erase the stick as FAT32 (\"MS-DOS (FAT)\" on a Mac or iPhone), and copy them back.")
+        say("  Fix it: copy the files off the stick, erase the USB stick as FAT32 (\"MS-DOS (FAT)\" on a Mac or iPhone),")
+        say("  and copy them back. Erase only the USB stick, never a disk inside the computer.")
         say("  Guide/Phone.md has the steps for phones, Windows and Macs.")
     return 1
 
