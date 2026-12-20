@@ -16,6 +16,7 @@ EVENT = struct.Struct("llHHi")
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_DEV_CREATE, UI_DEV_DESTROY, UI_GET_SYSNAME = 0x40045564, 0x40045565, 0x5501, 0x5502, 0x8040552C
 EVIOCGRAB = 0x40044590
 results = []
+ALL_OUTPUT = []          # every line any guard or command printed, checked for raw errors at the end
 
 def check(name, ok, detail=""):
     results.append((name, ok)); print(("PASS " if ok else "FAIL ") + name + (" - " + detail if detail else ""), flush=True)
@@ -64,7 +65,7 @@ class Guard:
 
     def pump(self):
         for line in self.p.stdout:
-            self.lines.append(line.rstrip()); self.q.put(line)
+            self.lines.append(line.rstrip()); ALL_OUTPUT.append(line); self.q.put(line)
 
     def wait(self, event, timeout, device=None):
         end = time.time() + timeout
@@ -88,9 +89,62 @@ class Guard:
             except ValueError: pass
             print("  guard: " + line)
 
+def run(*args, **kw):
+    """Run the guard once; returns (exit code, stdout+stderr). Everything it prints is kept for the raw-error check."""
+    env = dict(os.environ, UNBRICK_BADUSB_STATE=STATE); env.update(kw.pop("env", {}))
+    p = subprocess.run([sys.executable, GUARD] + [str(a) for a in args], capture_output=True, text=True, env=env, **kw)
+    ALL_OUTPUT.append(p.stdout + p.stderr)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
 def allow(n):
-    env = dict(os.environ, UNBRICK_BADUSB_STATE=STATE)
-    return subprocess.run([sys.executable, GUARD, "allow", str(n)], capture_output=True, text=True, env=env).stdout.strip()
+    return run("allow", n)[1]
+
+def one_plain_line(out):
+    return out.count("\n") == 0 and out != "" and "Traceback" not in out and "Error" not in out
+
+def robustness(defaults):
+    """Hostile and broken conditions: damaged state files, a closed output pipe, no admin rights, two guards."""
+    os.makedirs(STATE, exist_ok=True)
+    junk = {"blocked.json": '{"id": "x"}', "allowed.json": '[[1], {"a": 2}]', "last_id.json": '"seven"',
+            "strict.json": '{"../../../../tmp/ub-evil": "0", "/sys/bus/usb/devices/usb1": "bad"}'}
+    for name, text in junk.items():
+        with open(os.path.join(STATE, name), "w") as f: f.write(text)
+    rc, out = run("list")
+    check("damaged state files: list still works", rc == 0 and "Traceback" not in out, out[-200:])
+    rc, out = run("allow", "1")
+    check("damaged state files: allow answers in one plain line", one_plain_line(out), out)
+    rc, out = run("restore")
+    check("damaged state files: restore writes nowhere odd", one_plain_line(out) and not os.path.exists("/tmp/ub-evil")
+          and defaults() == {"1"}, out)
+    g = Guard(); time.sleep(0.5)
+    check("damaged state files: watch starts and keeps running", g.p.poll() is None)
+    rc, out = run("watch", "--no-popup", "--seconds", "3")
+    check("a second guard refuses to start (one plain line)", rc == 1 and one_plain_line(out) and "already running" in out, out)
+    rc, out = run("restore")
+    check("restore refuses while the guard runs", rc == 1 and one_plain_line(out), out)
+    g.stop()
+    for name in junk:
+        try: os.remove(os.path.join(STATE, name))
+        except OSError: pass
+    # A closed pipe (the app went away) must not print a traceback.
+    p = subprocess.Popen([sys.executable, GUARD, "list"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=dict(os.environ, UNBRICK_BADUSB_STATE=STATE))
+    p.stdout.close(); err = p.stderr.read().decode(); p.wait()
+    ALL_OUTPUT.append(err)
+    check("closed output pipe: no traceback", err == "", err[-200:])
+    # A terminal that can only show plain ASCII, and a keyboard with a non-ASCII name.
+    k = VKbd("UB Test Clavier Fran\u00e7ais \u2122")
+    rc, out = run("list", env={"PYTHONIOENCODING": "ascii"})
+    check("ASCII-only terminal and accented device name: no traceback", rc == 0 and "Traceback" not in out, out[-200:])
+    k.close()
+    # Without admin rights: one plain line, nothing done.
+    nobody = ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"] if shutil.which("setpriv") else None
+    if nobody:
+        for cmd in ("watch", "allow", "restore"):
+            p = subprocess.run(nobody + [sys.executable, GUARD, cmd, "1"], capture_output=True, text=True,
+                               env=dict(os.environ, UNBRICK_BADUSB_STATE=STATE))
+            out = (p.stdout + p.stderr).strip(); ALL_OUTPUT.append(out)
+            check("no admin rights: '%s' says so in one plain line" % cmd, p.returncode == 1 and one_plain_line(out) and "sudo" in out, out)
 
 # ------------------------------------------------------------------ USB gadgets on the dummy controller
 CFG = "/sys/kernel/config/usb_gadget/ub_badusb_test"
@@ -173,6 +227,10 @@ def driver(intf):
 # ------------------------------------------------------------------ tests
 def main():
     if os.geteuid() != 0: sys.exit("Run as root inside the test VM.")
+    others = subprocess.run(["pgrep", "-f", "badusb_guard.py watch"], capture_output=True, text=True).stdout.split()
+    if others:
+        sys.exit("Another BadUSB guard is running in this VM (process %s). It would grab the test keyboards; "
+                 "wait for it to finish and run the test again." % ", ".join(others))
     shutil.rmtree(WORK, ignore_errors=True); os.makedirs(WORK)
     subprocess.run(["modprobe", "uinput"], capture_output=True)
     first = subprocess.run([sys.executable, GUARD, "list", "--json"], capture_output=True, text=True, env=dict(os.environ, UNBRICK_BADUSB_STATE=STATE))
@@ -254,7 +312,10 @@ def main():
                 time.sleep(0.01)
             rec = g.wait("blocked", 3, "Strict Test Stick")
             check("strict: keyboard part never even starts", rec is not None and not ever_bound)
-            check("strict: storage part is let through", driver(port + ":1.1") == "usb-storage", driver(port + ":1.1"))
+            end = time.time() + 5                        # its driver needs a moment to load once switched on
+            while time.time() < end and driver(port + ":1.1") != "usb-storage": time.sleep(0.1)
+            check("strict: storage part is let through", driver(port + ":1.1") == "usb-storage",
+                  "driver=%r authorized=%r" % (driver(port + ":1.1"), attr(port + ":1.1", "authorized")))
             gadget_down()
             g.stop()
             defaults = lambda: {open(p).read().strip() for p in glob.glob("/sys/bus/usb/devices/usb*/interface_authorized_default")}
@@ -262,17 +323,25 @@ def main():
 
             g = Guard("--strict"); g.p.kill(); g.p.wait(); time.sleep(0.3)    # a guard killed outright can't clean up
             stuck = defaults() == {"0"}
-            out = subprocess.run([sys.executable, GUARD, "restore"], capture_output=True, text=True, env=dict(os.environ, UNBRICK_BADUSB_STATE=STATE)).stdout
-            check("restore undoes strict mode after a crash", stuck and defaults() == {"1"}, out.strip())
-            lst = subprocess.run([sys.executable, GUARD, "list"], capture_output=True, text=True, env=dict(os.environ, UNBRICK_BADUSB_STATE=STATE)).stdout
+            out = run("restore")[1]
+            check("restore undoes strict mode after a crash", stuck and defaults() == {"1"}, out)
+            g = Guard("--strict"); g.p.kill(); g.p.wait(); time.sleep(0.3)
+            g = Guard("--strict"); g.stop()                                   # second strict guard after a crash
+            check("strict after a crashed strict guard still ends back at normal", defaults() == {"1"}, str(defaults()))
+            g = Guard("--strict"); g.p.kill(); g.p.wait(); time.sleep(0.3)
+            g = Guard(); time.sleep(0.5)                                     # plain guard after a crashed strict one
+            check("a new guard undoes a crashed guard's strict mode", defaults() == {"1"}, str(defaults()))
+            g.stop()
+            lst = run("list")[1]
             check("list shows blocks with their allow command", "Blocked #" in lst and " allow " in lst)
             g = None
+            robustness(defaults)
         finally:
             gadget_down()
     if g: g.stop()
     for k in (old, fast, human, metro, jit): k.close()
     log = open(WORK + "/alerts.log").read() if os.path.exists(WORK + "/alerts.log") else ""
-    check("no raw errors in output or log", "Traceback" not in log and not any("Traceback" in l for l in (g.lines if g else [])))
+    check("no raw errors in output or log", "Traceback" not in log and not any("Traceback" in l for l in ALL_OUTPUT))
     bad = [n for n, ok in results if not ok]
     print("\n%d passed, %d failed" % (len(results) - len(bad), len(bad)))
     sys.exit(1 if bad else 0)

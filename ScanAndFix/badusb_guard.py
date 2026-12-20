@@ -59,9 +59,19 @@ def plain(name):
 def say(message, event="info", **extra):
     if JSON_OUT:
         rec = {"time": time.strftime("%H:%M:%S"), "event": event, "message": message}; rec.update(extra)
-        print(json.dumps(rec), flush=True)
+        line = json.dumps(rec)
     else:
-        print(time.strftime("%H:%M:%S ") + message, flush=True)
+        line = time.strftime("%H:%M:%S ") + message
+    try:
+        try:
+            print(line, flush=True)
+        except UnicodeEncodeError:              # a terminal that can't show a device's name: show it plainly
+            print(line.encode("ascii", "replace").decode("ascii"), flush=True)
+    except (OSError, ValueError):
+        # Whoever was reading the output has gone (closed pipe): keep guarding, stop printing.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY); os.dup2(devnull, sys.stdout.fileno())
+        except (OSError, ValueError, AttributeError): pass
     if LOGFILE:
         try:
             with open(LOGFILE, "a") as f: f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
@@ -206,9 +216,34 @@ def input_key(d):
     return "input:%s:%s" % (d["id"], hashlib.sha1(d["name"].encode()).hexdigest()[:8])
 
 # ---------------------------------------------------------------- blocking and the allow list
+INTF_NAME = re.compile(r"\d+-[\d.]+:\d+\.\d+$")
+HUB_PATH = re.compile(re.escape(USB) + r"/usb\d+$")
+
+def valid(name, data):
+    """State files are only ever written by this script, but a damaged one must never crash the guard or
+    make it write somewhere it shouldn't. Keep only well-formed entries."""
+    if name == "blocked.json":
+        if not isinstance(data, list): return []
+        out = []
+        for b in data:
+            if not (isinstance(b, dict) and isinstance(b.get("id"), int) and isinstance(b.get("key"), str)
+                    and isinstance(b.get("intfs"), list)): continue
+            b["intfs"] = [i for i in b["intfs"] if isinstance(i, str) and INTF_NAME.match(i)]
+            for k in ("device", "reason", "kind", "when"): b[k] = plain(str(b.get(k, "")))
+            out.append(b)
+        return out
+    if name == "allowed.json":
+        return [a for a in data if isinstance(a, str)] if isinstance(data, list) else []
+    if name == "strict.json":
+        if not isinstance(data, dict): return {}
+        return {h: v for h, v in data.items() if HUB_PATH.match(str(h)) and v in ("0", "1")}
+    if name == "last_id.json":
+        return data if isinstance(data, int) else 0
+    return data
+
 def load(name, default):
     try:
-        with open(os.path.join(STATE, name)) as f: return json.load(f)
+        with open(os.path.join(STATE, name)) as f: return valid(name, json.load(f))
     except (OSError, ValueError): return default
 
 def save(name, data):
@@ -304,12 +339,13 @@ class Guard:
 
     # -- strict mode: new interfaces start switched off
     def strict_on(self):
+        before = load("strict.json", {})          # left by a guard that was killed: those are the real originals
         for hub in glob.glob(USB + "/usb*"):
             v = rd(hub + "/interface_authorized_default")
             if v == "": continue
-            self.defaults[hub] = v
-            wr(hub + "/interface_authorized_default", "0")
-        save("strict.json", self.defaults)
+            self.defaults[hub] = before.get(hub, v)
+        save("strict.json", self.defaults)        # saved first, so "restore" can undo it even if we're killed next
+        for hub in self.defaults: wr(hub + "/interface_authorized_default", "0")
 
     def strict_off(self):
         for hub, v in self.defaults.items(): wr(hub + "/interface_authorized_default", v)
@@ -440,13 +476,15 @@ class Guard:
     def run(self, seconds):
         os.makedirs(STATE, mode=0o700, exist_ok=True)
         with open(os.path.join(STATE, "guard.pid"), "w") as f: f.write(str(os.getpid()))
-        if self.strict: self.strict_on()
-        self.open_uevents()
-        kb = sum(1 for d in input_devices().values() if d["letters"])
-        say("BadUSB guard is on%s. %d keyboard(s) already plugged in are trusted. New USB devices and keyboards are checked."
-            % (" (strict)" if self.strict else "", kb), "started", strict=self.strict)
-        end = time.time() + seconds if seconds else None
-        try:
+        try:                                      # from here on, a stop at any moment still runs the clean-up below
+            if self.strict: self.strict_on()
+            elif load("strict.json", None):
+                undo_strict(quiet=True)           # a killed --strict guard left new devices switched off
+            self.open_uevents()
+            kb = sum(1 for d in input_devices().values() if d["letters"])
+            say("BadUSB guard is on%s. %d keyboard(s) already plugged in are trusted. New USB devices and keyboards are checked."
+                % (" (strict)" if self.strict else "", kb), "started", strict=self.strict)
+            end = time.time() + seconds if seconds else None
             while end is None or time.time() < end:
                 self.refresh_allowed(); self.check_usb(); self.check_inputs()
                 fds = {t.fd: inp for inp, t in self.watching.items()}
@@ -461,6 +499,9 @@ class Guard:
                     else:
                         self.read_keys(fds[x])
         finally:
+            for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):   # a second Ctrl+C must not cut the clean-up short
+                try: signal.signal(s, signal.SIG_IGN)
+                except (OSError, ValueError): pass
             for inp in list(self.watching): self.drop(inp)
             for inp in list(self.grabbed): self.release(inp)
             if self.strict: self.strict_off()
@@ -490,17 +531,34 @@ def cmd_allow(what):
     save("allowed.json", sorted(allowed))
     save("blocked.json", [b for b in blocked if b not in pick])
 
-def cmd_restore():
+def guard_running():
+    """Process number of a guard that is running now, or None. Checks it really is this guard (numbers get reused)."""
+    try: pid = int(rd(os.path.join(STATE, "guard.pid"), "0"))
+    except ValueError: return None
+    if pid <= 0 or pid == os.getpid(): return None
+    cmdline = rd("/proc/%d/cmdline" % pid).replace("\0", " ")
+    return pid if "badusb_guard" in cmdline and " watch" in " " + cmdline else None
+
+def undo_strict(quiet=False):
+    """Put back what --strict changed. Only interfaces that strict mode left off are switched on, and only when
+    strict mode was actually on, so parts that other tools (USBGuard, an admin) switched off are left alone."""
     saved = load("strict.json", {})
     for hub, v in saved.items(): wr(hub + "/interface_authorized_default", v)
-    blocked = {i for b in load("blocked.json", []) for i in b["intfs"]}
     n = 0
-    for dev in usb_devices().values():
-        for i in dev["intfs"]:
-            if i["authorized"] == "0" and i["name"] not in blocked and switch_on(i["name"]): n += 1
+    if saved:
+        blocked = {i for b in load("blocked.json", []) for i in b["intfs"]}
+        for dev in usb_devices().values():
+            for i in dev["intfs"]:
+                if i["authorized"] == "0" and i["name"] not in blocked and switch_on(i["name"]): n += 1
     try: os.remove(os.path.join(STATE, "strict.json"))
     except OSError: pass
-    say("USB is back to normal%s. Blocked devices stay off until you allow them." % (" (%d part(s) switched back on)" % n if n else ""), "restored")
+    if not quiet or n:
+        say("USB is back to normal%s. Blocked devices stay off until you allow them." % (" (%d part(s) switched back on)" % n if n else ""), "restored")
+
+def cmd_restore():
+    if guard_running():
+        say("The guard is still running. Stop it first (Ctrl+C in its window); it puts USB back to normal itself.", "error"); sys.exit(1)
+    undo_strict()
 
 def cmd_list_linux():
     devs = usb_devices()
@@ -526,14 +584,20 @@ def cmd_list_linux():
     for b in load("blocked.json", []):
         say("Blocked #%d: '%s' %s (since %s). To switch it back on: %s allow %d" % (b["id"], b["device"], b["reason"], b["when"], SELF, b["id"]),
             "blocked-entry", id=b["id"], device=b["device"])
-    if os.path.exists(os.path.join(STATE, "guard.pid")): say("The guard is running.", "info")
+    if guard_running(): say("The guard is running.", "info")
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and os.path.isdir(STATE) and not os.access(STATE, os.R_OK):
+        say("Run with sudo to also see which devices the guard has blocked.", "info")
 
 # ---------------------------------------------------------------- Mac: report and warn, no blocking
 def mac_usb():
     import plistlib
-    r = subprocess.run(["ioreg", "-a", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"], capture_output=True, timeout=20)
+    try:
+        r = subprocess.run(["/usr/sbin/ioreg", "-a", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"], capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None                             # caller says so in one line
+    if r.returncode != 0: return None
     try: roots = plistlib.loads(r.stdout) if r.stdout.strip() else []
-    except Exception: roots = []
+    except Exception: return None
     found = {}
     def walk(n, dev):
         cls = n.get("IOObjectClass", "")
@@ -563,8 +627,11 @@ MAC_ADVICE = ("Unplug it unless you know it. If a 'Keyboard Setup Assistant' win
               "(don't press keys it asks for). macOS doesn't let Unbrick block it automatically.")
 
 def cmd_list_mac():
+    devs = mac_usb()
+    if devs is None:
+        say("Couldn't read the list of USB devices on this Mac. Restart the Mac and try again.", "error"); sys.exit(1)
     shown = 0
-    for d in mac_usb().values():
+    for d in devs.values():
         if CLASS_HID not in d["classes"]: continue
         why = mac_judge(d); maker = KNOWN_VENDORS.get(d["vid"]) or MAKER_VENDORS.get(d["vid"]) or "unknown maker"
         kinds = (["keyboard"] if d["keyboard"] else ["input device"]) + (["storage"] if CLASS_STORAGE in d["classes"] else [])
@@ -574,13 +641,17 @@ def cmd_list_mac():
     if not shown: say("No USB keyboards or other input devices are plugged in.", "info")
 
 def cmd_watch_mac(seconds):
-    base = set(mac_usb()); prev = set(base)
+    base = mac_usb()
+    if base is None:
+        say("Couldn't read the list of USB devices on this Mac. Restart the Mac and try again.", "error"); sys.exit(1)
+    base = set(base); prev = set(base)
     say("BadUSB guard is on (Mac: it warns, it can't block). %d USB device(s) already plugged in are trusted." % len(base), "started")
     end = time.time() + seconds if seconds else None
     try:
         while end is None or time.time() < end:
             time.sleep(1.5)
             cur = mac_usb()
+            if cur is None: continue            # a hiccup reading the list: try again next round
             for k, d in cur.items():
                 if k in prev: continue
                 why = mac_judge(d)
@@ -610,13 +681,16 @@ def main(argv):
     if OS == "Darwin":
         if cmd == "watch": cmd_watch_mac(seconds)
         elif cmd == "list": cmd_list_mac()
-        else: say("On a Mac the guard only warns, so there is nothing to %s." % cmd, "info")
+        elif cmd in ("allow", "restore"): say("On a Mac the guard only warns, so there is nothing to %s." % cmd, "info")
+        else: say("Unknown command '%s'. Use watch or list." % plain(cmd), "error"); sys.exit(1)
         return
     if OS != "Linux":
         say("The BadUSB guard runs on Linux, Raspberry Pi and Mac. On Windows, unplug any 'USB stick' that opens windows by itself.", "info")
         return
     if cmd == "watch":
         need_root()
+        if guard_running():
+            say("The BadUSB guard is already running, so this second copy won't start.", "error", running=True); sys.exit(1)
         def stop(*_): raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGHUP, stop)
         if LOGFILE is None: LOGFILE = os.path.join(STATE, "alerts.log")
