@@ -67,6 +67,17 @@ WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   # add a Windows image you down
 
 Windows install images and Microsoft tools can't be redistributed, so you download those yourself.
 
+## Is my stick genuine? Keeping it up to date
+
+Every released stick carries `MANIFEST.sha256` (a fingerprint of each of its own files) and `VERSION`.
+
+```bash
+python3 ScanAndFix/selfcheck.py verify    # changed, missing or added files, in plain words
+python3 ScanAndFix/selfcheck.py update    # download only what changed in the latest release, check it, keep a backup
+```
+
+If the repair scripts themselves were changed, the stick says so and refuses to repair (`--force` overrides, for your own edits). Updates are checked against the release's fingerprints before anything is replaced; the old files go to `Backups/`. `update` also refreshes the virus definitions.
+
 ## Limits
 
 - It can't fix broken hardware or recover data that has been fully overwritten.
