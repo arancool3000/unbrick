@@ -3,6 +3,7 @@
 #   ./build.sh [16|32|64]                 download everything for that size into ./downloads
 #   sudo ./build.sh [16|32|64] /dev/sdX   ...then WIPE /dev/sdX and build the stick (Linux, as root)
 #   WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   also add a Windows install image you downloaded
+#   sudo GPT=1 ./build.sh 16 /dev/sdX   GPT partition style (try it if an old Mac's Option-key menu shows no "EFI Boot")
 #
 #  16 GB  (~8 GB used)  covers almost everything: both rescue systems, RAM test, disk imaging,
 #                       antivirus, phone tools, Pi reflash image, and a small offline AI.
@@ -21,6 +22,8 @@ get() { local f="$DL/${2:-$(basename "$1")}"; [ -s "$f" ] || { echo "downloading
 APP=v0.1.0   # the Unbrick app itself (built by .github/workflows/app.yml)
 get https://github.com/arancool3000/unbrick/releases/download/$APP/Unbrick.exe
 get https://github.com/arancool3000/unbrick/releases/download/$APP/Unbrick-Mac.zip
+get https://github.com/arancool3000/unbrick/releases/download/$APP/Unbrick-mac-intel.zip \
+  || echo "  (no app for older Intel Macs in release $APP yet; those Macs can use ScanAndFix/Start Here (Mac).command)"
 get https://github.com/ventoy/Ventoy/releases/download/v$VENTOY/ventoy-$VENTOY-linux.tar.gz
 get https://github.com/ventoy/Ventoy/releases/download/v$VENTOY/ventoy-$VENTOY-windows.zip
 get https://www.hirensbootcd.org/files/HBCD_PE_x64.iso                                  # Windows rescue desktop (~3 GB)
@@ -43,6 +46,8 @@ get https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-
 if [ "$SIZE" -ge 32 ]; then
   get https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf     # stronger offline AI (2.1 GB)
 fi
+# the Mac virus scanner in Tools/Mac/clamav needs macOS 14.8+; older Intel Macs (10.15, 11) get a copy that runs there
+bash .github/scripts/mac-clamav-legacy.sh "$PWD/Tools/Mac/clamav-legacy" "$PWD/$DL" || true
 if command -v freshclam >/dev/null; then
   mkdir -p Tools/clamav-db
   printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$PWD/Tools/clamav-db" > "$DL/freshclam.conf"
@@ -57,7 +62,7 @@ lsblk "$DEV"; read -r -p "EVERYTHING on $DEV will be erased. Type ERASE to conti
 
 tar -xzf "$DL/ventoy-$VENTOY-linux.tar.gz" -C "$DL"
 # "yes" dies of a broken pipe when Ventoy stops reading; that is not a failure, so judge Ventoy by its own exit code
-(set +o pipefail; cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I -L Unbrick "$DEV"; exit ${PIPESTATUS[1]}) || { echo "Ventoy install failed"; exit 1; }
+(set +o pipefail; cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I ${GPT:+-g} -L Unbrick "$DEV"; exit ${PIPESTATUS[1]}) || { echo "Ventoy install failed"; exit 1; }
 sleep 3; MNT=$(mktemp -d); P1="${DEV}1"; [ -b "$P1" ] || P1="${DEV}p1"
 mount "$P1" "$MNT" 2>/dev/null || mount.exfat-fuse "$P1" "$MNT" || { echo "cannot open the stick (install exfat-fuse)"; exit 1; }
 cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d "$MNT/"
@@ -84,6 +89,7 @@ for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.g
 cp "$DL"/qwen2.5-*.gguf "$T/AI/"
 rsync -a --exclude downloads --exclude .git --exclude build.sh --exclude "tests-*" --exclude .github --exclude "*.example" ./ "$MNT/"
 cp "$DL/Unbrick.exe" "$MNT/"; (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-Mac.zip")
+if [ -s "$DL/Unbrick-mac-intel.zip" ]; then (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-mac-intel.zip"); fi   # "Unbrick (Intel Mac).app"
 echo "$SIZE" > "$MNT/stick-size.txt"
 sync; umount "$MNT"
 echo "repair-stick ($SIZE GB) built on $DEV."

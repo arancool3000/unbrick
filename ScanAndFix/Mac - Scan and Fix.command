@@ -31,6 +31,8 @@ exec 2>>"$DETAILS" || exec 2>/dev/null
 TTY_OK=no
 if { exec 3</dev/tty; } 2>/dev/null; then TTY_OK=yes; exec 3<&-; fi
 IS_ROOT=no; [ "$(id -u)" = 0 ] && IS_ROOT=yes
+# Apple silicon or Intel? (uname -m says x86_64 under Rosetta, so ask the hardware; old Intel macOS has no such key)
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARM=1; else ARM=; fi
 
 # Whose Mac is this? When run with admin rights, look at the person who started it, not root.
 if [ "$IS_ROOT" = yes ]; then
@@ -431,6 +433,10 @@ if printf '%s\n' "$BAT" | grep -q "Cycle Count"; then
   cyc=$(printf '%s\n' "$BAT" | awk -F: '/Cycle Count/{gsub(/ /,"",$2);print $2;exit}')
   cond=$(printf '%s\n' "$BAT" | awk -F: '/Condition/{sub(/^ */,"",$2);print $2;exit}')
   maxc=$(printf '%s\n' "$BAT" | awk -F: '/Maximum Capacity/{gsub(/[ %]/,"",$2);print $2;exit}')
+  if [ -z "$maxc" ]; then   # older macOS (10.15, 11) doesn't print it: work it out from the battery's own numbers
+    maxc=$(ioreg -r -c AppleSmartBattery 2>/dev/null | awk -F'= ' '/"AppleRawMaxCapacity" =/{r=$2} /"MaxCapacity" =/{m=$2} /"DesignCapacity" =/{d=$2}
+           END{if(r=="")r=m; if(d>0 && r>100) printf "%d", r*100/d}')
+  fi
   say_ "  battery: ${maxc:-?}% of its original capacity, ${cyc:-?} charge cycles, condition: ${cond:-unknown}"
   worn=no
   [ -n "$cond" ] && [ "$cond" != "Normal" ] && worn=yes
@@ -458,17 +464,35 @@ else
     fi
   fi
 fi
-say_ "  For a full hardware test: shut down, then hold the power button (Apple silicon) or D (Intel) at startup for Apple Diagnostics."
+if [ -n "$ARM" ]; then say_ "  For a full hardware test: shut down, then hold the power button at startup for Apple Diagnostics."
+else say_ "  For a full hardware test: shut down, then hold D at startup for Apple Diagnostics."
+  say_ "  Power, fan, battery or startup trouble on an Intel Mac: reset NVRAM (hold Option-Command-P-R at startup for 20 seconds) and the SMC (see Guide/Old-Mac.md)."; fi
 
 # ---------- 11. viruses ----------
 say_ ""; say_ "[11/$N] Virus scan (ClamAV)"
-CLAM=""
-for c in "$(command -v clamscan 2>/dev/null)" "$STICK/Tools/Mac/clamav/bin/clamscan"; do
-  [ -n "$c" ] && [ -x "$c" ] && { CLAM="$c"; break; }
+# First scanner that actually starts here: one already installed (only if root owns it and nobody else can change it,
+# since the scan runs as root), then the stick's own copy, then the stick's copy for older Macs. A copy built for a
+# newer macOS won't start on 10.15 or 11, so each one is tried.
+safe_() {
+  [ "$(id -u)" = 0 ] || return 0
+  case $1 in "$STICK"/*) return 0;; esac
+  for p in "$1" "$(dirname "$1")"; do
+    set -- $(stat -L -f '%u %Lp' "$p" 2>/dev/null)
+    [ "${1:-x}" = 0 ] || return 1
+    case ${2:-777} in *[2367]? | *[2367]) return 1;; esac
+  done; }
+CLAM=""; CLAMDIR=""; HAVE=""
+for c in "$(command -v clamscan 2>/dev/null)" /usr/local/bin/clamscan /opt/local/bin/clamscan /opt/homebrew/bin/clamscan \
+         "$STICK/Tools/Mac/clamav/bin/clamscan" "$STICK/Tools/Mac/clamav-legacy/bin/clamscan"; do
+  [ -n "$c" ] && [ -x "$c" ] && safe_ "$c" || continue; HAVE=1
+  if { "$c" --version; } >/dev/null 2>&1; then CLAM="$c"; CLAMDIR=$(dirname "$(dirname "$c")"); break; fi
 done
 DB="$STICK/Tools/clamav-db"
-[ -d "$STICK/Tools/Mac/clamav/etc/certs" ] && export CVD_CERTS_DIR="$STICK/Tools/Mac/clamav/etc/certs"
-if [ -z "$CLAM" ]; then say_ "  skipped: the virus scanner is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
+[ -n "$CLAM" ] && [ -d "$CLAMDIR/etc/certs" ] && export CVD_CERTS_DIR="$CLAMDIR/etc/certs"
+if [ -z "$CLAM" ] && [ -n "$HAVE" ]; then
+  say_ "  NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS than this Mac has ($(sw_vers -productVersion 2>/dev/null))."
+  say_ "  Other ways to scan this Mac are in Guide/Old-Mac.md."
+elif [ -z "$CLAM" ]; then say_ "  skipped: the virus scanner is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
 elif ! ls "$DB"/*.cvd "$DB"/*.cld >/dev/null 2>&1; then
   warn "the virus scan could not run: the virus definitions are missing from the stick. Run prepare-mac.sh with internet to download them."
 else
