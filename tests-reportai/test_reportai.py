@@ -91,7 +91,7 @@ class ReportPage(unittest.TestCase):
         self.assertEqual(st["Viruses"], "red")
         self.assertEqual(rep["host"], "alice-laptop")
         cmds = [c for _, c in rep["undo"]]
-        self.assertIn('sudo mv "/etc/sudoers.d/broken.unbrick-off" "/etc/sudoers.d/broken"', cmds)
+        self.assertIn('sudo mv /etc/sudoers.d/broken.unbrick-off /etc/sudoers.d/broken', cmds)
         self.assertTrue(any("perms-undo.sh" in c for c in cmds))
         self.assertEqual(len(rep["backups"]), 2)
         self.assertTrue(rep["quarantine"])

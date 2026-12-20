@@ -80,7 +80,7 @@ def anon(s):
     """The same anonymising learn.sh does: user and home folders, this computer's names, IP and MAC addresses,
     long ID strings."""
     s = re.sub(r"/(Users|home)/[^/ ]+", r"/\1/USER", s)
-    s = re.sub(r"[A-Za-z]:\\Users\\[^\\ ]+", r"C:\\Users\\USER", s)
+    s = re.sub(r"[A-Za-z]:\\Users\\(?:[^\\\n\"'<>|:*?]{1,64}(?=\\)|[^\\\s\"']+)", r"C:\\Users\\USER", s)  # "John Smith" too
     hosts, users = _me()
     for names, label in ((hosts, "HOST"), (users, "USER")):
         for n in names:

@@ -21,7 +21,7 @@ If explain.py has saved "<report>-ai-explain.json", its "what probably broke" bo
 Pages need no internet and no scripts (one tiny optional script adds Copy buttons and the light/dark switch).
 Standard library only; never prints a traceback.
 """
-import datetime, glob, html, json, os, platform, re, socket, subprocess, sys
+import datetime, glob, html, json, os, platform, re, shlex, socket, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OS = platform.system()
@@ -96,7 +96,7 @@ def parse(text):
         m = OFF.search(s)
         if m:
             f = m.group(1)
-            rep["undo"].append((cur.title, cur.title, 'sudo mv "%s.unbrick-off" "%s"' % (f, f)))
+            rep["undo"].append((cur.title, cur.title, "sudo mv %s %s" % (shlex.quote(f + ".unbrick-off"), shlex.quote(f))))
         m = QUAR.search(s)
         if m: rep["quarantine"].append(m.group(1))
         cur.items.append(classify(line))
@@ -145,17 +145,19 @@ SERIAL_KEYS = (r"serial(?:[ _-]?(?:number|no\.?|num))?|s/n|hardware uuid|platfor
                r"identifyingnumber|sn")
 SERIAL_KV = re.compile(r"\b(" + SERIAL_KEYS + r")(\s*[:=#]\s*|\s{2,}|\s+is\s+)([^\s,;]+(?: [A-Z0-9-]{4,})?)", re.I)
 UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
-SERIALISH = re.compile(r"\b(?!0x)(?!KB\d)(?=[A-Z0-9-]{10,24}\b)(?=(?:[A-Z0-9-]*[A-Z]){3})(?=(?:[A-Z0-9-]*\d){3})[A-Z0-9][A-Z0-9-]+\b")
+SERIALISH = re.compile(r"\b(?!0x)(?!KB\d)(?=[A-Z0-9-]{10,24}\b)(?=(?:[A-Z0-9-]{0,23}[A-Z]){3})(?=(?:[A-Z0-9-]{0,23}\d){3})"
+                       r"[A-Z0-9][A-Z0-9-]{9,23}\b")    # bounded: a long run of letters and digits can't make it slow
 MACADDR = re.compile(r"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", re.I)
 IPV4 = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?![\d.])")
 IPV6 = re.compile(r"(?<![\w:])((?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})(?:%\w+)?(?![\w:])", re.I)
-EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+EMAIL = re.compile(r"\b[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}\b")    # bounded: stays fast on long lines
 SECRET = re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
                     r"xox[abp]-[A-Za-z0-9-]{10,})\b")
 PASSWORD = re.compile(r"\b(pass(?:word)?|passwd|pwd|psk|wpa[-_ ]?key|key material|token|secret|api[_-]?key)(\s*[:=]\s*|\s+)(\S+)", re.I)
 WIFI_KV = re.compile(r"(\b(?:E?SSID(?: \d+)?|Wi-?Fi network(?: name)?|Current Wi-?Fi Network|network name|(?:All User )?Profile|"
                      r"Wi-?Fi:? +connected to|connected to (?:the )?(?:Wi-?Fi|wireless)(?: network)?)\s*[:=]?\s*)\"?([^\"\n]{1,64}?)\"?(\s*$|\s*\()", re.I | re.M)
-HOME_ROOT = r"(?:/(?:Users|home)/[^/\s'\"]+|/root|/var/root|[A-Za-z]:\\Users\\[^\\\s'\"]+|~(?=[/\\]))"
+WINUSER = r"[A-Za-z]:\\Users\\(?:[^\\\n'\"<>|:*?]{1,64}(?=\\)|[^\\\s'\"]+)"     # "C:\Users\John Smith\..." too
+HOME_ROOT = r"(?:/(?:Users|home)/[^/\s'\"]+|/root|/var/root|" + WINUSER + r"|~(?=[/\\]))"
 SEG_MID = r"[/\\][^/\\\n'\"]*?(?=[/\\])"                       # a folder (may hold spaces) with more path after it
 SEG_LAST = r"[/\\](?:[^/\\\n'\"]*?\.[A-Za-z0-9]{1,6}(?=$|[\s'\",;:)])|[^\s/\\'\"]*)"   # file.ext (spaces allowed) or a word
 HOME_PATH = re.compile(HOME_ROOT + "(?:" + SEG_MID + ")*(?:" + SEG_LAST + ")?|\\[home\\]", re.M)
@@ -180,8 +182,10 @@ class Redactor:
 
     def __init__(self, text="", report_name="", system=True):
         self.users, self.names, self.hosts, self.wifi = set(), set(), set(), set()
-        for m in re.finditer(r"/(?:Users|home)/([^/\s'\"]+)|[A-Za-z]:\\Users\\([^\\\s'\"]+)", text):
-            self.users.add(m.group(1) or m.group(2))
+        for m in re.finditer(r"/(?:Users|home)/([^/\s'\"]+)|[A-Za-z]:\\Users\\([^\\\n'\"<>|:*?]{1,64}(?=\\)|[^\\\s'\"]+)", text):
+            u = (m.group(1) or m.group(2)).strip()
+            self.users.add(u)
+            if " " in u: self.names.update(w for w in u.split() if len(w) >= 3)    # "John Smith" -> both names
         h = re.search(r"=== Scan & Fix: (.*?), ", text)
         if h: self.hosts.add(h.group(1).strip())
         m = re.match(r"(.+?)-\d{4}-\d\d-\d\d", report_name or "")
@@ -385,9 +389,11 @@ def backup_cmds(folder):
     for n in names[:40]:
         if n.startswith("."): continue
         if OS == "Windows":
+            if '"' in n or "%" in n: continue                 # can't be quoted safely for cmd.exe
             out.append('copy "%s" "<where it was>"' % os.path.join(folder, n))
         else:
-            out.append('sudo cp -a "%s" "/%s"' % (os.path.join(folder, n), n.replace("__", "/")))
+            # quoted for the shell: a file name with $(...) or quotes in it can't run anything when pasted
+            out.append("sudo cp -a %s %s" % (shlex.quote(os.path.join(folder, n)), shlex.quote("/" + n.replace("__", "/"))))
     return out
 
 
@@ -492,7 +498,7 @@ def page(rep, text, share=False, explain=None, local_undo=None):
         for q in rep["quarantine"]:
             h.append('<p class="where">A flagged file is locked in quarantine (password <code>infected</code>). Only take it '
                      'out if you are sure it is safe:</p><div class="cmd"><pre>%s</pre></div>'
-                     % E('unzip -P infected "%s" -d "<folder to put it in>"' % q))
+                     % E('unzip -P infected %s -d "<folder to put it in>"' % shlex.quote(q)))
         h.append("</div>")
     h.append('<h2>The full text report</h2><details class="check"><summary><span class="t">Show every line</span></summary>'
              "<pre>%s</pre></details>" % E(text))
@@ -514,6 +520,14 @@ def newest_report(stick):
     return max(fs, key=os.path.getmtime) if fs else None
 
 
+def _write_new(path, text):
+    """Write a page without following a link someone may have put in its place."""
+    if os.path.islink(path): os.remove(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def make(report, out=None, share=True, system=True):
     """Write the page(s); returns (page path, share path or None)."""
     with open(report, encoding="utf-8", errors="replace") as f:
@@ -526,7 +540,10 @@ def make(report, out=None, share=True, system=True):
         try:
             with open(ej, encoding="utf-8") as f:
                 explain = json.load(f)
-            if not isinstance(explain, dict) or "what" not in explain: explain = None
+            if not isinstance(explain, dict) or not isinstance(explain.get("what"), str): explain = None
+            else:      # a damaged or hand-edited file: keep only plain text, so it can't stop the page being made
+                explain = {k: v for k, v in explain.items() if isinstance(v, str)}
+                if explain.get("confidence") not in ("low", "medium", "high"): explain["confidence"] = "low"
         except (OSError, ValueError):
             explain = None
     local = {b: backup_cmds(b) for b in rep["backups"]}
@@ -534,8 +551,7 @@ def make(report, out=None, share=True, system=True):
     os.makedirs(d, exist_ok=True)
     base = re.sub(r"\.txt$", "", os.path.basename(report))
     p1 = os.path.join(d, base + ".html")
-    with open(p1, "w", encoding="utf-8") as f:
-        f.write(page(rep, text, False, explain, local))
+    _write_new(p1, page(rep, text, False, explain, local))
     p2 = None
     if share:
         clean = share_text(text, os.path.basename(report), system)
@@ -549,8 +565,7 @@ def make(report, out=None, share=True, system=True):
         slocal = {share_text(b, os.path.basename(report), system): v for b, v in slocal.items()}
         date = re.search(r"\d{4}-\d\d-\d\d(?:_\d{4,6})?", base)
         p2 = os.path.join(d, "report-%s-share.html" % (date.group(0) if date else datetime.date.today().isoformat()))
-        with open(p2, "w", encoding="utf-8") as f:
-            f.write(page(srep, clean, True, sx, slocal))
+        _write_new(p2, page(srep, clean, True, sx, slocal))
     return p1, p2
 
 

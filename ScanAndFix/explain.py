@@ -72,7 +72,7 @@ def anon(s):
         try: return learnhw.anon(s)
         except Exception: pass
     s = re.sub(r"/(Users|home)/[^/ ]+", r"/\1/USER", s)
-    s = re.sub(r"[A-Za-z]:\\Users\\[^\\ ]+", r"C:\\Users\\USER", s)
+    s = re.sub(r"[A-Za-z]:\\Users\\(?:[^\\\n\"'<>|:*?]{1,64}(?=\\)|[^\\\s\"']+)", r"C:\\Users\\USER", s)
     return re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}", "IP", s)
 
 
@@ -93,6 +93,53 @@ def find_stick():
         if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
         p = os.path.dirname(p)
     return os.path.dirname(HERE)
+
+
+def _owned_safely(path):
+    """True when path (and every folder above it) can only be changed by this user or the administrator, so a
+    program run from it, or a file written into it, can't have been planted or swapped by another account.
+    A world-writable folder is accepted only with the sticky bit (like /tmp), where others can't rename our files."""
+    if OS == "Windows" or not hasattr(os, "geteuid"):
+        return True                          # per-user %TEMP%; Windows ACLs aren't readable with the stdlib
+    me = os.geteuid()
+    try:
+        p = os.path.realpath(path)
+        first = True
+        while True:
+            st = os.lstat(p)
+            if st.st_uid not in (0, me): return False
+            if first and st.st_mode & 0o022: return False           # the thing itself: only its owner may change it
+            if not first and st.st_mode & 0o002 and not st.st_mode & 0o1000: return False
+            first = False
+            up = os.path.dirname(p)
+            if up == p: return True
+            p = up
+    except OSError:
+        return False
+
+
+def _private_dir(path):
+    """path as a folder only this user can write to (made if missing), or None if someone else got there first."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    try:
+        if os.path.islink(path) or not os.path.isdir(path) or not _owned_safely(path): return None
+    except OSError:
+        return None
+    return path
+
+
+def _write_new(path, text):
+    """Write a file without following a link someone may have put in its place."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    if os.path.islink(path): os.remove(path)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 # =========================================================================================== collecting errors
@@ -145,6 +192,15 @@ def _tail(path, n):
 
 
 def parse_ips(path):
+    """A Mac crash or panic report, or None (also for a damaged or unusual one)."""
+    try:
+        t = _parse_ips(path)
+        return t if isinstance(t, str) else None
+    except Exception:
+        return None
+
+
+def _parse_ips(path):
     """A Mac crash or panic report (.ips = one JSON header line + a JSON body, or older plain text)."""
     try:
         with open(path, "rb") as f:
@@ -164,11 +220,13 @@ def parse_ips(path):
         except ValueError:
             b = {}
         if bt == "210" or "panic" in name.lower():
-            ps = str(b.get("panicString") or body[:600])
+            ps = str((b.get("panicString") if isinstance(b, dict) else "") or body[:600])
             ps = re.sub(r"\s+", " ", ps)[:260]
             return "kernel panic: " + ps
         if bt in ("309", "109", "308"):
+            if not isinstance(b, dict): b = {}
             app = h.get("app_name") or b.get("procName") or name.split("-")[0]
+            app = app if isinstance(app, str) else name.split("-")[0]
             exc = b.get("exception") or {}
             et = "%s %s" % (exc.get("type", ""), exc.get("signal", "")) if isinstance(exc, dict) else ""
             mod = ""
@@ -251,6 +309,13 @@ foreach ($e in $ev) { if (-not $e) { continue }
 
 
 def parse_minidump(path):
+    try:
+        return _parse_minidump(path)
+    except Exception:
+        return None
+
+
+def _parse_minidump(path):
     """Stop code and parameters from a Windows kernel crash dump header (no debugger needed).
     64-bit dumps start PAGEDU64: bug check code at 0x38, four 8-byte parameters from 0x40.
     32-bit dumps start PAGEDUMP: code at 0x20, four 4-byte parameters from 0x24."""
@@ -273,6 +338,13 @@ def parse_minidump(path):
 
 
 def parse_wer(path):
+    try:
+        return _parse_wer(path)
+    except Exception:
+        return None
+
+
+def _parse_wer(path):
     try:
         with open(path, "rb") as f:
             raw = f.read(256 * 1024)
@@ -569,7 +641,8 @@ def _mem_available():
 def find_model(stick, big=False):
     """The model to use, or (None, reason). Biggest that fits in free memory; 3B only with --big or lots of room."""
     ai = os.path.join(stick, "Tools", "AI")
-    cands = [os.environ["UNBRICK_MODEL"]] if os.environ.get("UNBRICK_MODEL") else sorted(glob.glob(os.path.join(ai, "*.gguf")))
+    env = os.environ.get("UNBRICK_MODEL")
+    cands = [env] if env and _owned_safely(env) else sorted(glob.glob(os.path.join(ai, "*.gguf")))
     cands = [c for c in cands if os.path.isfile(c)]
     if not cands:
         return None, "the offline AI model isn't on this stick (Tools/AI)"
@@ -657,14 +730,21 @@ def find_runner(stick):
     if os.environ.get("UNBRICK_LLAMA"):
         p = os.environ["UNBRICK_LLAMA"]
         exe = _exe_in(p) if os.path.isdir(p) else p
-        if exe and _works(exe): return exe, ""
+        if exe and _owned_safely(exe) and _works(exe): return exe, ""
     plat = _plat()
     if not plat:
         return None, "there is no offline AI runner for this kind of processor"
     ai = os.path.join(stick, "Tools", "AI")
     ready = os.path.join(ai, "llama-" + plat)
-    cache = os.path.join(tempfile.gettempdir(), "unbrick-llama-%s-%s" % (LLAMA, plat))
-    for d in (ready, cache):
+    # the unpack cache is in the shared temp folder, so it is per account and must be ours alone: another
+    # account must never be able to put a program there that this one (often the administrator) then runs
+    uid = os.geteuid() if hasattr(os, "geteuid") else os.environ.get("USERNAME", "u")
+    cache = _private_dir(os.path.join(tempfile.gettempdir(), "unbrick-llama-%s-%s-%s" % (LLAMA, plat, uid)))
+    if not cache:
+        try: cache = tempfile.mkdtemp(prefix="unbrick-llama-")          # someone else took the name: a fresh one
+        except OSError: cache = None
+    for d in [x for x in (ready, cache) if x]:
+        if d == cache: d = os.path.join(cache, "llama")
         exe = _exe_in(d) if os.path.isfile(os.path.join(d, ".complete")) or d == ready else None
         if exe and _works(exe): return exe, ""
     arcs = sorted(glob.glob(os.path.join(ai, "llama-*-bin-%s.*" % plat)), reverse=True)
@@ -672,7 +752,8 @@ def find_runner(stick):
         exe = shutil.which("llama-completion")
         if exe and _works(exe): return exe, ""
         return None, "the offline AI runner (llama.cpp) isn't on this stick"
-    for dest in (cache, ready):               # unpack on this computer first; the stick may be mounted no-exec
+    for dest in [x for x in (cache, ready) if x]:   # unpack on this computer first; the stick may be mounted no-exec
+        if dest == cache: dest = os.path.join(cache, "llama")       # inside our private folder
         tmp = dest + ".part-%d" % os.getpid()
         try:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -863,11 +944,19 @@ def combine(ai, rules):
 
 # =========================================================================================== output
 def reports_dir(stick):
-    for d in (os.path.join(stick, "Reports"), "/var/tmp/unbrick-reports" if OS != "Windows" else
-              os.path.join(tempfile.gettempdir(), "unbrick-reports")):
+    """The stick's Reports folder, or (stick read-only) a folder of this account's own on the computer. The
+    fallback is in a shared place, so it is per account and refused if anyone else made it first."""
+    uid = os.geteuid() if hasattr(os, "geteuid") else ""
+    fallback = ("/var/tmp/unbrick-reports-%s" % uid) if OS != "Windows" else \
+        os.path.join(tempfile.gettempdir(), "unbrick-reports")
+    for d in (os.path.join(stick, "Reports"), fallback):
         try:
-            os.makedirs(d, exist_ok=True)
-            t = os.path.join(d, ".write-test"); open(t, "w").close(); os.remove(t)
+            if d == fallback:
+                if not _private_dir(d): continue
+            else:
+                os.makedirs(d, exist_ok=True)
+            fd, t = tempfile.mkstemp(prefix=".write-test-", dir=d)       # a new file: never follows a planted link
+            os.close(fd); os.remove(t)
             return d
         except OSError:
             continue
@@ -884,10 +973,8 @@ def save(stick, result, report):
         stem = "%s-%s" % (re.sub(r"[^A-Za-z0-9_.-]", "_", host), time.strftime("%Y-%m-%d_%H%M"))
     base = os.path.join(d, stem + "-ai-explain")
     try:
-        with open(base + ".json", "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=1)
-        with open(base + ".txt", "w", encoding="utf-8") as f:
-            f.write(as_text(result) + "\n")
+        _write_new(base + ".json", json.dumps(result, indent=1))
+        _write_new(base + ".txt", as_text(result) + "\n")
         return base + ".txt"
     except OSError:
         return None
