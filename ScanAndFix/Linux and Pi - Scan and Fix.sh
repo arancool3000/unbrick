@@ -652,6 +652,7 @@ else
   T 600 python3 "$STICK/ScanAndFix/canary.py" "$STICK" 2>/dev/null | tee -a "$REPORT"
 fi
 
+say_ ""; say_ "[Scam check] (remote control, hijacked web settings, planted certificates)"; MODE="$MODE" python3 "$STICK/ScanAndFix/scamcheck.py" --stick "$STICK" 2>/dev/null | grep -v "^\[Scam check\]" | tee -a "$REPORT"
 say_ ""; say_ "Done. Report saved to $REPORT"
 [ -d "$BK" ] && say_ "Copies of every system file that was changed: $BK (and $LBK on this computer)"
 if [ "$MODE" = ask ] && { : </dev/tty; } 2>/dev/null; then

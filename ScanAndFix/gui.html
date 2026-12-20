@@ -498,6 +498,8 @@ function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const
 drawChips(); recUpdate(); migUpdate(); dtUpdate();
 // ---- More tools: every newer tool, one card each ----
 const MORE=[
+ ['shield','Defender shield','Stops viruses switching Microsoft Defender off or hiding from it: turns on Defender\'s attack-blocking rules and undoes any sneaky change within seconds.',['Check','Fix','Undo'],'win'],
+ ['scamcheck','Scam and spying check','Remote-control programs scammers install, hijacked web settings, planted certificates and forced browser extensions.',['Check','Fix','Undo']],
  ['diskhealth','Disk health','Is this computer\'s disk healthy, worn or failing? Checked before any heavy repair.',['Check']],
  ['grab','Copy my files off','For a failing disk: copies Documents, Desktop, Pictures, email and bookmarks onto the stick, newest first, skipping damaged spots.',['Start']],
  ['encryption','Encrypted disks','Shows which disks are locked with BitLocker, FileVault or LUKS. No keys are read or kept.',['Check']],
@@ -514,7 +516,7 @@ const MORE=[
  ['report','Report','Makes a colour-coded report of the last check, and a copy with your personal details removed for sharing.',['Make']],
  ['usbguard','USB guard','Lists keyboards and other input devices, and spots USB gadgets pretending to be a keyboard.',['Check']]];
 function drawMore(){ const box=q('#morelist'); box.innerHTML='';
-  MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')) return;
+  MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')||(os==='win'&&OS!=='Windows')) return;
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
     let inp=null; if(field){ inp=el('input'); inp.placeholder='Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
     btns.forEach((b,i)=>{ const x=el('button','pill'+(i===0?' dark':''),b); x.style.marginRight='6px';

@@ -428,6 +428,8 @@ Step 10 'Virus scan (ClamAV + Microsoft Defender)' {
 
   $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch {}
   if (-not $mp -or -not $mp.AntivirusEnabled) { Say "  Microsoft Defender is off on this PC (another antivirus may be in charge), so it was not used."; return }
+  $sh = Join-Path $PSScriptRoot 'defender-shield.ps1'
+  if (Test-Path $sh) { if ($Mode -eq 'auto') { & powershell -NoProfile -ExecutionPolicy Bypass -File $sh install | ForEach-Object { Say $_ } } else { & powershell -NoProfile -ExecutionPolicy Bypass -File $sh status | ForEach-Object { Say $_ } } }
   Say "  Updating Microsoft Defender's virus definitions..."
   try { Update-MpSignature -ErrorAction Stop; Say "  Defender is up to date." } catch { Say "  Defender couldn't update right now (no internet?); scanning with what it has." }
   Say "  Microsoft Defender quick scan..."

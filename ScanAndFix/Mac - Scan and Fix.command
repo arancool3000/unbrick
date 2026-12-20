@@ -515,6 +515,7 @@ else
   [ "$skipped" -gt 0 ] && say_ "  ($skipped files could not be read because macOS protects them. To scan everything, give Terminal Full Disk Access in System Settings > Privacy & Security.)"
 fi
 
+say_ ""; say_ "[Scam check] (remote control, hijacked web settings, planted certificates)"; MODE="$MODE" python3 "$STICK/ScanAndFix/scamcheck.py" --stick "$STICK" 2>/dev/null | grep -v "^\[Scam check\]" | tee -a "$REPORT"
 say_ ""; say_ "Done. Report saved to $REPORT"
 if [ "$MODE" = ask ] && [ "$TTY_OK" = yes ]; then
   printf 'Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] '; a=""; read -r a </dev/tty
