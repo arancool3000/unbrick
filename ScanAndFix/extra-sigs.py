@@ -34,18 +34,22 @@ def main(argv):
         key = os.environ.get("ABUSECH_AUTH_KEY") or ""
         kf = os.path.join(stick, "abusech-key.txt")
         if not key and os.path.isfile(kf): key = open(kf).read().strip()
-        url = "https://bazaar.abuse.ch/export/txt/sha256/recent/"
         try:
             if not key: raise RuntimeError("no key")
-            req = urllib.request.Request(url, headers={"User-Agent": "Unbrick", "Auth-Key": key})
-            text = urllib.request.urlopen(req, timeout=30).read(8_000_000).decode("ascii", "ignore")
+            import urllib.parse, json
+            req = urllib.request.Request("https://mb-api.abuse.ch/api/v1/", headers={"User-Agent": "Unbrick", "Auth-Key": key},
+                                         data=urllib.parse.urlencode({"query": "get_recent", "selector": "100"}).encode())
+            data = json.loads(urllib.request.urlopen(req, timeout=30).read(8_000_000).decode("utf-8", "ignore")).get("data") or []
+            old = os.path.join(db, "unbrick-bazaar.hsb")   # keep earlier ones too: the list grows every time the stick prepares
+            prev = [l.split(":")[0] for l in open(old)] if os.path.isfile(old) else []
+            text = " ".join([d.get("sha256_hash", "") for d in data if isinstance(d, dict)] + prev)
             hashes = sorted(set(h.lower() for h in re.findall(r"\b[0-9a-fA-F]{64}\b", text)))
             if hashes:
                 tmp = os.path.join(db, ".unbrick-bazaar.tmp")
                 with open(tmp, "w") as f:
                     for h in hashes: f.write(f"{h}:*:Unbrick.MalwareBazaar.{h[:12]}:73\n")
                 os.replace(tmp, os.path.join(db, "unbrick-bazaar.hsb")); added += 1
-                say(f"  added {len(hashes)} fingerprints of malware first seen in the last two days (MalwareBazaar)")
+                say(f"  added {len(hashes)} fingerprints of recent malware (MalwareBazaar; the list grows each time)")
         except Exception:
             say("  recent-malware fingerprints: skipped (needs internet and a free abuse.ch key in abusech-key.txt on the stick)")
     return 0 if added else 1
