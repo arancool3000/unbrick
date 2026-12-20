@@ -1,0 +1,55 @@
+#!/bin/bash
+# Unbrick hands-free start (runs inside SystemRescue, as root).
+# The stick's boot menu starts SystemRescue with "ar_source=/dev/mapper/VentoyPart ar_nowait", so SystemRescue
+# finds this file at the top of the stick and runs it by itself. It only finds the stick and hands over to
+# ScanAndFix/offline-repair.sh, which shows a countdown before it touches anything.
+# Start it by hand from a SystemRescue you booted normally:  bash /path/to/stick/autorun
+exec 2>/dev/null
+M=/run/unbrick-stick
+
+has_unbrick() { [ -f "$1/ScanAndFix/offline-repair.sh" ]; }
+
+try_dev() {   # mount one candidate (or reuse where it is already mounted) and keep it if it is the stick
+  local d=$1 at
+  [ -b "$d" ] || return 1
+  at=$(findmnt -n -o TARGET -S "$d" | head -1)
+  if [ -n "$at" ] && has_unbrick "$at"; then STICK=$at; return 0; fi
+  mkdir -p "$M"; mountpoint -q "$M" && umount "$M"
+  mount -o ro "$d" "$M" || return 1          # look first without changing anything
+  if has_unbrick "$M"; then mount -o remount,rw "$M"; STICK=$M; return 0; fi
+  umount "$M"; return 1
+}
+
+make_ventoypart() {   # Ventoy normally creates this itself; same method as Ventoy's create_ventoy_iso_part_dm.sh
+  local mm t
+  [ -b /dev/mapper/VentoyPart ] && return 0
+  command -v dmsetup >/dev/null || return 1
+  mm=$(dmsetup table ventoy | head -n1 | awk '{print $4}')
+  [ -n "$mm" ] || return 1
+  for t in /sys/class/block/*; do
+    if [ "$(cat "$t/dev")" = "$mm" ]; then
+      echo "0 $(cat "$t/size") linear /dev/${t##*/} 0" | dmsetup create VentoyPart
+      dmsetup mknodes VentoyPart; udevadm settle; return 0
+    fi
+  done
+  return 1
+}
+
+STICK=""
+here=$(cd "$(dirname "$0")" && pwd)
+if has_unbrick "$here"; then STICK=$here; fi
+[ -z "$STICK" ] && try_dev /dev/mapper/VentoyPart
+[ -z "$STICK" ] && make_ventoypart && try_dev /dev/mapper/VentoyPart
+if [ -z "$STICK" ]; then
+  for d in $(blkid -o device -t LABEL=Unbrick) $(blkid -o device -t TYPE=exfat); do try_dev "$d" && break; done
+fi
+
+if [ -z "$STICK" ]; then
+  echo
+  echo "  Unbrick could not find its files on the stick, so the automatic repair did not start."
+  echo "  SystemRescue is ready to use by hand."
+  exit 0
+fi
+cd "$STICK" || exit 0
+HANDSFREE=1 bash "$STICK/ScanAndFix/offline-repair.sh" 2>/dev/null
+exit 0
