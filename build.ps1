@@ -156,11 +156,18 @@ function Get-AllDownloads([int] $Tier) {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+function Get-DirPrefix([string] $Dir) {   # full path of a folder ending in a separator, so "E:\Tools\Windows" never matches "E:\Tools\WindowsX"
+    return [IO.Path]::GetFullPath($Dir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+}
+function Test-Inside([string] $Path, [string] $Prefix) {
+    try { return ([IO.Path]::GetFullPath($Path) + [IO.Path]::DirectorySeparatorChar).StartsWith($Prefix, [StringComparison]::OrdinalIgnoreCase) } catch { return $false }
+}
+
 function Expand-Zip([string] $Zip, [string] $Dest, [switch] $Soft) {
     # Unpacks a zip. Unix symbolic links inside (Mac apps have some) can't live on exFAT, so they are skipped,
     # as they are on the Linux build.
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    $destFull = [IO.Path]::GetFullPath($Dest)
+    $destFull = Get-DirPrefix $Dest
     $z = [IO.Compression.ZipFile]::OpenRead($Zip)
     try {
         foreach ($e in $z.Entries) {
@@ -169,8 +176,8 @@ function Expand-Zip([string] $Zip, [string] $Dest, [switch] $Soft) {
             $isLink = $false
             try { $isLink = ((($e.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) } catch {}
             if ($isLink) { Write-Log "skip link $rel in $Zip"; continue }
-            $out = [IO.Path]::GetFullPath((Join-Path $destFull $rel))
-            if (-not $out.StartsWith($destFull, [StringComparison]::OrdinalIgnoreCase)) { Write-Log "skip unsafe path $rel"; continue }
+            $out = $null; try { $out = [IO.Path]::GetFullPath((Join-Path $destFull $rel)) } catch {}
+            if (-not $out -or -not (Test-Inside $out $destFull)) { Write-Log "skip unsafe path $rel"; continue }
             if ($rel.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $out | Out-Null; continue }
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
             try { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }
@@ -217,6 +224,8 @@ function Expand-TarGz([string] $TarGz, [string] $Dest, [string[]] $Want) {
     # Unpacks the members of a .tar.gz whose path matches one of the -like patterns in $Want.
     # Symbolic links are turned into plain copies of what they point at (exFAT has no links), like cp -L.
     $links = @{}
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $destFull = Get-DirPrefix $Dest
     $fs = [IO.File]::OpenRead($TarGz)
     $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
     try {
@@ -236,6 +245,7 @@ function Expand-TarGz([string] $TarGz, [string] $Dest, [string[]] $Want) {
             $padded = [int64]([math]::Ceiling($size / 512.0) * 512)
             $path = $name -replace '^\./', ''
             $match = $false; foreach ($w in $Want) { if ($path -like $w) { $match = $true } }
+            if ($match -and -not (Test-Inside (Join-Path $destFull $path) $destFull)) { Write-Log "skip unsafe path $path"; $match = $false }
             if ($type -eq 'L') {   # GNU long name: the next header's real name
                 $nb = New-Object byte[] $padded; Read-Full $gz $nb $padded | Out-Null
                 $longName = [Text.Encoding]::UTF8.GetString($nb, 0, [int]$size).Split([char]0)[0]; continue
@@ -259,6 +269,7 @@ function Expand-TarGz([string] $TarGz, [string] $Dest, [string[]] $Want) {
     for ($round = 0; $round -lt 4; $round++) {   # links can point at links
         foreach ($k in @($links.Keys)) {
             $target = Join-Path (Split-Path -Parent (Join-Path $Dest $k)) $links[$k]
+            if (-not (Test-Inside $target $destFull)) { Write-Log "skip link $k pointing outside the archive"; $links.Remove($k); continue }
             if (Test-Path -LiteralPath $target -PathType Leaf) { Copy-Item -LiteralPath $target -Destination (Join-Path $Dest $k) -Force; $links.Remove($k) }
         }
     }
@@ -269,12 +280,29 @@ function Get-StickDisks {
     Get-Disk | Where-Object { @('USB', 'SD', 'MMC') -contains "$($_.BusType)" -and -not $_.IsBoot -and -not $_.IsSystem }
 }
 
+function Get-PathLetter([string] $P) {
+    if ($P -match '^([A-Za-z]):') { return $Matches[1].ToUpper() }
+    try { $q = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($P)); if ($q -match '^([A-Za-z]):') { return $Matches[1].ToUpper() } } catch {}
+    return $null   # a network path (\\server\share) is on no local disk
+}
+
 function Get-ProtectedDiskNumbers {
+    # The disk Windows runs from, and every disk holding something this build reads (this folder, the downloads, the
+    # Windows image to copy, the temp folder). A letter that can't be matched to a disk (a SUBST or virtual drive,
+    # say) adds -1, which makes Get-WhyNot refuse every disk: better no stick than the wrong one.
     $nums = @()
     $letters = @()
-    if ($env:SystemDrive) { $letters += $env:SystemDrive.Substring(0, 1) }
-    foreach ($p in @($Here, $DL)) { $q = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($p)); if ($q -match '^[A-Za-z]:') { $letters += $q.Substring(0, 1) } }
-    foreach ($l in $letters) { try { $nums += (Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk).Number } catch {} }
+    $script:Unmatched = @()
+    if ($env:SystemDrive) { $letters += $env:SystemDrive.Substring(0, 1).ToUpper() } else { $nums += -1; $script:Unmatched += '(Windows)' }
+    foreach ($p in @($Here, $DL, $WindowsIso, [IO.Path]::GetTempPath())) { if ($p) { $l = Get-PathLetter $p; if ($l) { $letters += $l } } }
+    foreach ($l in @($letters | Sort-Object -Unique)) {
+        $n = $null
+        try { $n = (Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk).Number } catch {}
+        if ($null -ne $n) { $nums += $n; continue }
+        $net = $false
+        try { $net = ((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($l):'" -ErrorAction Stop).DriveType -eq 4) } catch {}
+        if (-not $net) { $nums += -1; $script:Unmatched += "$($l):" }
+    }
     try { foreach ($pf in Get-CimInstance Win32_PageFileUsage -ErrorAction Stop) { $l = "$($pf.Name)".Substring(0, 1); try { $nums += (Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk).Number } catch {} } } catch {}
     foreach ($d in Get-Disk) { if ($d.IsBoot -or $d.IsSystem) { $nums += $d.Number } }
     return @($nums | Sort-Object -Unique)
@@ -310,7 +338,9 @@ function Resolve-Stick {
 }
 
 function Get-WhyNot($D) {
-    if ((Get-ProtectedDiskNumbers) -contains $D.Number) { return "it holds Windows, this folder or the page file" }
+    $prot = Get-ProtectedDiskNumbers
+    if ($prot -contains -1) { return "drive $($script:Unmatched -join ' ') (Windows, this folder, the downloads, the Windows image or the temp folder) couldn't be matched to a disk, so no disk will be erased. Move the Unbrick folder to C: and try again" }
+    if ($prot -contains $D.Number) { return "it holds Windows, this folder, the downloads, the Windows image, the temp folder or the page file" }
     if ($D.IsBoot -or $D.IsSystem) { return "Windows runs from it" }
     if (@('USB', 'SD', 'MMC') -notcontains "$($D.BusType)") { return "it is a $($D.BusType) drive, not a USB stick or SD card" }
     if ($D.IsReadOnly) { return "it is read-only (check the lock switch on an SD card)" }
@@ -319,13 +349,36 @@ function Get-WhyNot($D) {
     return $null
 }
 
+function Assert-SameStick($Before) {
+    # Right before writing: the disk at that number must still be the one the person confirmed (a stick pulled while
+    # they typed frees its number, and the next disk to appear can take it), and must still be one we may erase.
+    $now = $null
+    try { $now = Get-Disk -Number $Before.Number -ErrorAction Stop } catch {}
+    if (-not $now) { Stop-Build "The stick isn't there any more. Plug it back in and run this again." }
+    foreach ($k in 'UniqueId', 'SerialNumber', 'Size', 'FriendlyName', 'BusType', 'Location') {
+        if ("$($now.$k)" -ne "$($Before.$k)") { Write-Log "disk $($Before.Number) $k was '$($Before.$k)' now '$($now.$k)'"; Stop-Build "Disk $($Before.Number) changed since you confirmed it (was the stick unplugged?)." }
+    }
+    if ($Drive) {
+        $l = $Drive.Trim().TrimEnd('\').TrimEnd(':'); $d2 = $null
+        try { $d2 = Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk } catch {}
+        if (-not $d2 -or $d2.Number -ne $Before.Number) { Stop-Build "Drive $($l.ToUpper()): is not on the stick you confirmed any more." }
+    }
+    $why = Get-WhyNot $now
+    if ($why) { Stop-Build "Can't use that drive any more: $why." }
+}
+
 # ---------------- Ventoy ----------------
 function Install-Ventoy($D) {
     $script:Step = 'installing the boot menu'
     $zip = Join-Path $DL "ventoy-$Ventoy-windows.zip"
-    $vdir = Join-Path $DL "ventoy-$Ventoy-windows"
+    # unpacked fresh from the checked zip every time, into a new folder of our own: an old unpacked copy (or a file
+    # dropped next to it) is never what writes the stick
+    $want = ((Read-Manifest) | Where-Object { $_.Name -eq "ventoy-$Ventoy-windows.zip" }).Sha
+    if (-not $want -or (Get-Sha256 $zip) -ne $want) { Stop-Build "Ventoy's installer doesn't match its known fingerprint, so it was not used. Run this again to download it afresh." }
+    $vdir = Join-Path ([IO.Path]::GetTempPath()) ("unbrick-ventoy-" + [guid]::NewGuid().ToString('N'))
+    $script:VentoyDir = $vdir
+    Expand-Zip $zip $vdir
     $exe = Join-Path $vdir "ventoy-$Ventoy/Ventoy2Disk.exe"
-    if (-not (Test-Path -LiteralPath $exe)) { Expand-Zip $zip $vdir }
     if (-not (Test-Path -LiteralPath $exe)) { Stop-Build "Ventoy's installer couldn't be unpacked." }
     $exeDir = Split-Path -Parent $exe
     $vargs = @('VTOYCLI', '/I', "/PhyDrive:$($D.Number)")
@@ -347,6 +400,7 @@ function Install-Ventoy($D) {
     $done = "$(Get-Content -LiteralPath (Join-Path $exeDir 'cli_done.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     try { Add-Content -LiteralPath $script:Log -Value (Get-Content -LiteralPath (Join-Path $exeDir 'cli_log.txt') -Raw) } catch {}
     Write-Log "ventoy exit=$($proc.ExitCode) done=$done"
+    try { Remove-Item -LiteralPath $vdir -Recurse -Force } catch {}   # our own scratch copy
     if ($done -ne '0') { Stop-Build "Ventoy couldn't install its boot menu on the stick. Close any windows showing the stick, unplug it, plug it back in and try again." }
     $parts = @(Get-Partition -DiskNumber $D.Number -ErrorAction SilentlyContinue)
     $p2 = $parts | Where-Object { $_.PartitionNumber -eq 2 }
@@ -355,6 +409,8 @@ function Install-Ventoy($D) {
 
 function Open-Stick($D) {
     $script:Step = 'opening the new stick'
+    $now = $null; try { $now = Get-Disk -Number $D.Number -ErrorAction Stop } catch {}
+    if (-not $now -or $now.Size -ne $D.Size -or "$($now.FriendlyName)" -ne "$($D.FriendlyName)" -or (Get-WhyNot $now)) { Stop-Build "The stick changed or went away right after the boot menu was written." }
     for ($i = 0; $i -lt 20; $i++) {
         $p1 = Get-Partition -DiskNumber $D.Number -PartitionNumber 1 -ErrorAction SilentlyContinue
         if (Test-Letter $p1) { break }
@@ -609,6 +665,7 @@ function Main {
     $want = (($expect.ToUpper() -replace '[^A-Z0-9]', ' ') -replace '\s+', ' ').Trim()
     if ($norm -ne $want) { Say "That didn't match, so nothing was changed."; return }
 
+    Assert-SameStick $target
     $script:Stage = 'disk'
     Install-Ventoy $target
     $M = Open-Stick $target

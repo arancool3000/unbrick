@@ -89,12 +89,18 @@ whole_of() {   # the whole-disk name for a disk, partition or APFS volume (and t
 }
 gb() { echo $(( ($1 + 500000000) / 1000000000 )); }   # size in GB the way stick makers count it
 
-protected_disks() {   # the Mac's own disks: never offered, never erased
+protected_disks() {   # the Mac's own disks, and every disk holding something this build reads: never offered, never erased
   {
-    whole_of /
+    local r p dev
+    r=$(whole_of / | sed '/^$/d')
+    if [ -n "$r" ]; then printf '%s\n' "$r"; else echo "?root"; fi   # unknown: why_not then refuses every disk
     [ -d /System/Volumes/Data ] && whole_of /System/Volumes/Data
-    local dev; dev=$(df "$HERE" 2>/dev/null | awk 'NR==2{print $1}'); [ -n "$dev" ] && whole_of "$dev"
-    dev=$(df "$DL" 2>/dev/null | awk 'NR==2{print $1}'); [ -n "$dev" ] && whole_of "$dev"
+    # this folder, the downloads, the Windows image to copy and the scratch folder: erasing their disk mid-build
+    # would destroy them (the Windows image is the person's own file)
+    for p in "$HERE" "$DL" "${WIN_ISO:-}" "${TMPDIR:-/tmp}"; do
+      [ -n "$p" ] && [ -e "$p" ] || continue
+      dev=$(df "$p" 2>/dev/null | awk 'NR==2{print $1}'); [ -n "$dev" ] && whole_of "$dev"
+    done
   } | sed '/^$/d' | sort -u
 }
 
@@ -104,10 +110,11 @@ PROTECTED=""
 why_not() {   # prints a plain reason when a disk must not be used, nothing when it's fine
   local d=$1 i
   i=$(dinfo "$d")
-  [ -n "$i" ] || { echo "there is no drive called $d (run: ./build-mac.sh list)"; return; }
+  [ -n "$i" ] && [ "$(field "$i" "Device Identifier")" = "$d" ] || { echo "there is no drive called $d (run: ./build-mac.sh list)"; return; }
   [ "$(field "$i" "Whole")" = Yes ] || { echo "$d is a part of a drive, not a whole drive (use $(field "$i" "Part of Whole"))"; return; }
   [ -n "$PROTECTED" ] || PROTECTED=$(protected_disks)
-  if printf '%s\n' "$PROTECTED" | grep -qx "$d"; then echo "$d is a drive this Mac runs from or keeps this folder on"; return; fi
+  if printf '%s\n' "$PROTECTED" | grep -qxF '?root'; then echo "this Mac's own drive couldn't be identified, so no drive will be erased"; return; fi
+  if printf '%s\n' "$PROTECTED" | grep -qxF "$d"; then echo "$d is a drive this Mac runs from, or holds this folder, the downloads, the Windows image or the scratch folder"; return; fi
   if [ "$(field "$i" "Device Location")" = Internal ] || [ "$(field "$i" "Internal")" = Yes ]; then
     echo "$d is an internal drive. Unbrick only builds onto plug-in sticks"; return; fi
   if [ "$(field "$i" "Virtual")" = Yes ]; then
@@ -272,9 +279,19 @@ make_head() {   # the first 2048 sectors: boot.img, disk ID, partition table, co
   [ "$(fsize "$h")" = 1048576 ]
 }
 
+guard_disk() {   # right before every write: still the very drive that was confirmed, and still one we may erase.
+  local r i      # (a stick pulled mid-build frees its number; the next disk to appear can take it)
+  r=$(why_not "$DISK")
+  [ -z "$r" ] || die "$DISK is not the stick you confirmed any more ($r). Nothing more was written to it."
+  i=$(dinfo "$DISK")
+  [ "$(disk_bytes "$i")" = "$BYTES" ] && [ "$(field "$i" "Device / Media Name")" = "$NAME" ] \
+    || die "$DISK changed since you confirmed it (was the stick unplugged?). Nothing more was written to it."
+}
+
 rawwrite() {   # source dd-options...  -> writes to the whole stick; macOS may briefly hold it while it
   local src=$1 i=0; shift    # re-reads the partitions, so unmount and retry a few times
   while [ $i -lt 6 ]; do
+    guard_disk
     run $SUDO dd if="$src" of="/dev/r$DISK" "$@" && return 0
     i=$((i+1)); sleep 2; run diskutil unmountDisk force "/dev/$DISK"
   done
@@ -288,6 +305,7 @@ part1_matches() {   # partition 1 starts at sector 2048 and has Ventoy's size
 
 readback_same() {   # file sector-offset   -> compares the stick's bytes with the file
   local n=$(( $(fsize "$1") / 4096 ))
+  guard_disk
   $SUDO dd if="/dev/r$DISK" bs=4096 skip=$(($2 / 8)) count=$n 2>> "$LOG" | cmp -s - "$1"
 }
 
@@ -309,6 +327,7 @@ write_ventoy() {
   done
   run diskutil unmountDisk force "/dev/$DISK"
   say "  Formatting the stick (exFAT, named $LABEL)"
+  guard_disk
   run $SUDO newfs_exfat -v "$LABEL" -b $cluster "/dev/r${DISK}s1" || die "Formatting the stick failed."
   run diskutil unmountDisk force "/dev/$DISK"
   rawwrite "$WORK/ventoy.disk.img" bs=4096 seek=$((P2_START / 8)) \
@@ -340,6 +359,7 @@ repo_files() {   # the repository's own files: tracked files only, so nothing pe
 copy_payload() {
   STAGE=copy
   local t
+  guard_disk
   run diskutil mount "${DISK}s1" || die "The new stick couldn't be opened."
   M=$(field "$(dinfo "${DISK}s1")" "Mount Point")
   [ -n "$M" ] && [ -d "$M" ] || die "The new stick couldn't be opened."
@@ -462,7 +482,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/unbrick-build.XXXXXX") || die "No room for scr
 prepare_ventoy
 STAGE=disk
 write_ventoy
-if [ $BOOT_ONLY = yes ]; then run diskutil mount "${DISK}s1"; M=$(field "$(dinfo "${DISK}s1")" "Mount Point"); else copy_payload; fi
+if [ $BOOT_ONLY = yes ]; then guard_disk; run diskutil mount "${DISK}s1"; M=$(field "$(dinfo "${DISK}s1")" "Mount Point"); else copy_payload; fi
 STAGE=done
 USED=$(df -k "$M" | awk 'NR==2{print $3}')
 EJECTED=yes
