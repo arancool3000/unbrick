@@ -16,7 +16,7 @@ import os, queue, re, threading, time
 # same words as gui.py's PROBLEM; gui.py passes its own so the two can't drift apart
 PROBLEM = re.compile(r"FOUND:|changed file|missing file|could not unlock|repair incomplete|WARNING: the virus scan|"
                      r"unpacked but not yet configured|could not restart|still differ", re.I)
-MARK = re.compile(r"^\[\[([a-z-]+)((?: -?\d+)*)\]\]$")
+MARK = re.compile(r"^\[\[([a-z-]+)((?: -?\d{1,9})*)\]\]$")
 ROUNDS = 3          # gui.py's run() does up to 3 repair passes
 KEEPALIVE = 4.0     # the brain shows "waiting" after 10 s of silence in these states, so repeat them while busy
 ACTIVE = ("idle", "scanning", "fixing")
@@ -34,14 +34,16 @@ class Tracker:
         self.send = send or _link().update
         self.started = self.finished = False
         self.stage = "scanning"; self.pass_n = 1; self.count = 0; self.last = None
+        self.failed = False     # a tool couldn't start: the end of the job must not say "All good"
 
     def _pct(self, n, step):
-        return min(95, (n - 1) * 30 + step)
+        return max(0, min(95, (n - 1) * 30 + step))
 
     def feed(self, line):
         if line is None:                              # end of job
             if self.started and not self.finished:
-                if self.count: self.send("attention", 100, _n(self.count, "problem found", "problems found"))
+                if self.failed: self.send("error", None, "Couldn't start that tool")
+                elif self.count: self.send("attention", 100, _n(self.count, "problem found", "problems found"))
                 else: self.send("done", 100, "Done")
             return
         if not isinstance(line, str): return
@@ -50,8 +52,9 @@ class Tracker:
             if not line.startswith("[[pass "): self.send("scanning", None, "Working")
         m = MARK.match(line.strip())
         if m:
-            name, nums = m.group(1), [int(x) for x in m.group(2).split()]
-            n = nums[0] if nums else self.pass_n
+            # scanned machines print their own text, so a marker-shaped line could be spoofed: keep numbers sane
+            name, nums = m.group(1), [max(0, int(x)) for x in m.group(2).split()]
+            n = max(1, min(ROUNDS, nums[0])) if nums else self.pass_n
             if name == "pass":
                 self.pass_n, self.count, self.stage = n, 0, "fixing"
                 self.send("fixing", self._pct(n, 5), "Checking and repairing" if n == 1 else "Repairing again (round %d of %d)" % (n, ROUNDS))
@@ -72,11 +75,12 @@ class Tracker:
             elif name == "finished":
                 self.finished = True
                 left = self.last if self.last is not None else self.count
-                if left: self.send("attention", 100, _n(left, "problem needs you", "problems need you"))
+                if self.failed: self.send("error", None, "Couldn't start that tool")
+                elif left: self.send("attention", 100, _n(left, "problem needs you", "problems need you"))
                 else: self.send("done", 100, "All good")
             return
         if line.startswith("could not start:"):
-            self.count += 1; self.send("error", None, "Couldn't start that tool"); return
+            self.failed = True; self.send("error", None, "Couldn't start that tool"); return
         if self.problem.search(line):
             self.count += 1
             what = "Still %d to fix" % self.count if self.stage == "verifying" else "Found %d to fix" % self.count
@@ -92,7 +96,7 @@ class _Link:
         self.want = None; self.sent = (None, None)
         self.brain = None; self.next_find = 0.0; self.backoff = 15.0; self.last_sent = 0.0
         self.thread = None
-        self.off = bool(os.environ.get("UNBRICK_NO_BRAIN"))
+        self.off = os.environ.get("UNBRICK_NO_BRAIN", "").strip() not in ("", "0")
 
     def update(self, state, percent=None, text=None):
         if self.off: return

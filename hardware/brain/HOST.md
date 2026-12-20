@@ -80,7 +80,7 @@ Each `put()` also passes the line to a tracker. The tracker only records the sta
 A single background thread finds the brain and sends the latest state. A flood of output lines therefore
 can't build up a backlog, and `run()` is never slowed down. Without a brain, the thread searches again
 after 15 s, then 30 s, and so on up to every 5 minutes. It searches only while there is something to
-show. Set `UNBRICK_NO_BRAIN=1` to turn the hook off completely.
+show. Set `UNBRICK_NO_BRAIN=1` to turn the hook off completely (`0` or empty leaves it on).
 
 Code that isn't `gui.py` can call `brain_hook.feed(line)` for each line, then `brain_hook.feed(None)` when the job ends.
 
@@ -104,9 +104,12 @@ wording in the third column. Output lines can contain file paths and user names,
 | `[[prepare]]` | `scanning` | 92 | Saving rescue info |
 | `[[finished]]`, nothing left | `done` | 100 | All good |
 | `[[finished]]`, k left (last pass-result or verify-result) | `attention` | 100 | k problems need you |
-| `could not start: …` | `error` | – | Couldn't start that tool |
+| `could not start: …` | `error` | – | Couldn't start that tool (and the job's end, `[[finished]]` or `None`, shows this again rather than All good) |
 | end of a job that isn't `auto` (`None` on the queue), no problems | `done` | 100 | Done |
 | end of a job that isn't `auto`, N `PROBLEM` lines | `attention` | 100 | N problems found |
+
+Marker numbers are kept in range (pass 1 to 3, counts 0 or more), because a scanned computer prints its own
+text and a line shaped like a marker could otherwise put nonsense on the screen.
 
 A `PROBLEM` line is a line that matches `gui.py`'s `PROBLEM` regex. `gui.py` passes its own copy, so the
 two lists can't drift apart. `brain_hook.PROBLEM` is a fallback copy for code that isn't `gui.py`.
@@ -127,6 +130,10 @@ The sender sends only the newest state, so the device can skip short steps in be
 
 - I tested on macOS with a pseudo-terminal, with no real board. Linux discovery was tested against a fake
   `/sys` tree. The Windows code (PowerShell search and the `CreateFileW` port) hasn't been run.
+- The Windows search script was checked with PowerShell 7 on a Mac against stand-in `Get-PnpDevice` results
+  (it picks the port by its parent's name and by its friendly name, and skips other ports). Real Windows is untested.
+- `.github/workflows/app.yml` rebuilds the app only when `gui.py` or `gui.html` change. When the hook is wired in,
+  add `ScanAndFix/brain.py` and `ScanAndFix/brain_hook.py` to its `paths`, or changes to them won't reach the app.
 - Windows 7 has no `Get-PnpDevice`, so the brain isn't found there. Everything else works normally.
 - The brain shows the most recent job only. If two jobs run at the same time, the last line written decides what it shows.
 - Stopping a job with Stop sends no special state. The brain shows whatever came last, usually `attention`

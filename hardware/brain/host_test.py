@@ -109,6 +109,19 @@ class TestBrain(unittest.TestCase):
         self.assertEqual(d.lines[:2], ["PING", "STATE scanning"])
         self.assertEqual(len(d.lines[2]), len("TEXT ") + brain.TEXT_MAX)
 
+    def test_odd_values_never_raise(self):
+        class Bad:
+            def __str__(self): raise RuntimeError("no")
+        d = self.dev("brain")
+        b = brain.Brain.find(ports=[d.path])
+        self.assertTrue(b.state("fixing", float("inf")))             # percent dropped, state still sent
+        self.assertTrue(b.state("fixing", float("nan")))
+        self.assertFalse(b.state(Bad()))
+        self.assertFalse(b.text(Bad()))
+        self.assertTrue(b.text(b"Hi\nSTATE error"))                  # bytes are decoded, not sent as b'...'
+        self.assertTrue(wait_for(lambda: len(d.lines) >= 4))
+        self.assertEqual(d.lines, ["PING", "STATE fixing", "STATE fixing", "TEXT Hi STATE error"])
+
     def test_boot_noise_before_pong_is_fine(self):
         d = self.dev("brain", boot_noise=b"ESP-ROM:esp32s3\r\nbooting...\r\n")
         self.assertIsNotNone(brain.Brain.find(ports=[d.path]))
@@ -198,6 +211,17 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(rc, 2); self.assertNotIn("Traceback", out)
         rc, out = self.cli("state")
         self.assertEqual(rc, 2); self.assertNotIn("Traceback", out)
+        rc, out = self.cli("state", "sparkly", port="/dev/does-not-exist-brain")   # wrong command: 2, even with no brain
+        self.assertEqual(rc, 2); self.assertIn("one of", out)
+
+    def test_closed_pipe_is_quiet(self):
+        env = dict(os.environ, UNBRICK_BRAIN_PORT="/dev/does-not-exist-brain")
+        p = subprocess.Popen([sys.executable, os.path.join(SCAN, "brain.py"), "ping"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=env)
+        p.stdout.close()                                             # the reader went away before we printed
+        err = p.stderr.read().decode(); p.wait(30)
+        self.assertEqual(err, "")
+        self.assertEqual(p.returncode, 1)
 
     def test_ping_state_text(self):
         d = FakeDevice("brain")
@@ -252,6 +276,20 @@ class TestTracker(unittest.TestCase):
     def test_could_not_start(self):
         got = self.run_lines(["could not start: [Errno 2] No such file", None])
         self.assertEqual(got[1], ("error", None, "Couldn't start that tool"))
+        self.assertEqual(got[-1], ("error", None, "Couldn't start that tool"))
+
+    def test_auto_run_that_could_not_start_is_not_all_good(self):
+        # gui.run(): the tool fails to start, run_once counts 0 problems, so pass-result says 0 and the job finishes
+        got = self.run_lines(["[[pass 1]]", "could not start: [Errno 2] No such file", "[[pass-result 1 0]]", "[[finished]]", None])
+        self.assertEqual(got[-1], ("error", None, "Couldn't start that tool"))
+        self.assertNotIn("All good", [g[2] for g in got])
+
+    def test_spoofed_markers_stay_sane(self):
+        got = self.run_lines(["[[pass -7]]", "[[pass 99]]", "[[pass-result 1 -3]]", "[[pass " + "9" * 5000 + "]]"])
+        for s, p, m in got:
+            self.assertTrue(p is None or 0 <= p <= 100, (s, p, m))
+            self.assertNotIn("-", m)
+        self.assertIn(("fixing", 65, "Repairing again (round 3 of 3)"), got)
 
 
 class FakeBrain:
@@ -361,6 +399,9 @@ class TestHook(unittest.TestCase):
             self.assertIsNone(link.thread)
         finally:
             del os.environ["UNBRICK_NO_BRAIN"]
+        os.environ["UNBRICK_NO_BRAIN"] = "0"                         # "0" means on, not off
+        try: self.assertFalse(brain_hook._Link(finder=lambda: None).off)
+        finally: del os.environ["UNBRICK_NO_BRAIN"]
 
 
 class TestDiscoveryParsers(unittest.TestCase):
@@ -394,6 +435,15 @@ class TestDiscoveryParsers(unittest.TestCase):
     def test_mac_ioreg(self):
         self.assertEqual(brain._mac_ports_from_ioreg(self.IOREG), ["/dev/cu.usbmodem2401"])
         self.assertEqual(brain._mac_ports_from_ioreg(""), [])
+        self.assertEqual(brain._mac_ports_from_ioreg('"IOCalloutDevice" = "/dev/cu.x"'), [])     # no device around it
+
+    def test_mac_ioreg_named_interface(self):
+        # the CDC interface node carries its own string ("TinyUSB CDC"): the device's name further up still counts
+        named = self.IOREG.replace('+-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x5>',
+                                   '+-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x5>\n'
+                                   '  | |   | | {\n  | |   | |   "USB Product Name" = "TinyUSB CDC"\n  | |   | | }')
+        self.assertIn('"TinyUSB CDC"', named)
+        self.assertEqual(brain._mac_ports_from_ioreg(named), ["/dev/cu.usbmodem2401"])
 
     def test_linux_sysfs(self):
         import tempfile

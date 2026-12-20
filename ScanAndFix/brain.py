@@ -165,14 +165,18 @@ def _run(cmd, timeout):
     import subprocess
     try:
         kw = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console window flashing up
-        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **kw).stdout or ""
+        # stdin=DEVNULL: a windowed (PyInstaller) app has no console stdin for the child to inherit
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                              timeout=timeout, **kw).stdout or ""
     except Exception:
         return ""
 
 
 def _mac_ports_from_ioreg(text, product=PRODUCT):
-    """Parse `ioreg -r -l -w0 -c IOUSBHostDevice` output: every /dev/cu.* whose nearest USB ancestor has our product name."""
-    out, stack = [], []          # stack of [column, product name or None]
+    """Parse `ioreg -r -l -w0 -c IOUSBHostDevice` output: every /dev/cu.* that sits under a USB device with our
+    product name. Any ancestor counts, not just the nearest named one: some macOS versions give the CDC
+    interface node its own name (the firmware's interface string), which would otherwise hide the device's."""
+    out, stack = [], []          # stack of [column, set of product names]
     node = re.compile(r"^([ |]*)\+-o ")
     prop = re.compile(r'"(USB Product Name|kUSBProductString|IOCalloutDevice)" = "([^"]*)"')
     for line in text.splitlines():
@@ -180,15 +184,14 @@ def _mac_ports_from_ioreg(text, product=PRODUCT):
         if m:
             col = len(m.group(1))
             while stack and stack[-1][0] >= col: stack.pop()
-            stack.append([col, None]); continue
+            stack.append([col, set()]); continue
         m = prop.search(line)
         if not m or not stack: continue
         key, val = m.groups()
         if key == "IOCalloutDevice":
-            name = next((s[1] for s in reversed(stack) if s[1] is not None), None)
-            if name == product and val.startswith("/dev/cu.") and val not in out: out.append(val)
-        elif stack[-1][1] is None:
-            stack[-1][1] = val
+            if any(product in s[1] for s in stack) and val.startswith("/dev/cu.") and val not in out: out.append(val)
+        else:
+            stack[-1][1].add(val)
     return out
 
 
@@ -336,15 +339,17 @@ class Brain:
             self._drop(); return False
 
     def state(self, name, percent=None):
-        name = str(name).strip().lower()
+        try: name = str(name).strip().lower()
+        except Exception: return False
         if name not in STATES: return False
         if percent is None: return self._send("STATE " + name)
         try: pct = max(0, min(100, int(percent)))
-        except (TypeError, ValueError): return self._send("STATE " + name)
+        except Exception: return self._send("STATE " + name)     # not a number (or inf): drop the percent
         return self._send("STATE %s %d" % (name, pct))
 
     def text(self, msg):
-        msg = _clean(msg, TEXT_MAX)
+        try: msg = _clean(msg.decode("ascii", "replace") if isinstance(msg, bytes) else msg, TEXT_MAX)
+        except Exception: return False
         return self._send("TEXT " + msg if msg else "TEXT")     # empty clears the screen's message
 
     def close(self):
@@ -358,6 +363,8 @@ def _cli(argv):
         print(usage); return 2
     if argv[0] == "state" and len(argv) < 2 or argv[0] == "text" and len(argv) < 2:
         print(usage); return 2
+    if argv[0] == "state" and argv[1].strip().lower() not in STATES:      # a wrong command is 2 even with no brain
+        print("The state must be one of: " + ", ".join(STATES) + "."); return 2
     b = Brain.find()
     if not b:
         print("No Unbrick Brain is plugged in (or it didn't answer)."); return 1
@@ -385,10 +392,20 @@ def _cli(argv):
     return 0
 
 
-if __name__ == "__main__":
+def _main():
     try:
-        sys.exit(_cli(sys.argv[1:]))
+        rc = _cli(sys.argv[1:]); sys.stdout.flush(); return rc
     except KeyboardInterrupt:
-        sys.exit(130)
+        return 130
+    except BrokenPipeError:                               # piped into something that quit early
+        try: os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except Exception: pass
+        return 1
     except Exception:
-        print("Couldn't talk to the Unbrick Brain."); sys.exit(1)
+        try: print("Couldn't talk to the Unbrick Brain.")
+        except Exception: pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
