@@ -64,6 +64,41 @@ def run(job, cmd, env, stdin):
         q.put(f"could not start: {ex}"); rc = 1
     JOBS[job].update(done=True, rc=rc); q.put(None)
 
+def facts():
+    """Real numbers about this computer for the overview screen. Anything that can't be read is left out."""
+    import time, socket
+    f = {"name": socket.gethostname().split(".")[0], "os": {"Darwin": "macOS"}.get(OS, OS)}
+    try:
+        f["os_version"] = platform.mac_ver()[0] if OS == "Darwin" else (platform.version() if OS == "Windows" else
+                          next((l.split("=", 1)[1].strip().strip('"') for l in open("/etc/os-release") if l.startswith("PRETTY_NAME=")), platform.release()))
+    except Exception: pass
+    try:
+        du = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if OS == "Windows" else "/")
+        f["disk_free_gb"] = round(du.free / 1e9, 1); f["disk_total_gb"] = round(du.total / 1e9, 1)
+    except Exception: pass
+    try:
+        if OS == "Linux": up = float(open("/proc/uptime").read().split()[0])
+        elif OS == "Darwin": up = time.time() - int(subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True).stdout.split("sec = ")[1].split(",")[0])
+        else:
+            import ctypes; up = ctypes.windll.kernel32.GetTickCount64() / 1000
+        f["uptime_h"] = round(up / 3600, 1)
+    except Exception: pass
+    def count(path, pred=lambda n: True):
+        p = os.path.join(STICK, path); return sum(1 for n in os.listdir(p) if pred(n)) if os.path.isdir(p) else 0
+    f["reports"] = count("Reports", lambda n: n.endswith(".txt") and "-ai" not in n)
+    f["quarantined"] = sum(len(fs) for _, _, fs in os.walk(os.path.join(STICK, "Quarantine")) if fs) if os.path.isdir(os.path.join(STICK, "Quarantine")) else 0
+    f["protected"] = count("Protected", lambda n: not n.startswith("."))
+    f["learned"] = sum(1 for _ in open(os.path.join(STICK, "Learned", "cases.jsonl"))) if os.path.isfile(os.path.join(STICK, "Learned", "cases.jsonl")) else 0
+    rs = sorted(n for n in os.listdir(os.path.join(STICK, "Reports")) if n.endswith(".txt") and "-ai" not in n) if os.path.isdir(os.path.join(STICK, "Reports")) else []
+    mine = [n for n in rs if n.startswith(f["name"])]
+    if mine:
+        last = open(os.path.join(STICK, "Reports", mine[-1]), encoding="utf-8", errors="replace").read()
+        f["last_check"] = mine[-1][len(f["name"]) + 1:-4].replace("_", " ")
+        f["last_found"] = sum(1 for l in last.splitlines() if any(k in l for k in ("FOUND:", "WARNING", "changed file", "missing file", "still failing", "EXT4-fs error")))
+    f["guardian"] = os.path.isdir(os.path.join(os.environ.get("ProgramData", ""), "RepairStickGuardian")) if OS == "Windows" else None
+    f["activerepair"] = os.path.isfile("/etc/activerepair.conf") if OS == "Linux" else None
+    return f
+
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def ok(self, body, ctype="application/json"):
@@ -76,6 +111,10 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/":
             html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             self.ok(html, "text/html; charset=utf-8")
+        elif u.path == "/info":
+            self.ok(json.dumps(facts()))
+        elif u.path == "/logo.svg":
+            self.ok(open(os.path.join(STICK, "brand", "unbrick-mark.svg"), "rb").read(), "image/svg+xml")
         elif u.path == "/reports":
             d = os.path.join(STICK, "Reports"); fs = sorted((f for f in os.listdir(d) if f.endswith(".txt")), reverse=True) if os.path.isdir(d) else []
             self.ok(json.dumps(fs[:30]))
