@@ -74,7 +74,7 @@ class H(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
         if qs.get("t") != TOKEN: self.send_error(403); return
         if u.path == "/":
-            html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", OS)
+            html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             self.ok(html, "text/html; charset=utf-8")
         elif u.path == "/reports":
             d = os.path.join(STICK, "Reports"); fs = sorted((f for f in os.listdir(d) if f.endswith(".txt")), reverse=True) if os.path.isdir(d) else []
@@ -120,7 +120,7 @@ def keep_sudo():
 if __name__ == "__main__":
     if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
     srv = S(("127.0.0.1", 0), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
-    print(f"Repair Stick is open in your browser. If it didn't open, go to:\n  {url}\nClose this window to stop.")
+    print(f"Unbrick is open in your browser. If it didn't open, go to:\n  {url}\nClose this window to stop.")
     if "--no-browser" not in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
     srv.serve_forever()
