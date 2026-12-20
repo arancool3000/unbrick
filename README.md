@@ -25,6 +25,10 @@ A 16 GB USB stick that scans and repairs computers: Windows and Linux PCs, Raspb
 
 Safe fixes run automatically. Anything risky asks first.
 
+## It learns
+
+Every AI-assisted repair is saved on the stick as an anonymised case: what the scan found, which commands ran, and whether it fixed the computer (you're asked at the end). Before the next repair, matching cases are given to the AI, best results first, so fixes that worked are tried first and fixes that failed are avoided. User names, computer names, home folders, IP and MAC addresses are stripped before saving. Cases stay on your stick (`Learned/`) and are never uploaded.
+
 ## Antivirus quarantine
 
 Flagged files are never deleted automatically. Each one is:

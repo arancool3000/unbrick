@@ -13,6 +13,21 @@ OS="$(uname -s) $(uname -r) $(uname -m)"
 TASK="You are repairing this computer ($OS). Below is a scan report from a USB repair stick. Explain what is wrong in plain English, then fix it. Prefer safe, reversible fixes, back up anything before changing it, and never delete user data. Ask before anything risky.
 
 $(cat "$REPORT")"
+PAST=$(bash "$STICK/ScanAndFix/learn.sh" recall "$REPORT")
+if [ -n "$PAST" ]; then
+  echo "This stick has fixed similar problems before. Using what it learned."
+  TASK="$TASK
+
+What this repair stick learned from earlier repairs with similar problems (try what worked first, don't repeat what failed, still check it fits this computer):
+$PAST"
+fi
+# after any AI session: ask whether it worked, and remember the answer for next time
+learn_after() {
+  read -r -p "Is the problem fixed now? [y = yes / p = partly / n = no] " r </dev/tty
+  case $r in [yY]*) r=yes;; [pP]*) r=partly;; *) r=no;; esac
+  bash "$STICK/ScanAndFix/learn.sh" record "$REPORT" "$LOG" "$r"
+}
+trap learn_after EXIT
 
 # 1. installed agent CLIs
 for cli in claude codex; do

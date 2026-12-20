@@ -8,3 +8,5 @@ Reports/*
 *.iso
 .DS_Store
 ai-keys.conf
+Learned/*
+!Learned/.keep
