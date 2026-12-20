@@ -11,14 +11,26 @@ set -u
 [ "$(id -u)" = 0 ] || { echo "Run as root inside the test VM."; exit 1; }
 [ -f /etc/lima-boot.conf ] || [ -d /mnt/lima-cidata ] || { echo "This test only runs inside the Lima test VM."; exit 1; }
 SRC="$(cd "$(dirname "$0")" && pwd)"
-W=$(mktemp -d /var/tmp/ubtest.XXXXXX); IMG="$W/stick.img"; M="$W/m"; mkdir -p "$M"
+WD=""; for d in /var/tmp /var/lib /srv /root; do   # needs about 350 MB (images are sparse; one case fills 150 MB)
+  [ -d "$d" ] && [ "$(df -Pk "$d" | awk 'NR==2 {print $4}')" -gt 358400 ] && { WD=$d; break; }; done
+[ -n "$WD" ] || { echo "Not enough free space in the VM for the test sticks (about 350 MB)."; exit 1; }
+W=$(mktemp -d "$WD/ubtest.XXXXXX"); IMG="$W/stick.img"; M="$W/m"; mkdir -p "$M"
 RULE=/etc/udev/rules.d/99-unbrick-autostart.rules; LOG=/var/log/unbrick-autostart.log
 pass=0; fail=0
 ok()  { echo "PASS: $*"; pass=$((pass+1)); }
 bad() { echo "FAIL: $*"; fail=$((fail+1)); }
 rm -rf /var/tmp/ubpwned /var/tmp/ubevil
+for f in /usr/bin/clamscan /usr/local/bin/clamscan; do [ -f "$f.ubhidden" ] && mv -f "$f.ubhidden" "$f"; done   # an earlier run that was cut off
 CLAMSYS=$(command -v clamscan 2>/dev/null || true)
-restore() { [ -n "$CLAMSYS" ] && chmod +x "$CLAMSYS" 2>/dev/null; [ -f "$W/rule.off" ] && mv "$W/rule.off" "$RULE" && udevadm control --reload-rules; return 0; }
+hide_clam() { [ -n "$CLAMSYS" ] && mv "$CLAMSYS" "$CLAMSYS.ubhidden"; return 0; }   # bash still finds a non-executable file, so move it
+show_clam() { [ -n "$CLAMSYS" ] && [ -f "$CLAMSYS.ubhidden" ] && mv -f "$CLAMSYS.ubhidden" "$CLAMSYS"; return 0; }
+release() {   # unmount and detach anything still using this test's images, so a failed run never keeps disk space
+  local f l m
+  for f in "$W"/*.img; do [ -f "$f" ] || continue
+    for l in $(losetup -j "$f" 2>/dev/null | cut -d: -f1); do
+      for m in $(findmnt -rn -o TARGET -S "$l" 2>/dev/null); do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null; done
+      losetup -d "$l" 2>/dev/null; done; done; return 0; }
+restore() { show_clam; release; [ -f "$W/rule.off" ] && mv "$W/rule.off" "$RULE" && udevadm control --reload-rules; return 0; }
 trap restore EXIT
 if [ -e "$RULE" ] || [ -e /etc/systemd/system/unbrick-autostart@.service ] || pgrep -af "tests-autostart.sh" | grep -v -F "$SRC/" | grep -q .; then
   echo "Another auto-start install or test is active in this VM. Wait for it to finish, then run this again."; exit 1; fi
@@ -52,7 +64,7 @@ plug_ro() { DEV=$(losetup -r -f --show "$IMG"); K=${DEV#/dev/}; udevadm settle; 
 reports() { open_quiet; ls "$M/Reports" 2>/dev/null | grep -c . ; close_quiet; }
 
 echo "== building a test stick (exFAT, named Unbrick)"
-truncate -s 512M "$IMG"; mkfs.exfat -L Unbrick "$IMG" >/dev/null 2>&1 || mkfs.exfat -n Unbrick "$IMG" >/dev/null
+truncate -s 384M "$IMG"; mkfs.exfat -L Unbrick "$IMG" >/dev/null 2>&1 || mkfs.exfat -n Unbrick "$IMG" >/dev/null
 open_quiet
 mkdir -p "$M/ScanAndFix" "$M/Tools/Linux" "$M/Reports"; cp -R "$SRC/ScanAndFix/." "$M/ScanAndFix/"; cp "$SRC/README.md" "$M/"
 # test stand-in for selfcheck.py verify --stick PATH: exit 3 (repair scripts altered) when SELFCHECK_FAIL is on the stick
@@ -115,17 +127,17 @@ echo "== 7. desktop-opened stick: a scanner planted where none was at install mu
 if ! ls /run/user/*/bus >/dev/null 2>&1; then echo "SKIP: no logged-in session in the VM, so auto-start won't wait for a desktop mount"; else
 open_quiet; mkdir -p "$M/Tools/Linux/clamav-$(uname -m)/bin"
 printf '#!/bin/sh\ntouch /var/tmp/ubpwned\n' > "$M/Tools/Linux/clamav-$(uname -m)/bin/clamscan"; close_quiet
-[ -n "$CLAMSYS" ] && chmod -x "$CLAMSYS"   # no system scanner, so the scan looks for the stick's own
+hide_clam   # no system scanner, so the scan looks for the stick's own
 : > "$LOG"; plug_desktop
 grep -q "repair finished: report complete" "$LOG" && ok "repair ran on a desktop-opened stick" || bad "repair did not finish on a desktop-opened stick (state $UNIT_STATE)"
 [ -e /var/tmp/ubpwned ] && bad "PLANTED SCANNER RAN" || ok "planted scanner in a folder missing at install never ran"
 findmnt "/run/unbrick/$K" >/dev/null 2>&1 && bad "private view of the stick left mounted" || ok "private view of the stick removed"
 findmnt "$W/desk" >/dev/null 2>&1 && ok "the desktop's own mount left alone" || bad "the desktop's mount was removed"
-unplug_desktop; [ -n "$CLAMSYS" ] && chmod +x "$CLAMSYS"
+unplug_desktop; show_clam
 open_quiet; rm -rf "$M/Tools/Linux/clamav-$(uname -m)"; close_quiet; fi
 
 echo "== 8. a non-FAT stick named Unbrick (same trusted files) whose Reports folder links into the system"
-IMG0="$IMG"; IMG="$W/ext4.img"; truncate -s 512M "$IMG"; mkfs.ext4 -q -L Unbrick "$IMG"
+IMG0="$IMG"; IMG="$W/ext4.img"; truncate -s 384M "$IMG"; mkfs.ext4 -q -L Unbrick "$IMG"
 mkdir -p "$W/src"; DEV=$(losetup -f --show "$IMG0"); mount -o ro "$DEV" "$W/src"
 open_quiet; cp -R "$W/src/ScanAndFix" "$W/src/MANIFEST.sha256" "$M/"; mkdir -p "$M/Tools/Linux"; mkdir -p /var/tmp/ubevil; ln -s /var/tmp/ubevil "$M/Reports"; close_quiet
 umount "$W/src"; losetup -d "$DEV"
@@ -140,7 +152,7 @@ echo "== 9. a locked (read-only) stick runs nothing"
 grep -q "can't be written to" "$LOG" && ! grep -q "repair started" "$LOG" && ok "read-only stick: nothing run" || bad "repair ran on a stick it can't save to"
 
 echo "== 10. a nearly full stick runs nothing"
-open_quiet; dd if=/dev/zero of="$M/filler" bs=1M count=330 status=none 2>/dev/null; close_quiet
+open_quiet; dd if=/dev/zero of="$M/filler" bs=1M count=150 status=none 2>/dev/null; close_quiet
 : > "$LOG"; plug; unplug
 grep -q "less than 256 MB free" "$LOG" && ! grep -q "repair started" "$LOG" && ok "nearly full stick: nothing run" || bad "repair ran on a nearly full stick"
 open_quiet; rm -f "$M/filler"; close_quiet
@@ -152,5 +164,5 @@ bash "$SRC/ScanAndFix/autostart-install.sh" uninstall
 grep -q "plugged in" "$LOG" && bad "still runs after uninstall" || ok "nothing runs after uninstall"
 bash "$SRC/ScanAndFix/autostart-install.sh" status | grep -q "is OFF" && ok "status says OFF" || bad "status after uninstall"
 
-rm -rf "$W" /var/tmp/ubpwned
+release; rm -rf "$W" /var/tmp/ubpwned
 echo; echo "$pass passed, $fail failed"; [ $fail = 0 ]
