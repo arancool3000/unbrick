@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"; DG="$HERE/ScanAndFix/diskguard.py"
 W=/opt/dg-test; PASS=0; FAIL=0
 # The test drives are files on the VM's own disk (vda), so vda counts as "failing" too and nothing may be written
 # there; the "stick" and every copy go to the Mac's shared folder, a different drive.
-SHARE=${DG_SHARE:-/Users/shayan/RepairStick/build/diskguard}; V="$W/vmdisk"; STK="$SHARE/vmstick"; OUT="$SHARE/vmout"
+SHARE=${DG_SHARE:-${REPAIRSTICK_HOME:-$HOME/RepairStick}/build/diskguard}; V="$W/vmdisk"; STK="$SHARE/vmstick"; OUT="$SHARE/vmout"
 ok() { echo "  PASS $*"; PASS=$((PASS+1)); }
 no() { echo "  FAIL $*"; FAIL=$((FAIL+1)); }
 # other programs on a shared VM (LVM scans, udisks) open every block device for a moment: keep trying

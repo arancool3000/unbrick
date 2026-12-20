@@ -5,7 +5,7 @@ say() { printf '\n\033[1;36m%s\033[0m\n' "$*"; sleep 2; }
 run() { limactl shell $VM -- bash -c "$1"; }
 
 say "=== Copying the repair stick into the test computer ==="
-run 'rm -rf ~/stick && cp -r /Users/shayan/RepairStick/stick ~/stick; sudo apt-get install -y -qq zip >/dev/null 2>&1; echo done'
+run 'rm -rf ~/stick && cp -r ${REPAIRSTICK_HOME:-$HOME/RepairStick}/stick ~/stick; sudo apt-get install -y -qq zip >/dev/null 2>&1; echo done'
 
 say "=== BREAKING the test computer ==="
 run '

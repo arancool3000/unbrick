@@ -12,7 +12,7 @@
 # SystemRescue itself (x86) cannot boot on this ARM Mac, so the boot path (Ventoy -> SystemRescue -> autorun) is untested.
 VM=${VM:-rstest}
 SRC="$(cd "$(dirname "$0")" && pwd)"
-ISO="${ISO:-/Users/shayan/RepairStick/downloads/systemrescue-13.04-amd64.iso}"
+ISO="${ISO:-${REPAIRSTICK_HOME:-$HOME/RepairStick}/downloads/systemrescue-13.04-amd64.iso}"
 # everything runs in a private set of mounts, so nothing the test opens is seen by other programs in the VM
 limactl shell "$VM" -- sudo env SRC="$SRC" ISO="$ISO" unshare --mount --propagation private bash -s <<'VMEOF'
 set -u

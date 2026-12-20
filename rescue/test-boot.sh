@@ -16,7 +16,7 @@
 set -u
 VM=${VM:-unbrick-rescueos}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd)
-RESCUE=${1:-/Users/shayan/RepairStick/build/rescueos/out}
+RESCUE=${1:-${REPAIRSTICK_HOME:-$HOME/RepairStick}/build/rescueos/out}
 SHOTS=${SHOTS:-$(dirname "$RESCUE")/screens}
 if [ "$(uname -s)" = Darwin ]; then
   # the VM cannot read this repo's git data, so hand over the hands-free repair script (still on its own branch)
