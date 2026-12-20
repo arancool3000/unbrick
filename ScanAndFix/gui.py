@@ -152,8 +152,9 @@ def build(action, p):
         if sub not in DRIVE_RISKY: return py("drivetools.py", sub, d["dev"])
         typed = str(p.get("confirm") or "").strip()
         if typed.lower() != d["confirm"].lower(): raise Nope(f"To be safe, type the drive's name exactly as shown: {d['confirm']}")
-        # the typed name goes along too, in case the tool asks again
-        return py("drivetools.py", sub, d["dev"], env={"UNBRICK_CONFIRM": d["confirm"]}, stdin=d["confirm"] + "\n")
+        # the person typed the name, so pass drivetools its own go-ahead flag (it still refuses the system disk and the stick)
+        flag = ("--yes-fix-" if sub == "fixunreadable" else "--yes-erase-") + _dt_name(d["dev"])
+        return py("drivetools.py", sub, d["dev"], flag, env={"UNBRICK_CONFIRM": d["confirm"]}, stdin=d["confirm"] + "\n")
     if action == "decrypt" and not p.get("encrypted"):
         # beginner path: no boxes filled -> unlock everything it can find, automatically
         return py("unlock.py", STICK, *homes())
@@ -309,6 +310,12 @@ def _whole_disk_of(path):
     except Exception:
         return None
     return None
+
+def _dt_name(dev):
+    """drivetools.py's short name for a drive (sdb, disk4, disk2): what its --yes-erase-<name> flag must say."""
+    m = re.search(r"PhysicalDrive(\d+)$", dev or "", re.I)
+    if m: return "disk" + m.group(1)
+    return re.sub(r"^r(?=disk\d)", "", os.path.basename(dev or "")).lower()
 
 def _confirm_word(name, dev):
     """What the person types to confirm a risky drive job: the drive's first name, or its device name."""
