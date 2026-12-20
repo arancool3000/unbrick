@@ -106,6 +106,7 @@ h1 .tag{margin-left:8px}
  <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/></symbol>
  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+ <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
  <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 14h.01M10 14h7"/></symbol>
  <symbol id="i-usb" viewBox="0 0 24 24"><rect x="7" y="9" width="10" height="12" rx="2"/><path d="M9 9V3h6v6M11 5.5h.01M13 5.5h.01"/></symbol>
@@ -134,6 +135,7 @@ h1 .tag{margin-left:8px}
     <button class="rb" data-v="drives" data-tip="Drive tools"><svg class="i"><use href="#i-disk"/></svg></button>
     <button class="rb" data-v="unlock" data-tip="Unlock files"><svg class="i"><use href="#i-key"/></svg></button>
     <button class="rb nix-only" data-v="server" data-tip="SD cards &amp; servers"><svg class="i"><use href="#i-server"/></svg></button>
+    <button class="rb" data-v="more" data-tip="More tools"><svg class="i"><use href="#i-grid"/></svg></button>
     <button class="rb" data-v="reports" data-tip="Reports"><svg class="i"><use href="#i-clock"/></svg></button>
     <div class="spacer"></div>
     <button class="rb" data-v="settings" data-tip="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
@@ -246,6 +248,11 @@ h1 .tag{margin-left:8px}
       <h1>Reports</h1><p class="sub">Saved on the stick.</p><div id="reports"></div>
     </div>
 
+    <div class="page view hide" data-v="more" data-t="More tools">
+      <h1>More tools</h1><p class="sub">Each one looks first. "Check" never changes anything; "Fix" only does what that tool can safely undo.</p>
+      <div id="morelist"></div>
+    </div>
+
     <div class="page view hide" data-v="settings" data-t="Settings">
       <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
       <h2>When Unbrick opens</h2>
@@ -296,13 +303,13 @@ const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing
 const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
   'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},
   selfcheck:{verify:'Check the stick is complete',update:'Update the stick'},activerepair:{on:'Turn ActiveRepair on',off:'Turn ActiveRepair off',status:'Is ActiveRepair on?'}};
-const INFO=['disks','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck'];   // their output IS the answer
+const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck'];   // their output IS the answer
 let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[], running=false, stoppedByUser=false, failMsg='', errs=0;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function ev(html,cls=''){const d=document.createElement('div'); d.className='ev '+cls; d.innerHTML=html; q('#feed').append(d); q('#feed').scrollTop=1e9; return d;}
 function closeStep(){ if(cur){ cur.el.classList.remove('now'); cur.el.innerHTML=`<b>${esc(cur.verb)}</b> ${Math.max(1,Math.round((Date.now()-cur.t)/1000))}s`+(cur.note?' · '+cur.note:''); cur=null; } }
 function say(text,bad){ const p=el('p','say'+(bad?' bad':''),text); q('#feed').append(p); q('#feed').scrollTop=1e9; }
-function title(action,extra){ return (ASK_SUB[action]&&ASK_SUB[action][extra.what])||ASK[action]||'Unbrick'; }
+function title(action,extra){ if(action==='tool'){ const m=MORE.find(x=>x[0]===extra.id); if(m) return m[1]; } return (ASK_SUB[action]&&ASK_SUB[action][extra.what])||ASK[action]||'Unbrick'; }
 function startFeed(action,extra){ raw=[]; seenProblem=0; vq=[]; voiceEl=null; tally={fixed:0,found:0,warn:0}; t0=Date.now(); cur=null;
   q('#feed').innerHTML=''; const a=el('div','ask',title(action,extra)); q('#feed').append(a); q('#ftitle').textContent=title(action,extra); }
 async function go(action,extra={}){
@@ -487,6 +494,32 @@ function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const
   if(CAN[k]===false){ const t=el('span','tag',x.dataset.why||'Not on this stick yet'); const b=h.querySelector(':scope > b'); b?b.after(t):h.append(t); } }); }
 
 drawChips(); recUpdate(); migUpdate(); dtUpdate();
+// ---- More tools: every newer tool, one card each ----
+const MORE=[
+ ['diskhealth','Disk health','Is this computer\'s disk healthy, worn or failing? Checked before any heavy repair.',['Check']],
+ ['grab','Copy my files off','For a failing disk: copies Documents, Desktop, Pictures, email and bookmarks onto the stick, newest first, skipping damaged spots.',['Start']],
+ ['encryption','Encrypted disks','Shows which disks are locked with BitLocker, FileVault or LUKS. No keys are read or kept.',['Check']],
+ ['undo','Undo the last change','"It worked yesterday." Finds the update, driver or app that started the trouble and rolls it back.',['Check','Fix','Undo']],
+ ['apps','Everyday fixes','Browsers, Windows Update, printers, sound, Bluetooth, Wi-Fi, search and slow start-up.',['Check','Fix','Undo']],
+ ['hardware','Hardware workarounds','Screen dropping out, memory errors, a worn battery, overheating, a dead clock battery.',['Check']],
+ ['gadgets','Gadget memory cards','Switch, GoPro, dash cam and drone cards, 3D printer cards, Steam Deck.',['Check','Fix']],
+ ['selfhosted','Home server fixes','Websites, certificates, containers, databases, full disks and bad deploys on a server or Pi.',['Check','Fix','Undo'],'linux'],
+ ['brokenfiles','Repair broken files','Documents, PDFs, photos, cut-off videos, zips and databases. Originals are never changed.',['Check','Fix']],
+ ['deeprecover','Deep Recovery','Looks everywhere a lost file could still be: earlier versions, cloud and app copies, previews, memory, free space.',['Search'],null,'name'],
+ ['kindle','Kindle and e-readers','Copies your books off first, then checks the drive and clears what makes it crash.',['Check','Fix']],
+ ['phones','Phones','iPhone and Android: the official recovery and restore steps, from this computer.',['Start'],'nix'],
+ ['explain','Explain what went wrong','Reads the last serious errors and says what broke, in plain English. Works offline.',['Explain']],
+ ['report','Report','Makes a colour-coded report of the last check, and a copy with your personal details removed for sharing.',['Make']],
+ ['usbguard','USB guard','Lists keyboards and other input devices, and spots USB gadgets pretending to be a keyboard.',['Check']]];
+function drawMore(){ const box=q('#morelist'); box.innerHTML='';
+  MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')) return;
+    const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
+    let inp=null; if(field){ inp=el('input'); inp.placeholder='Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
+    btns.forEach((b,i)=>{ const x=el('button','pill'+(i===0?' dark':''),b); x.style.marginRight='6px';
+      x.onclick=()=>go('tool',{id,what:{Check:'check',Fix:'fix',Undo:'undo'}[b]||'fix',name:inp?inp.value:''}); h.append(x); });
+    box.append(c); }); }
+drawMore();
+
 
 // ---- recovered files: 4x4 blocks fly in, assemble the file's icon, and it pops into the tray ----
 const TYPE_COL={jpg:'#d9822b',jpeg:'#d9822b',png:'#2f9e8f',gif:'#8e5cc4',pdf:'#c8312b',doc:'#2a6fdb',docx:'#2a6fdb',txt:'#6b7280',xls:'#16833a',xlsx:'#16833a',mp3:'#b0418c',mp4:'#3b4bd1',mov:'#3b4bd1',zip:'#8a6d3b'};

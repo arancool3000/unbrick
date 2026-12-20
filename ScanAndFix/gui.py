@@ -113,6 +113,59 @@ def homes():
             (["/Users/" + d for d in os.listdir("/Users") if d not in ("Shared",)] if os.path.isdir("/Users") else []) +
             ([os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")] if OS == "Windows" else []) if os.path.isdir(h)]
 
+# ---- the newer tools: one id each, "check" never changes anything, "fix" uses each tool's own safe automatic mode ----
+TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption check", "fixers/undo/undo-linux.sh": "Undo the last change",
+                   "fixers/undo/undo-mac.sh": "Undo the last change", "fixers/undo/undo.ps1": "Undo the last change",
+                   "fixers/apps/apps-linux.sh": "Everyday fixes", "fixers/apps/apps-mac.sh": "Everyday fixes", "fixers/apps/apps-windows.ps1": "Everyday fixes",
+                   "fixers/gadgets/hwfix.sh": "Hardware workarounds", "fixers/gadgets/hwfix.ps1": "Hardware workarounds",
+                   "fixers/gadgets/gadgets.py": "Gadget memory cards", "fixers/selfhosted/selfhosted.py": "Home server fixes",
+                   "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
+                   "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard"})
+ADMIN_PY |= {"diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
+TOOLS = ("diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover",
+         "kindle", "phones", "explain", "report", "usbguard")
+
+def tool_cmd(t, what, p):
+    mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
+    env = {"MODE": mode, "UNBRICK_STICK": STICK}
+    per_os = lambda lin, mac, win: (win if OS == "Windows" else mac if OS == "Darwin" else lin)
+    if t == "diskhealth": return py("diskguard.py", "check", env=env)
+    if t == "grab": return py("diskguard.py", "grab", env=env)
+    if t == "encryption": return py("encryption.py", "status", env=env)
+    if t == "undo":
+        if OS == "Windows": return ps("fixers/undo/undo.ps1", "-Command", {"check": "list", "fix": "auto"}.get(what, "undo"))[0], env, None
+        if OS == "Darwin": return sh("fixers/undo/undo-mac.sh", *(["undo"] if what == "undo" else []), env=env)
+        return sh("fixers/undo/undo-linux.sh", *({"check": ["list"], "undo": ["undo"]}.get(what, [])), env=env)
+    if t == "apps":
+        if OS == "Windows": return ps("fixers/apps/apps-windows.ps1", "-Mode", mode)
+        return sh(per_os("fixers/apps/apps-linux.sh", "fixers/apps/apps-mac.sh", None), "undo" if what == "undo" else mode, env=env)
+    if t == "hardware":
+        if OS == "Windows": return ps("fixers/gadgets/hwfix.ps1")[0], env, None
+        return sh("fixers/gadgets/hwfix.sh", "scan", env=env)
+    if t == "gadgets": return py("fixers/gadgets/gadgets.py", env=env)
+    if t == "selfhosted":
+        if OS != "Linux": raise Nope("Home server fixes are for Linux servers and Raspberry Pis. Run Unbrick on that computer.")
+        return py("fixers/selfhosted/selfhosted.py", *(["undo"] if what == "undo" else ["--mode", mode, "--stick", STICK, "check"]), env=env)
+    if t == "brokenfiles":
+        f = str(p.get("folder") or "").strip()
+        if f: return py("fixers/brokenfiles/fixfile.py", *(["--check"] if what == "check" else []), check_folder(f), env=env)
+        return py("fixers/brokenfiles/fixfile.py", *(["--scan"] if what == "fix" else ["--check", os.path.expanduser("~")]), env=env)
+    if t == "deeprecover":
+        a = ["--stick", STICK]
+        for k in ("name", "type", "date"):
+            v = clean_text(p.get(k), 120)
+            if v: a += ["--" + k, v]
+        if len(a) == 2: raise Nope("Type at least part of the file's name, or pick a kind of file, so Deep Recovery knows what to look for.")
+        return py("deeprecover.py", *a, env=env)
+    if t == "kindle": return py("devices/kindle.py", *(["detect"] if what == "check" else []), env=env)
+    if t == "phones":
+        if OS == "Windows": raise Nope("Phone repair runs from a Mac or Linux computer for now.")
+        return sh("phones.sh", env=env)
+    if t == "explain": return py("explain.py", "--stick", STICK, env=env)
+    if t == "report": return py("report_html.py", env=env)
+    if t == "usbguard": return py("badusb_guard.py", env=env)
+    raise Nope("That button doesn't do anything on this computer.")
+
 def build(action, p):
     """Turn a button press into a command, after checking its inputs. Raises Nope with a plain reason."""
     if action in ("auto", "scan"): return scan_cmd(action)
@@ -168,6 +221,8 @@ def build(action, p):
             if not os.path.isdir(d): raise Nope("Couldn't find the folder to unlock. Check the spelling.")
             a += ["--decrypt-dir", d]
         return py("analyze-ransomware.py", *a)
+    if action == "tool":
+        return tool_cmd(choice(p, "id", TOOLS), choice(p, "what", ("check", "fix", "undo"), "check"), p)
     if action == "disks":
         if OS == "Windows": return ["powershell", "-NoProfile", "-Command", "Get-Disk | Format-Table -AutoSize; Get-Volume | Format-Table -AutoSize"], None, None
         return (["diskutil", "list"] if OS == "Darwin" else ["lsblk", "-o", "NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL"]), None, None
