@@ -67,7 +67,14 @@ unzip -q -o "$DL/clamav-$CLAM.win.x64.zip" -d "$T/Windows/clamav-tmp" && mkdir -
 unzip -q -o "$DL/testdisk-7.2.win64.zip" -d "$T/Windows/testdisk"; cp "$DL/7zr.exe" "$T/Windows/"
 for a in x86_64 aarch64; do   # portable Linux/Pi scanners: unpack the official .deb, keep the scanner and its libraries
   x=$(mktemp -d); dpkg-deb -x "$DL/clamav-$CLAM.linux.$a.deb" "$x"; mkdir -p "$T/Linux/clamav-$a"
-  cp -RL "$x/usr/local/bin" "$x/usr/local/lib" "$x/usr/local/etc" "$T/Linux/clamav-$a/"; rm -rf "$x"; done
+  # keep only what runs: the scanner, the updater, their libraries and certificates. The official package also
+  # carries a 421 MB build-only archive (libclamav_rust.a), headers and docs that a scan never touches.
+  mkdir -p "$T/Linux/clamav-$a/bin" "$T/Linux/clamav-$a/lib"
+  cp -L "$x/usr/local/bin/clamscan" "$x/usr/local/bin/freshclam" "$T/Linux/clamav-$a/bin/"
+  cp -L "$x"/usr/local/lib/*.so.* "$T/Linux/clamav-$a/lib/"; cp -RL "$x/usr/local/etc" "$T/Linux/clamav-$a/"
+  S=strip; [ "$a" = "$(uname -m)" ] || S="$a-linux-gnu-strip"
+  command -v "$S" >/dev/null && for f in "$T/Linux/clamav-$a"/bin/* "$T/Linux/clamav-$a"/lib/*; do "$S" --strip-unneeded "$f" 2>/dev/null; done
+  rm -rf "$x"; done
 # (the Mac scanner is prepared on a Mac and kept in Tools/Mac/clamav, already slimmed to 62 MB)
 unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -o "$DL/platform-tools-latest-linux.zip" -d "$T/Linux/"; unzip -q -o "$DL/platform-tools-latest-darwin.zip" -d "$T/Mac/"
 unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"

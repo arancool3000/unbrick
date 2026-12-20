@@ -265,7 +265,7 @@ if __name__ == "__main__":
         srv.serve_forever()
     elif "--no-browser" in sys.argv or "--browser" in sys.argv:
         if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
-        srv = S(("127.0.0.1", 0), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
+        srv = S(("127.0.0.1", int(os.environ.get("UNBRICK_PORT", "0"))), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
         if "--browser" in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
         else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
         srv.serve_forever()

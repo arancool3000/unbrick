@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" role="img" aria-label="Stash, the Unbrick squirrel">
+  <title>Stash, the Unbrick squirrel: idle, walking, about to kick</title>
+  <defs>
+    <!-- one character, drawn once; poses move the parts. Groups are named so the app can animate them. -->
+    <g id="tail"><path d="M-6 40 C-70 40 -92 -20 -70 -62 C-54 -92 -10 -96 4 -66 C14 -44 -8 -30 -22 -40 C-34 -48 -30 -64 -18 -64" fill="#C8692E" stroke="#1D1D1F" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M-52 -40 C-40 -70 -14 -74 -6 -58" fill="none" stroke="#E8955A" stroke-width="5" stroke-linecap="round"/></g>
+    <g id="body"><ellipse cx="0" cy="20" rx="38" ry="44" fill="#C8692E" stroke="#1D1D1F" stroke-width="4"/>
+      <ellipse cx="6" cy="28" rx="22" ry="30" fill="#F3E3CC"/></g>
+    <g id="head">
+      <path d="M-22 -40 L-18 -64 L-6 -46 Z" fill="#C8692E" stroke="#1D1D1F" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M-19 -60 l-4 -8 M-17 -61 l0 -9" stroke="#1D1D1F" stroke-width="3" stroke-linecap="round"/>
+      <path d="M14 -44 L22 -66 L30 -42 Z" fill="#C8692E" stroke="#1D1D1F" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M22 -62 l2 -9 M24 -61 l5 -7" stroke="#1D1D1F" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="4" cy="-22" r="30" fill="#C8692E" stroke="#1D1D1F" stroke-width="4"/>
+      <ellipse cx="18" cy="-12" rx="16" ry="12" fill="#F3E3CC"/>
+      <circle cx="16" cy="-26" r="4" fill="#1D1D1F"/><circle cx="17.3" cy="-27.4" r="1.3" fill="#fff"/>
+      <circle cx="32" cy="-14" r="4" fill="#1D1D1F"/>
+      <path d="M20 -4 q6 4 11 0" fill="none" stroke="#1D1D1F" stroke-width="2.5" stroke-linecap="round"/>
+      <!-- headlamp -->
+      <path d="M-24 -36 Q4 -58 30 -40" fill="none" stroke="#1D1D1F" stroke-width="5" stroke-linecap="round"/>
+      <rect x="0" y="-56" width="14" height="10" rx="3" fill="#FFD34D" stroke="#1D1D1F" stroke-width="3"/>
+    </g>
+    <g id="file"><path d="M0 0 h18 l8 8 v26 h-26 z" fill="#fff" stroke="#1D1D1F" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M18 0 v8 h8" fill="none" stroke="#1D1D1F" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M5 16 h15 M5 22 h15 M5 28 h10" stroke="#C8692E" stroke-width="2.5" stroke-linecap="round"/></g>
+    <g id="foot"><ellipse cx="0" cy="0" rx="13" ry="7" fill="#C8692E" stroke="#1D1D1F" stroke-width="4"/></g>
+  </defs>
+
+  <rect width="900" height="360" fill="#FAFAF7"/>
+  <!-- idle: holding a file -->
+  <g transform="translate(150 200)">
+    <use href="#tail"/><use href="#foot" x="-14" y="62"/><use href="#foot" x="18" y="62"/><use href="#body"/>
+    <use href="#file" x="16" y="2" transform="rotate(-8 30 18)"/>
+    <path d="M12 18 q10 6 16 -2" fill="none" stroke="#1D1D1F" stroke-width="4" stroke-linecap="round"/>
+    <use href="#head"/>
+  </g>
+  <!-- walking -->
+  <g transform="translate(450 200) rotate(4)">
+    <use href="#tail" transform="rotate(10)"/><use href="#foot" x="-22" y="60" transform="rotate(-14 -22 60)"/><use href="#foot" x="26" y="58" transform="rotate(16 26 58)"/><use href="#body"/>
+    <path d="M18 14 q14 4 18 16" fill="none" stroke="#1D1D1F" stroke-width="4" stroke-linecap="round"/>
+    <use href="#head"/>
+  </g>
+  <!-- wind-up for the kick -->
+  <g transform="translate(750 200) rotate(-10)">
+    <use href="#tail" transform="rotate(-12)"/><use href="#foot" x="-6" y="64"/><use href="#foot" x="-50" y="44" transform="rotate(-40 -50 44)"/><use href="#body"/>
+    <path d="M-10 12 q-16 4 -22 -10" fill="none" stroke="#1D1D1F" stroke-width="4" stroke-linecap="round"/>
+    <use href="#head"/>
+  </g>
+  <g font-family="-apple-system,Segoe UI,sans-serif" font-size="15" fill="#6b7280" text-anchor="middle">
+    <text x="150" y="330">idle</text><text x="450" y="330">walking</text><text x="750" y="330">winding up the kick</text></g>
+</svg>

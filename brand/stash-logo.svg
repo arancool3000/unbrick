@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Unbrick">
+  <title>Unbrick: Stash, smiling</title>
+  <defs><clipPath id="tile"><rect width="256" height="256" rx="60"/></clipPath></defs>
+  <rect width="256" height="256" rx="60" fill="#F3E3CC"/>
+  <g clip-path="url(#tile)" stroke="#1D1D1F" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <!-- tail rising behind the shoulder -->
+    <path d="M196 270 C250 220 262 140 226 104 C204 82 176 92 178 118 C180 136 200 136 204 124" fill="#C8692E"/>
+    <path d="M222 128 C228 150 222 176 208 198" fill="none" stroke="#E8955A" stroke-width="9"/>
+    <!-- shoulders and chest, cut off by the bottom of the tile -->
+    <path d="M44 270 C44 214 76 184 126 184 C176 184 208 214 208 270 Z" fill="#C8692E"/>
+    <path d="M90 270 C90 232 104 206 126 206 C148 206 162 232 162 270 Z" fill="#FBF3E6" stroke="none"/>
+    <!-- ears with tufts -->
+    <path d="M70 92 L62 40 L100 72 Z" fill="#C8692E"/>
+    <path d="M64 46 l-8 -16 M66 44 l2 -18 M70 46 l10 -14" stroke-width="5"/>
+    <path d="M152 72 L188 38 L184 92 Z" fill="#C8692E"/>
+    <path d="M186 44 l4 -18 M188 46 l12 -12 M184 44 l-6 -16" stroke-width="5"/>
+    <!-- head -->
+    <ellipse cx="126" cy="122" rx="70" ry="64" fill="#C8692E"/>
+    <ellipse cx="126" cy="146" rx="42" ry="30" fill="#FBF3E6" stroke="none"/>
+    <!-- headlamp -->
+    <path d="M64 92 Q126 52 188 92" fill="none" stroke-width="9"/>
+    <rect x="110" y="56" width="32" height="22" rx="6" fill="#FFD34D"/>
+    <!-- closed happy eyes -->
+    <path d="M92 116 q10 -12 20 0 M140 116 q10 -12 20 0" fill="none" stroke-width="7"/>
+    <!-- nose and big smile -->
+    <ellipse cx="126" cy="136" rx="8" ry="6" fill="#1D1D1F"/>
+    <path d="M104 150 q22 26 44 0" fill="#7A2E1A" stroke-width="6"/>
+    <path d="M116 160 q10 6 20 0" fill="#E66A6A" stroke="none"/>
+    <!-- cheeks -->
+    <circle cx="88" cy="140" r="9" fill="#E8955A" stroke="none"/><circle cx="164" cy="140" r="9" fill="#E8955A" stroke="none"/>
+  </g>
+</svg>

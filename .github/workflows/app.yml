@@ -52,15 +52,20 @@ jobs:
           cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
           cp -r Tools/Mac/clamav $S/Tools/Mac/
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           V=1.5.5
           for a in x86_64 aarch64; do
             curl -fsSL -o c.deb https://github.com/Cisco-Talos/clamav/releases/download/clamav-$V/clamav-$V.linux.$a.deb
             x=$(mktemp -d); dpkg-deb -x c.deb $x; mkdir -p $S/Tools/Linux/clamav-$a
-            cp -a $x/usr/local/bin $x/usr/local/lib $x/usr/local/etc $S/Tools/Linux/clamav-$a/; done
+            mkdir -p $S/Tools/Linux/clamav-$a/bin $S/Tools/Linux/clamav-$a/lib
+            cp -L $x/usr/local/bin/clamscan $x/usr/local/bin/freshclam $S/Tools/Linux/clamav-$a/bin/
+            cp -L $x/usr/local/lib/*.so.* $S/Tools/Linux/clamav-$a/lib/; cp -RL $x/usr/local/etc $S/Tools/Linux/clamav-$a/
+            ST=strip; [ $a = aarch64 ] && ST=aarch64-linux-gnu-strip
+            command -v $ST >/dev/null && for f in $S/Tools/Linux/clamav-$a/bin/* $S/Tools/Linux/clamav-$a/lib/*; do $ST --strip-unneeded $f || true; done; done
           curl -fsSL -o c.zip https://github.com/Cisco-Talos/clamav/releases/download/clamav-$V/clamav-$V.win.x64.zip
           unzip -q c.zip -d cw && mkdir -p $S/Tools/Windows/clamav && cp -r cw/*/* $S/Tools/Windows/clamav/
           curl -fsSL -o $S/Tools/Windows/7zr.exe https://www.7-zip.org/a/7zr.exe
-          sudo apt-get install -y -qq clamav-freshclam >/dev/null
+          sudo apt-get install -y -qq clamav-freshclam binutils-aarch64-linux-gnu >/dev/null
           mkdir -p $S/Tools/clamav-db
           printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$PWD/$S/Tools/clamav-db" > fc.conf
           sudo systemctl stop clamav-freshclam || true
