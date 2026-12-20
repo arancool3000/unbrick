@@ -6,7 +6,9 @@ A 16 GB USB stick that scans and repairs computers: Windows and Linux PCs, Raspb
 
 ## Start here
 
-Open **Start Here** for your system (`Start Here (Windows).bat`, `Start Here (Mac).command`, `Start Here (Linux and Pi).sh` in `ScanAndFix/`). The Repair Stick opens in your browser: a 10-second countdown, then it fixes everything safe by itself. Click **Stop, let me choose** for the full menu, with live progress for every tool. Without a screen or browser, the same tools run from a text menu.
+Unbrick is a real app, not a web page: open **Unbrick.exe** on Windows or **Unbrick.app** on a Mac, both at the top of the stick. It asks for admin rights the normal way (Windows' "Allow changes?" box, the Mac's password dialog), shows a 10-second countdown, then repairs everything safe by itself. Click **Let me choose** for every tool. On Linux and Raspberry Pi run `ScanAndFix/Start Here (Linux and Pi).sh`; without a screen it falls back to a text menu.
+
+The Mac app isn't signed by Apple yet, so the first time, right-click it and choose Open.
 
 ## What's on the stick
 

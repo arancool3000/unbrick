@@ -18,6 +18,9 @@ DL=downloads; mkdir -p "$DL"
 get() { local f="$DL/${2:-$(basename "$1")}"; [ -s "$f" ] || { echo "downloading $(basename "$f")"; curl -fL --retry 3 -o "$f" "$1"; }; }
 
 # ---- every size ----
+APP=v0.1.0   # the Unbrick app itself (built by .github/workflows/app.yml)
+get https://github.com/arancool3000/unbrick/releases/download/$APP/Unbrick.exe
+get https://github.com/arancool3000/unbrick/releases/download/$APP/Unbrick-Mac.zip
 get https://github.com/ventoy/Ventoy/releases/download/v$VENTOY/ventoy-$VENTOY-linux.tar.gz
 get https://github.com/ventoy/Ventoy/releases/download/v$VENTOY/ventoy-$VENTOY-windows.zip
 get https://www.hirensbootcd.org/files/HBCD_PE_x64.iso                                  # Windows rescue desktop (~3 GB)
@@ -67,6 +70,7 @@ cp "$DL/raspios_lite_arm64.img.xz" "$T/Pi/"
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do cp "$DL/llama-$LLAMA-bin-$b" "$T/AI/"; done
 cp "$DL"/qwen2.5-*.gguf "$T/AI/"
 rsync -a --exclude downloads --exclude .git ./ "$MNT/"
+cp "$DL/Unbrick.exe" "$MNT/"; (cd "$MNT" && unzip -q -o "$OLDPWD/$DL/Unbrick-Mac.zip")
 echo "$SIZE" > "$MNT/stick-size.txt"
 sync; umount "$MNT"
 echo "repair-stick ($SIZE GB) built on $DEV."
