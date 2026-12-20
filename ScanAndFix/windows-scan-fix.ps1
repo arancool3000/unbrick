@@ -49,6 +49,14 @@ Get-Service | Where-Object { $_.StartType -eq 'Automatic' -and $_.Status -ne 'Ru
 Say "`n[extra] Battery and network"
 powercfg /batteryreport /output "$Stick\Reports\$env:COMPUTERNAME-$Stamp-battery.html" 2>$null | Out-Null
 if (Test-Path "$Stick\Reports\$env:COMPUTERNAME-$Stamp-battery.html") { Say "  battery report saved to Reports" }
+try {
+  $design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
+  $full   = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
+  $cyc    = (Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1).CycleCount
+  if ($design -gt 0) { $h = [math]::Round(100 * $full / $design)
+    Say "  battery: $h% of its original capacity$(if($cyc){", $cyc charge cycles"})"
+    if ($h -lt 80 -or $cyc -gt 1000) { Say "  WARNING: the battery is worn. This laptop may shut down suddenly away from the charger. Plan a battery replacement." } }
+} catch { Say "  no battery (desktop PC)" }
 if (-not (Test-Connection 1.1.1.1 -Count 1 -Quiet -ErrorAction SilentlyContinue)) {
   Say "  no internet connection"
   if (Ask "  Reset the network settings (Winsock, DNS cache, IP)?") { netsh winsock reset | Out-Null; ipconfig /flushdns | Out-Null; ipconfig /release | Out-Null; ipconfig /renew | Out-Null; Say "  network reset (restart to finish)" } }

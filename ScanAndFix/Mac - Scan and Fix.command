@@ -33,7 +33,15 @@ CACHE=$(du -sh ~/Library/Caches 2>/dev/null | cut -f1); say_ "  app caches: $CAC
 if ask "  Clear app caches (safe; apps rebuild them)?"; then rm -rf ~/Library/Caches/* 2>/dev/null; say_ "  caches cleared"; fi
 
 say_ ""; say_ "[extra] Battery, network, hardware test"
-system_profiler SPPowerDataType 2>/dev/null | grep -E "Cycle Count|Condition|Maximum Capacity" | sed 's/^ */  /' | tee -a "$REPORT"
+BAT=$(system_profiler SPPowerDataType 2>/dev/null)
+if echo "$BAT" | grep -q "Cycle Count"; then
+  cyc=$(echo "$BAT" | awk -F: '/Cycle Count/{gsub(/ /,"",$2);print $2;exit}')
+  cond=$(echo "$BAT" | awk -F: '/Condition/{sub(/^ */,"",$2);print $2;exit}')
+  maxc=$(echo "$BAT" | awk -F: '/Maximum Capacity/{gsub(/[ %]/,"",$2);print $2;exit}')
+  say_ "  battery: ${maxc:-?}% of its original capacity, $cyc charge cycles, condition: ${cond:-unknown}"
+  if [ "${cond:-Normal}" != "Normal" ] || [ "${maxc:-100}" -lt 80 ] 2>/dev/null || [ "${cyc:-0}" -gt 1000 ] 2>/dev/null; then
+    say_ "  WARNING: the battery is worn. This laptop may shut down suddenly or not turn on away from the charger. Plan a battery replacement."; fi
+else say_ "  no battery (desktop Mac)"; fi
 if ping -c1 -t3 1.1.1.1 >/dev/null 2>&1; then say_ "  internet OK"; else say_ "  no internet connection"
   if ask "  Flush the DNS cache and renew the network address?"; then sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; sudo ipconfig set en0 DHCP 2>/dev/null; say_ "  network refreshed"; fi; fi
 say_ "  For a full hardware test: shut down, then hold the power button (Apple silicon) or D (Intel) at startup for Apple Diagnostics."

@@ -56,8 +56,10 @@ echo "Downloads for the $SIZE GB stick: $(du -sh "$DL" | cut -f1)"
 lsblk "$DEV"; read -r -p "EVERYTHING on $DEV will be erased. Type ERASE to continue: " ok; [ "$ok" = ERASE ] || exit 1
 
 tar -xzf "$DL/ventoy-$VENTOY-linux.tar.gz" -C "$DL"
-(cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I "$DEV")
-sleep 3; MNT=$(mktemp -d); mount "${DEV}1" "$MNT" 2>/dev/null || mount "${DEV}p1" "$MNT"
+# "yes" dies of a broken pipe when Ventoy stops reading; that is not a failure, so judge Ventoy by its own exit code
+(set +o pipefail; cd "$DL/ventoy-$VENTOY" && yes y | ./Ventoy2Disk.sh -I "$DEV"; exit ${PIPESTATUS[1]}) || { echo "Ventoy install failed"; exit 1; }
+sleep 3; MNT=$(mktemp -d); P1="${DEV}1"; [ -b "$P1" ] || P1="${DEV}p1"
+mount "$P1" "$MNT" 2>/dev/null || mount.exfat-fuse "$P1" "$MNT" || { echo "cannot open the stick (install exfat-fuse)"; exit 1; }
 cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d "$MNT/"
 [ -n "${WIN_ISO:-}" ] && [ -f "$WIN_ISO" ] && cp "$WIN_ISO" "$MNT/Windows-install.iso"
 T="$MNT/Tools"; mkdir -p "$T"/{Windows,Mac,Linux,Pi,AI,Drivers}
@@ -65,7 +67,7 @@ unzip -q -o "$DL/clamav-$CLAM.win.x64.zip" -d "$T/Windows/clamav-tmp" && mkdir -
 unzip -q -o "$DL/testdisk-7.2.win64.zip" -d "$T/Windows/testdisk"; cp "$DL/7zr.exe" "$T/Windows/"
 for a in x86_64 aarch64; do   # portable Linux/Pi scanners: unpack the official .deb, keep the scanner and its libraries
   x=$(mktemp -d); dpkg-deb -x "$DL/clamav-$CLAM.linux.$a.deb" "$x"; mkdir -p "$T/Linux/clamav-$a"
-  cp -a "$x/usr/local/bin" "$x/usr/local/lib" "$x/usr/local/etc" "$T/Linux/clamav-$a/"; rm -rf "$x"; done
+  cp -RL "$x/usr/local/bin" "$x/usr/local/lib" "$x/usr/local/etc" "$T/Linux/clamav-$a/"; rm -rf "$x"; done
 # (the Mac scanner is prepared on a Mac and kept in Tools/Mac/clamav, already slimmed to 62 MB)
 unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -o "$DL/platform-tools-latest-linux.zip" -d "$T/Linux/"; unzip -q -o "$DL/platform-tools-latest-darwin.zip" -d "$T/Mac/"
 unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"

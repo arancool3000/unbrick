@@ -100,6 +100,49 @@ def run(job, cmd, env, stdin, action=""):
     q.put("[[finished]]")
     JOBS[job].update(done=True, rc=rc); q.put(None)
 
+def drives():
+    """Every disk in plain words for the drive picker: what it is, its name, size, where it's plugged in."""
+    out = []
+    def gb(b):
+        b = float(b or 0); return f"{b/1e12:.1f} TB" if b >= 1e12 else (f"{b/1e9:.0f} GB" if b >= 1e9 else f"{b/1e6:.0f} MB")
+    try:
+        if OS == "Darwin":
+            import plistlib
+            pl = plistlib.loads(subprocess.run(["diskutil", "list", "-plist", "physical"], capture_output=True).stdout)
+            for d in pl.get("AllDisksAndPartitions", []):
+                dev = "/dev/" + d["DeviceIdentifier"]
+                info = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", dev], capture_output=True).stdout)
+                names = [p.get("VolumeName") for p in d.get("Partitions", []) if p.get("VolumeName")]
+                ext = not info.get("Internal", True)
+                out.append({"dev": dev, "name": ", ".join(names) or info.get("MediaName", "Unnamed"),
+                            "kind": ("SD card" if "SD" in info.get("MediaName", "") else "USB drive") if ext else "This computer's own disk",
+                            "size": gb(d.get("Size")), "model": info.get("MediaName", ""), "external": ext,
+                            "system": any(p.get("Content", "").startswith("Apple_APFS") and not ext for p in d.get("Partitions", []))})
+        elif OS == "Linux":
+            j = json.loads(subprocess.run(["lsblk", "-J", "-b", "-d", "-o", "NAME,SIZE,MODEL,TRAN,RM,TYPE,VENDOR"], capture_output=True, text=True).stdout)
+            root = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+            for d in j.get("blockdevices", []):
+                if d.get("type") != "disk": continue
+                dev = "/dev/" + d["name"]; ext = d.get("tran") == "usb" or str(d.get("rm")) in ("1", "True")
+                lab = subprocess.run(["lsblk", "-n", "-o", "LABEL", dev], capture_output=True, text=True).stdout.split()
+                out.append({"dev": dev, "name": ", ".join(lab) or (d.get("model") or "Unnamed").strip(),
+                            "kind": ("SD card" if d["name"].startswith("mmcblk") else "USB drive") if ext else "This computer's own disk",
+                            "size": gb(d.get("size")), "model": " ".join(filter(None, [(d.get("vendor") or "").strip(), (d.get("model") or "").strip()])),
+                            "external": ext, "system": root.startswith(dev)})
+        else:
+            ps = ("Get-Disk | ForEach-Object { $d=$_; [pscustomobject]@{n=$d.Number; size=$d.Size; model=$d.FriendlyName; bus=[string]$d.BusType; "
+                  "boot=$d.IsBoot; vols=((Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | "
+                  "ForEach-Object { if($_.FileSystemLabel){$_.FileSystemLabel}else{$_.DriveLetter} }) -join ', ')} } | ConvertTo-Json")
+            j = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout or "[]")
+            for d in (j if isinstance(j, list) else [j]):
+                ext = d.get("bus") in ("USB", "SD", "MMC")
+                out.append({"dev": f"\\\\.\\PhysicalDrive{d['n']}", "name": d.get("vols") or d.get("model") or "Unnamed",
+                            "kind": ("SD card" if d.get("bus") in ("SD", "MMC") else "USB drive") if ext else "This computer's own disk",
+                            "size": gb(d.get("size")), "model": d.get("model", ""), "external": ext, "system": bool(d.get("boot"))})
+    except Exception as ex:
+        out.append({"error": str(ex)})
+    return sorted(out, key=lambda d: (not d.get("external", False), d.get("dev", "")))
+
 def facts():
     """Real numbers about this computer for the overview screen. Anything that can't be read is left out."""
     import time, socket
@@ -147,6 +190,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/":
             html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             self.ok(html, "text/html; charset=utf-8")
+        elif u.path == "/drives":
+            self.ok(json.dumps(drives()))
         elif u.path == "/info":
             self.ok(json.dumps(facts()))
         elif u.path == "/logo.svg":

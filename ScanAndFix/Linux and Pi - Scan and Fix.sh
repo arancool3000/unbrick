@@ -27,6 +27,14 @@ if command -v vcgencmd >/dev/null; then
   say_ "  temperature: $(vcgencmd measure_temp)"
 else say_ "  not a Pi"; fi
 
+for b in /sys/class/power_supply/BAT*; do
+  [ -d "$b" ] || continue
+  full=$(cat $b/energy_full 2>/dev/null || cat $b/charge_full 2>/dev/null); des=$(cat $b/energy_full_design 2>/dev/null || cat $b/charge_full_design 2>/dev/null)
+  cyc=$(cat $b/cycle_count 2>/dev/null); [ -n "$full" ] && [ -n "$des" ] && [ "$des" -gt 0 ] && h=$((full*100/des)) || h=""
+  say_ "  battery $(basename $b): ${h:-?}% of its original capacity${cyc:+, $cyc charge cycles}"
+  [ -n "$h" ] && [ "$h" -lt 80 ] && say_ "  WARNING: the battery is worn. This laptop may shut down suddenly away from the charger. Plan a battery replacement."
+done
+
 say_ ""; say_ "[3/7] File system errors in the kernel log"
 dmesg 2>/dev/null | grep -i -E "ext4-fs error|i/o error|mmc.*(error|timeout)|corrupt" | tail -10 | sed 's/^/  /' | tee -a "$REPORT"
 # repair every damaged file system that isn't in use (the running system's own disk is checked at next boot)
