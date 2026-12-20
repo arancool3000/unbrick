@@ -141,6 +141,26 @@ def cmd_manifest(stick, args):
     return EXIT_OK
 
 
+def extras_owned(stick):
+    """Places the stick fills in for itself (ScanAndFix/components.json, fetched by finish-stick): files there that
+    the fingerprint list doesn't know are downloaded extras, each already checked against its own SHA-256 when it
+    arrived, so they are not reported as "added". A file the list does know is still compared as usual."""
+    files, dirs = set(), []
+    try:
+        with open(os.path.join(stick, "ScanAndFix", "components.json"), encoding="utf-8") as f: comps = json.load(f).get("components") or []
+    except (OSError, ValueError, AttributeError):
+        return files, dirs
+    for c in comps:
+        for x in (c.get("files") or []) if isinstance(c, dict) else []:
+            if not isinstance(x, dict): continue
+            if x.get("unpack") == "zip" and isinstance(x.get("into"), str) and x["into"].count("/") >= 2 and safe_rel(x["into"] + "/x"):
+                dirs.append(x["into"] + "/")
+            elif isinstance(x.get("save_as"), str) and x["save_as"] and ".." not in x["save_as"]:
+                files.add(x["save_as"]); files.add(x["save_as"] + ".pieces.txt")
+                files.update(f"{x['save_as']}.{i:03d}" for i in range(1, 100))
+    return files, dirs
+
+
 def compare(stick, expected, only=None):
     """-> (altered, gone, unexpected, unreadable), each a sorted list of paths."""
     def wanted(r): return not only or r.split("/")[0] in only
@@ -153,7 +173,8 @@ def compare(stick, expected, only=None):
         try:
             if sha256(p) != h: altered.append(r)
         except OSError: unreadable.append(r)
-    unexpected = sorted(have - set(exp))
+    owned_files, owned_dirs = extras_owned(stick)
+    unexpected = sorted(r for r in have - set(exp) if r not in owned_files and not any(r.startswith(d) for d in owned_dirs))
     return altered, gone, unexpected, unreadable
 
 
