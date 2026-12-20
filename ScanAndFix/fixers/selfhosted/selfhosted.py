@@ -17,7 +17,7 @@ Safety: every change goes through safetynet.py first (backup + undo log); nothin
 Quarantine/ with a RESTORE.txt. Databases' own files are never modified. MODE=scan changes nothing.
 Output: plain-English lines only. "FIXED:" = repaired now, "PROBLEM:" = still needs attention.
 """
-import os, sys, re, json, time, glob, shutil, socket, struct, subprocess, hashlib, stat, threading, random, calendar
+import os, sys, re, json, time, glob, shutil, socket, struct, subprocess, hashlib, stat, threading, random, calendar, shlex
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -40,7 +40,11 @@ PROTECTED_UNITS = re.compile(r"^(ssh|sshd|dbus|systemd-(?!journald)|mysql|mariad
 
 # ----------------------------------------------------------------- output
 def out(s=""):
-    print(s, flush=True)
+    try:
+        print(s, flush=True)
+    except UnicodeEncodeError:        # a file name with bytes the terminal can't show: show them escaped
+        enc = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(str(s).encode(enc, "backslashreplace").decode(enc, "replace"), flush=True)
 
 
 def ok(area, msg):
@@ -151,7 +155,7 @@ EXPLAIN = [
     (r"OOMKilled|out of memory|Killed process|Cannot allocate memory", "it ran out of memory"),
     (r"No space left on device|disk full|ENOSPC|errno: 28|Disk is full", "the disk is full"),
     (r"address already in use|bind\(\) .* failed|EADDRINUSE|Bind on TCP/IP port|could not bind", "another program is already using its network port"),
-    (r"permission denied|EACCES|Operation not permitted|errno: 13|invalid permissions|wrong ownership|group or world access", "it isn't allowed to read or write a file or folder it needs (wrong owner or permissions)"),
+    (r"permission denied|EACCES|Operation not permitted|errno: 13|error number 13|Errcode: 13|invalid permissions|wrong ownership|group or world access", "it isn't allowed to read or write a file or folder it needs (wrong owner or permissions)"),
     (r"no such file or directory|ENOENT|not found|cannot find", "a file, folder or program it needs is missing"),
     (r"connection refused|ECONNREFUSED|could not connect|Can't connect|getaddrinfo|Name or service not known|Temporary failure in name resolution",
      "it can't reach something it depends on (a database, another service, or the internet)"),
@@ -163,6 +167,8 @@ EXPLAIN = [
 
 
 def explain(text):
+    # systemd's own notices are not the program's error (Ubuntu's mariadb unit always prints this one)
+    text = re.sub(r"(?m)^.*Referenced but unset environment variable.*$", "", text or "")
     for pat, why in EXPLAIN:
         if re.search(pat, text or "", re.I):
             return why
@@ -598,7 +604,7 @@ def check_disk():
                     continue
                 for fn in files:
                     p = os.path.join(d, fn)
-                    if root in ("/opt", "/srv", "/var/www") and not re.search(r"\.log(\.\d+)?$|/logs?/", p):
+                    if root in ("/opt", "/srv", "/var/www") and not looks_like_log(p, fn):
                         continue
                     if root == "/var/lib/docker/containers" and not fn.endswith("-json.log"):
                         continue
@@ -606,8 +612,10 @@ def check_disk():
                         st = os.lstat(p)
                     except Exception:
                         continue
-                    if stat.S_ISREG(st.st_mode) and st.st_size >= limit and st.st_dev == dev and not is_db_path(p):
-                        logs.append((st.st_size, p))
+                    used = min(st.st_size, st.st_blocks * 512)      # a sparse file (lastlog) frees nothing
+                    if stat.S_ISREG(st.st_mode) and used >= limit and st.st_dev == dev and not is_db_path(p) \
+                            and used >= st.st_size // 2 and looks_like_text(p, fn):
+                        logs.append((used, p))
         logs.sort(reverse=True)
         for sz, p in logs[:15]:
             rotated = bool(re.search(r"\.(\d+|old|gz|xz|bz2|zst)$|-\d{8}$", p))
@@ -659,6 +667,32 @@ def check_disk():
             out("  %s: %s now has %s free (was %s)" % (A, mp, mb(free2), mb(before)))
         if pct2 >= 95:
             problem(A, "%s is still %d%% full" % (mp, pct2))
+
+
+LOG_NAME = re.compile(r"\.(log|out|err)(\.\d+)?(\.(gz|xz|bz2|zst))?$|\.log[.-]\d{8}(\.(gz|xz|bz2|zst))?$|^(catalina|nohup)\.out", re.I)
+NOT_LOG = re.compile(r"\.(mp4|mkv|mov|avi|m4v|webm|mp3|flac|m4a|wav|ogg|jpe?g|png|gif|heic|webp|tiff?|raw|cr2|nef|pdf|docx?|xlsx?|pptx?|"
+                     r"odt|ods|zip|7z|rar|tar|tgz|iso|img|qcow2|vmdk|vdi|bak|dump|sql|bin|exe|dmg|apk|pst|ost|mbox|kdbx)$", re.I)
+
+
+def looks_like_log(p, fn):
+    """In app and web folders only files named like logs count (a video in a folder called 'logs' is not a log)."""
+    return bool(LOG_NAME.search(fn)) or (bool(re.search(r"/logs?/", p)) and not NOT_LOG.search(fn) and looks_like_text(p, fn))
+
+
+def looks_like_text(p, fn):
+    """Logs are text (or compressed text). Anything with zero bytes near its start is some other kind of file."""
+    if fn.endswith((".gz", ".xz", ".bz2", ".zst")) or "/var/log/journal" in p:
+        return True
+    if NOT_LOG.search(fn) and not LOG_NAME.search(fn):
+        return False
+    if fn in ("wtmp", "btmp", "lastlog", "faillog") or fn.startswith(("wtmp", "btmp")):
+        return True                       # binary login records: real logs, safe to move compressed
+    try:
+        with open(p, "rb") as f:
+            head = f.read(8192)
+        return b"\0" not in head
+    except Exception:
+        return False
 
 
 def dir_size(d):
@@ -764,10 +798,16 @@ def web_error_line(text):
 def web_locate(text, w):
     """The config file the error is in. For errors about a missing file (a certificate, an include) it is the
     config file that names that path."""
-    pats = [(r" in (/[^\s:\"]+):(\d+)", 1), (r"line (\d+) of (/[^\s:]+)", 2), (r"(/[^\s:\"',]+):(\d+)", 1)]
+    # a site whose file was deleted (the sites-enabled link points nowhere): that link is the broken part,
+    # not the main config that includes it
+    m = re.search(r'open\(\) "(/[^"]+)" failed \(2:', text)
+    if m and os.path.islink(m.group(1)) and not os.path.exists(m.group(1)) and m.group(1).startswith(w["root"]):
+        return m.group(1)
+    pats = [(r" in (/[^\s:\"]+):(\d+)", 1), (r" in (/[^\":]+?):(\d+)\s*$", 1), (r"line (\d+) of (/[^:]+?):?\s*$", 2),
+            (r"line (\d+) of (/[^\s:]+)", 2), (r"(/[^\s:\"',]+):(\d+)", 1)]
     for pat, g in pats:
-        m = re.search(pat, text)
-        if m and not m.group(g).endswith((".pem", ".crt", ".key")):
+        m = re.search(pat, text, re.M)
+        if m and not m.group(g).endswith((".pem", ".crt", ".key")) and os.path.lexists(m.group(g)):
             return m.group(g)
     m = re.search(r'(?:open\(\) |load certificate(?: key)? |Could not open configuration file |SSLCertificate\w* \S+ )"?(/[^"\s:]+)"?', text)
     if m:
@@ -1290,12 +1330,17 @@ def previous_image(eng, c, db):
     curc = next((tsecs(i.get("Created")) for i in imgs if i.get("Id") == cur), 0)
     best = None
     for i in imgs:
-        names = [re.sub(r"(@sha256:.*|:[^/:]+)$", "", x) for x in (i.get("RepoTags") or []) + (i.get("RepoDigests") or [])]
+        # only an untagged image that came from the same repository: what this tag pointed to before the update.
+        # An image that still has a tag of its own (myapp:1 when myapp:2 crashes, a database's older major
+        # version, or one kept as ...:unbrick-crashing-...) is a different version line, never picked by itself.
+        if [t for t in (i.get("RepoTags") or []) if not t.startswith("<none>")]:
+            continue
+        names = [re.sub(r"(@sha256:.*|:[^/:]+)$", "", x) for x in (i.get("RepoDigests") or [])]
         if i.get("Id") != cur and repo and (repo in names or "docker.io/library/" + repo in names) and 0 < tsecs(i.get("Created")) < curc:
             if not best or tsecs(i.get("Created")) > tsecs(best.get("Created")):
                 best = i
     if best:
-        return best["Id"], "the older %s image still on this computer (from %s)" % (repo, (best.get("Created") or "")[:10])
+        return best["Id"], "the %s image it used before the update, still on this computer (from %s)" % (ref, (best.get("Created") or "")[:10])
     return None, None
 
 
@@ -1418,6 +1463,8 @@ def check_containers():
                 NET.take_back(tag_id)
                 problem(A, "%s crashes on the previous image too, so it was put back on the new one. The fault is likely in its "
                            "settings or data, not the image." % n)
+        if not loops:
+            ok(A, "%d container(s), none stuck restarting" % len(cs))
         check_compose(eng, handled_projects, loops)
 
 
@@ -1507,6 +1554,28 @@ def sqlite_files(budget=25, limit=300):
     return res
 
 
+RECOVERED = re.compile(r"\.recovered-\d{8}-\d{6}$")
+
+
+def scratch_name(p):
+    """Copies kept in Unbrick's own folder carry a tag of the folder they belong to: two apps' data.db never mix."""
+    return "%s.%s" % (os.path.basename(p), hashlib.sha256(os.path.dirname(os.path.abspath(p)).encode("utf-8", "surrogateescape")).hexdigest()[:10])
+
+
+def recovered_copies(p):
+    c = glob.glob(glob.escape(p) + ".recovered-*") + glob.glob(os.path.join(glob.escape(os.path.join(sn.STATE, "tmp")), glob.escape(scratch_name(p)) + ".recovered-*"))
+    return sorted((x for x in c if RECOVERED.search(x)), key=lambda x: x[-15:])
+
+
+def dir_writable(d):
+    try:
+        if os.statvfs(d).f_flag & getattr(os, "ST_RDONLY", 1):
+            return False
+    except Exception:
+        return False
+    return os.access(d, os.W_OK)
+
+
 def scratch_dir(need):
     for d in (os.path.join(sn.STATE, "tmp"), os.path.join(STICK or "/nonexistent", "Quarantine", ".selfhosted-tmp")):
         try:
@@ -1566,16 +1635,27 @@ def sqlite_recover(path):
     import sqlite3
     stamp = time.strftime("%Y%m%d-%H%M%S")
     d = os.path.dirname(path)
-    if free_bytes(d) < os.path.getsize(path) * 2 + 50 * 2**20:
-        d = scratch_dir(os.path.getsize(path))
+    if not dir_writable(d) or free_bytes(d) < os.path.getsize(path) * 2 + 50 * 2**20:
+        d = scratch_dir(os.path.getsize(path))       # read-only or full: make it in Unbrick's own folder instead
         if not d:
             return None, "no room for a repaired copy"
-    new = os.path.join(d, os.path.basename(path) + ".recovered-%s" % stamp)
-    work = new + ".work"
-    shutil.copy2(path, work)
-    for s in ("-wal",):
-        if os.path.exists(path + s):
-            shutil.copy2(path + s, work + s)
+    name = os.path.basename(path) if d == os.path.dirname(path) else scratch_name(path)
+    final = os.path.join(d, name + ".recovered-%s" % stamp)
+    new = final + ".partial"               # only gets its real name once it is complete and checked
+    work = final + ".work"
+    try:
+        shutil.copy2(path, work)
+        for s in ("-wal",):
+            if os.path.exists(path + s):
+                shutil.copy2(path + s, work + s)
+    except Exception as ex:
+        log("sqlite recover copy failed", repr(ex))
+        for s in ("", "-wal"):
+            try:
+                os.unlink(work + s)
+            except Exception:
+                pass
+        return None, "no room (or no permission) for a working copy"
     try:
         cli = which("sqlite3")
         okcli = False
@@ -1624,16 +1704,21 @@ def sqlite_recover(path):
         con.close()
         st = os.stat(path)
         sn._copy_meta(st, new)
-        return (new, rows) if good else (None, "the rescued copy wasn't clean either")
+        if not good:
+            os.replace(new, final + "-incomplete")
+            return None, "the rescued copy wasn't clean either (what was read is kept at %s-incomplete)" % final
+        os.replace(new, final)
+        return final, rows
     except Exception as ex:
         log("sqlite recover failed", repr(ex))
         return None, "the file is too damaged to read"
     finally:
         for s in ("", "-wal", "-shm", "-journal"):
-            try:
-                os.unlink(work + s)
-            except Exception:
-                pass
+            for f in (work + s, new + s):         # our own scratch files, never the person's
+                try:
+                    os.unlink(f)
+                except Exception:
+                    pass
 
 
 def check_sqlite():
@@ -1649,8 +1734,7 @@ def check_sqlite():
         bad += 1
         log("sqlite damage detail", (detail or "")[:300])
         out("  %s: %s is damaged (SQLite's own check found broken pages)" % (A, p))
-        prev = [c for c in glob.glob(glob.escape(p) + ".recovered-*") + glob.glob(os.path.join(sn.STATE, "tmp", os.path.basename(p) + ".recovered-*"))
-                if not c.endswith(".work") and os.path.getmtime(c) >= os.path.getmtime(p)]
+        prev = [c for c in recovered_copies(p) if os.path.getmtime(c) >= os.path.getmtime(p)]
         if prev:
             problem(A, "%s is damaged. A repaired copy made earlier is at %s (the original is untouched)." % (p, sorted(prev)[-1]))
             tip("stop the app that uses it, then switch with: sudo python3 %s sqlite-swap %s" % (os.path.abspath(__file__), p))
@@ -1670,11 +1754,16 @@ def check_sqlite():
 
 
 def sqlite_swap(db):
-    cands = sorted(glob.glob(glob.escape(db) + ".recovered-*") + glob.glob(os.path.join(sn.STATE, "tmp", os.path.basename(db) + ".recovered-*")))
-    cands = [c for c in cands if not c.endswith(".work")]
+    if not os.path.isfile(db):
+        return ["There is no file at %s. Nothing was changed." % db]
+    cands = recovered_copies(db)
     if not cands:
         return ["There is no repaired copy of %s. Run the check first." % db]
     new = cands[-1]
+    if file_sha(new) == file_sha(db):
+        return ["%s is already the repaired copy. Nothing was changed." % db]
+    if not dir_writable(os.path.dirname(db)):
+        return ["%s is on a disk that can't be written to (read-only). Nothing was changed." % db]
     lines = []
     for s in ("-wal", "-shm", "-journal"):
         if os.path.exists(db + s):
@@ -1688,6 +1777,17 @@ def sqlite_swap(db):
     lines.append("Switched %s to its repaired copy. The damaged original is in Quarantine (%s)." % (db, q))
     lines.append("Undo: sudo python3 %s undo" % os.path.abspath(__file__))
     return lines
+
+
+def file_sha(p):
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(4 * 2**20), b""):
+                h.update(b)
+    except Exception:
+        return None
+    return h.hexdigest()
 
 
 DB_GUIDE = {
@@ -1820,7 +1920,7 @@ def fix_mysql(u):
         for f in glob.glob("/run/mysqld/*.sock") + glob.glob("/run/mysqld/*.pid") + glob.glob("/var/run/mysqld/*") + \
                 glob.glob(datadir + "/*.pid") + ["/tmp/mysql.sock"]:
             if os.path.exists(f) and (f.endswith(".sock") or stale_pid(f, r"mysqld|mariadbd")):
-                if NET.quarantine(f, "stale lock/socket file left by a database that isn't running"):
+                if NET.quarantine(f, "stale lock/socket file left by a database that isn't running", regenerated=True):
                     did.append("moved away the stale file %s" % f)
     if re.search(r"Bind on TCP/IP port|Address already in use", logs):
         n, pid = port_owner(3306)
@@ -1860,10 +1960,10 @@ def fix_postgres(c):
     pidf = os.path.join(dd, "postmaster.pid")
     if os.path.exists(pidf) and stale_pid(pidf, r"postgres|postmaster"):
         if ask("A leftover lock file (postmaster.pid) from a crash stops it. Move it away?"):
-            if NET.quarantine(pidf, "stale PostgreSQL lock file (the process it names isn't PostgreSQL)"):
+            if NET.quarantine(pidf, "stale PostgreSQL lock file (the process it names isn't PostgreSQL)", regenerated=True):
                 did.append("moved away a stale lock file")
     for lk in glob.glob("/var/run/postgresql/.s.PGSQL.*.lock") + glob.glob("/tmp/.s.PGSQL.*.lock"):
-        if stale_pid(lk, r"postgres|postmaster") and NET.quarantine(lk, "stale PostgreSQL socket lock"):
+        if stale_pid(lk, r"postgres|postmaster") and NET.quarantine(lk, "stale PostgreSQL socket lock", regenerated=True):
             did.append("moved away a stale socket lock")
     try:
         st = os.stat(dd)
@@ -1936,25 +2036,35 @@ def git_repos(budget=15):
     return res
 
 
-def git(repo, *a, user=None, timeout=60):
-    return run(["git", "-c", "safe.directory=" + repo, "-C", repo] + list(a), user=user, timeout=timeout)
+def git(repo, *a, user=None, timeout=60, action=None):
+    # action names Unbrick's own HEAD moves in the reflog ("unbrick-rollback: moving to ..."), so a later run
+    # can tell them from a person's pull and never goes back and forth
+    pre = ["env", "GIT_REFLOG_ACTION=" + action] if action else []
+    return run(pre + ["git", "-c", "safe.directory=" + repo, "-C", repo] + list(a), user=user, timeout=timeout)
 
 
 def last_move(repo, user):
-    """(when, subject, new_sha, previous_sha) of the newest HEAD move that came from outside (pull, merge, reset...)."""
-    rc, o = git(repo, "log", "-g", "-n", "2", "--date=unix", "--format=%H|%gd|%gs", user=user)
-    ls = o.splitlines()
-    if rc != 0 or len(ls) < 2:
-        return None
-    try:
-        new, gd, subj = ls[0].split("|", 2)
-        prev = ls[1].split("|", 2)[0]
-        when = int(re.search(r"\{(\d+)\}", gd).group(1))
-    except Exception:
-        return None
-    if not re.match(r"(pull|merge|reset|rebase|checkout|cherry-pick)", subj) or new == prev:
-        return None
-    return when, subj, new, prev
+    """(when, subject, new_sha, previous_sha) of the newest HEAD move that came from outside (pull, merge, reset...).
+    Reflog lines that don't move HEAD (git stash writes 'reset: moving to HEAD') are passed over; if one of them
+    is Unbrick's own, the move counts as Unbrick's."""
+    rc, o = git(repo, "log", "-g", "-n", "40", "--date=unix", "--format=%H|%gd|%gs", user=user)
+    ent = []
+    for l in o.splitlines() if rc == 0 else []:
+        try:
+            sha, gd, subj = l.split("|", 2)
+            ent.append((sha, int(re.search(r"\{(\d+)\}", gd).group(1)), subj))
+        except Exception:
+            continue
+    ours = False
+    for k in range(len(ent) - 1):
+        new, when, subj = ent[k]
+        if new == ent[k + 1][0]:
+            ours = ours or subj.startswith("unbrick-")
+            continue
+        if not re.match(r"(pull|merge|reset|rebase|checkout|cherry-pick|unbrick-)", subj):
+            return None
+        return when, ("unbrick-" + subj if ours and not subj.startswith("unbrick-") else subj), new, ent[k + 1][0]
+    return None
 
 
 def apps_for(repo):
@@ -1990,6 +2100,17 @@ def check_git(only=None):
         when, subj, new, prev = mv
         if not only and time.time() - when > 2 * 86400:
             continue
+        rc, refs = git(repo, "for-each-ref", "--format=%(objectname)", "refs/unbrick/", user=user)
+        tried = set(refs.split()) if rc == 0 else set()
+        if subj.startswith("unbrick-") or new in tried:
+            # the last move was Unbrick's own rollback (or its taking-back), or the version Unbrick already rolled
+            # back from came back: don't go back and forth on every run
+            if only:
+                out("  %s: %s was last moved by Unbrick itself; to return to the newer version use: selfhosted.py undo" % (A, repo))
+            elif apps_for(repo):
+                problem(A, "%s is failing, and Unbrick already tried going back from this version; the fault is elsewhere "
+                           "(settings, data, or something it depends on)" % repo)
+            continue
         apps = apps_for(repo)
         if not apps and not only:
             continue
@@ -2001,19 +2122,7 @@ def check_git(only=None):
         stamp = time.strftime("%Y%m%d%H%M%S")
         git(repo, "update-ref", "refs/unbrick/before-rollback-%s" % stamp, new, user=user)
         rc, st = git(repo, "status", "--porcelain", "--untracked-files=no", user=user)
-        stashed = False
-        if st.strip():
-            rc, o = git(repo, "stash", "push", "-m", "Unbrick: local changes saved before rollback %s" % stamp, user=user)
-            stashed = rc == 0
-            if not stashed:
-                problem(A, "%s has local changes that couldn't be saved, so it was left alone" % repo)
-                continue
-        rc, o = git(repo, "reset", "--keep", prev, user=user)
-        if rc != 0:
-            if stashed:
-                git(repo, "stash", "pop", user=user)
-            problem(A, "%s couldn't be rolled back (files in the way); nothing was changed" % repo)
-            continue
+        dirty = bool(st.strip())
         after = []
         for kind, x in apps:
             if kind == "compose":
@@ -2021,8 +2130,24 @@ def check_git(only=None):
                 cc, ca = compose_cmd(eng), compose_args(c)
                 if cc and ca:
                     after.append(cc + ca + ["up", "-d", "--build"])
-        gid = NET.record("git", "rolled %s back from %s to %s" % (repo, new[:8], prev[:8]), repo=repo, user=user, stashed=stashed,
-                   **{"from": new, "to": prev, "after": after})
+        # written down first, so a power cut in the middle can still be undone (undo pops only this stash)
+        gid = NET.record("git", "rolled %s back from %s to %s" % (repo, new[:8], prev[:8]), repo=repo, user=user, stashed=dirty,
+                         stamp=stamp, **{"from": new, "to": prev, "after": after})
+        stashed = False
+        if dirty:
+            rc, o = git(repo, "stash", "push", "-m", "Unbrick: local changes saved before rollback %s" % stamp, user=user)
+            stashed = rc == 0
+            if not stashed:
+                NET.cancel(gid)
+                problem(A, "%s has local changes that couldn't be saved, so it was left alone" % repo)
+                continue
+        rc, o = git(repo, "reset", "--keep", prev, user=user, action="unbrick-rollback")
+        if rc != 0:
+            if stashed:
+                git(repo, "stash", "pop", user=user)
+            NET.cancel(gid)
+            problem(A, "%s couldn't be rolled back (files in the way); nothing was changed" % repo)
+            continue
         good = True
         for kind, x in apps:
             if kind == "unit":
@@ -2105,10 +2230,10 @@ def check_cron():
     # files cron silently ignores
     for f, sysfmt in crontab_files():
         try:
-            st = os.lstat(f)
+            st = os.stat(f)            # a symlinked cron file: cron judges (and we change) the file it points to
         except Exception:
             continue
-        data = read(f, binary=True) or b""
+        real = os.path.realpath(f)
         if f.startswith("/etc/cron.d/") and os.path.exists("/etc/debian_version") and (not re.match(r"^[A-Za-z0-9_-]+$", os.path.basename(f))) and not re.search(r"\.(dpkg|ucf|rpm)", f) \
                 and os.path.basename(f) != ".placeholder":
             issues += 1
@@ -2117,40 +2242,45 @@ def check_cron():
         if sysfmt and (st.st_uid != 0 or stat.S_IMODE(st.st_mode) & 0o022):
             issues += 1
             if ask("Cron ignores %s because other accounts could change it. Make it root-only (owner root, mode 644)?" % f):
-                NET.record("mode", "made %s writable by root only" % f, path=f, mode=stat.S_IMODE(st.st_mode))
+                NET.record("mode", "made %s writable by root only" % real, path=real, mode=stat.S_IMODE(st.st_mode))
                 if st.st_uid != 0:
-                    NET.record("owner", "gave %s to root" % f, top=f, items=[(f, st.st_uid, st.st_gid)])
-                    os.chown(f, 0, 0)
-                os.chmod(f, 0o644)
+                    NET.record("owner", "gave %s to root" % real, top=real, items=[(real, st.st_uid, st.st_gid)])
+                    os.chown(real, 0, 0)
+                os.chmod(real, 0o644)
                 fixed(A, "%s will run again (cron skipped it because it wasn't root-only)" % f)
             else:
                 problem(A, "cron skips %s (not root-only)" % f)
+        data = read(real, binary=True) or b""
         if data and not data.endswith(b"\n"):
             issues += 1
             if ask("The last line of %s has no line ending, so cron never runs it. Add one?" % f):
-                NET.backup_file(f, "added the missing line ending at the end of %s" % f)
-                write_over(f, data + b"\n")
+                NET.backup_file(real, "added the missing line ending at the end of %s" % f)
+                write_over(real, data + b"\n")
                 if not sysfmt:
                     run(["touch", "/var/spool/cron/crontabs"])
                 fixed(A, "the last job in %s will run now (it had no line ending)" % f)
             else:
                 problem(A, "the last line of %s never runs (no line ending)" % f)
+        data = read(real, binary=True) or b""          # read again: the fix above may have changed it
         if b"\r\n" in data:
             issues += 1
             if ask("%s has Windows line endings, which break its jobs. Convert it?" % f):
-                NET.backup_file(f, "converted %s to Linux line endings" % f)
-                write_over(f, data.replace(b"\r\n", b"\n"))
+                NET.backup_file(real, "converted %s to Linux line endings" % f)
+                write_over(real, data.replace(b"\r\n", b"\n"))
                 fixed(A, "%s had Windows line endings; converted" % f)
             else:
                 problem(A, "%s has Windows line endings" % f)
     # the scripts the jobs run
     seen = set()
     for j in jobs:
-        cmd = re.sub(r"^(cd\s+\S+\s*(&&|;)\s*)", "", j["cmd"])
-        first = cmd.split()[0] if cmd.split() else ""
-        first = first.strip("\"'")
-        if first in ("bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "python3", "/usr/bin/python3", "python", "perl", "php") and len(cmd.split()) > 1:
-            script, direct = cmd.split()[1].strip("\"'"), False
+        cmd = re.sub(r"^(cd\s+\S+\s*(&&|;)\s*)", "", j["cmd"]).split("%")[0]
+        try:
+            words = shlex.split(cmd)            # "/opt/my app/run.sh" is one path, not two
+        except ValueError:
+            words = [w.strip("\"'") for w in cmd.split()]
+        first = words[0] if words else ""
+        if first in ("bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "python3", "/usr/bin/python3", "python", "perl", "php") and len(words) > 1:
+            script, direct = words[1], False
         else:
             script, direct = first, True
         if not script.startswith("/") or script in seen or "$" in script or "*" in script:
@@ -2175,8 +2305,9 @@ def check_cron():
         if b"\r\n" in head and not head.startswith(b"\x7fELF"):
             issues += 1
             if ask("%s has Windows line endings (it fails with 'bad interpreter'). Convert it?" % script):
-                NET.backup_file(script, "converted %s to Linux line endings" % script)
-                write_over(script, (read(script, binary=True) or b"").replace(b"\r\n", b"\n"))
+                real = os.path.realpath(script)     # fix the file a symlink points to, and keep the link
+                NET.backup_file(real, "converted %s to Linux line endings" % real)
+                write_over(real, (read(real, binary=True) or b"").replace(b"\r\n", b"\n"))
                 fixed(A, "%s had Windows line endings, which made its cron job fail; converted" % script)
             else:
                 problem(A, "%s has Windows line endings" % script)
@@ -2404,6 +2535,10 @@ def main(argv):
         elif a in ("-h", "--help"):
             print(__doc__)
             return 0
+        else:
+            # a mistyped option (--modee scan) must never quietly run the automatic fixes
+            out("Unknown option %s. Nothing was changed. See: selfhosted.py --help" % a)
+            return 1
     if MODE not in ("auto", "ask", "scan"):
         MODE = "ask"
     if STICK is None:
@@ -2416,7 +2551,22 @@ def main(argv):
     if os.geteuid() != 0:
         out("The self-hosted server check needs administrator rights: run it with sudo.")
         return 1
-    lk = lock()
+    why = state_unwritable()
+    if why:
+        if cmd not in ("check", "fix", "scan") and not (cmd == "undo" and args[:1] == ["--list"]):
+            out("Nothing can be changed or undone right now: %s." % why)
+            return 1
+        if cmd in ("check", "fix", "scan"):
+            out("  PROBLEM: System disk: %s. Checking only; nothing will be changed until it can be written again." % why)
+            if "read-only" in why:
+                tip("a disk that turns read-only by itself is usually failing (on a Raspberry Pi: the SD card). "
+                    "Copy your data off it first, then check it with fsck from the Unbrick stick.")
+            COUNT["problem"] += 1
+            MODE = "scan"
+            use_temp_state()
+        lk = True
+    else:
+        lk = lock()
     if not lk:
         out("Another self-hosted check is already running. Try again when it has finished.")
         return 1
@@ -2464,18 +2614,68 @@ def main(argv):
     if COUNT["fixed"] or COUNT["problem"]:
         out("  Self-hosted check: %d fixed, %d still need attention." % (COUNT["fixed"], COUNT["problem"]))
     if NET.real_changes > 0:
-        out("  Every change was backed up. Undo all of this run: sudo python3 %s undo" % tool)
+        out("  Every change was backed up. Undo all of this run: sudo python3 %s undo %s" % (tool, NET.run))
     return 0
+
+
+def state_unwritable():
+    """Why Unbrick's own folder (undo log, backups) can't be written, or None when it can."""
+    import errno
+    try:
+        os.makedirs(sn.STATE, exist_ok=True)
+        t = os.path.join(sn.STATE, ".w")
+        with open(t, "a"):
+            pass
+        os.unlink(t)
+        return None
+    except OSError as ex:
+        if ex.errno == errno.EROFS:
+            return "the system disk is read-only (%s can't be written)" % sn.STATE
+        if ex.errno == errno.ENOSPC:
+            return "the system disk is completely full (not even the undo log fits)"
+        return "%s can't be written (%s)" % (sn.STATE, os.strerror(ex.errno or 0) or "error")
+
+
+def use_temp_state():
+    """Scan-only run on a read-only system: keep this run's notes in memory-backed /run (or the stick)."""
+    global SNAPROOT, IMAGES
+    import tempfile
+    for base in ("/run", "/dev/shm", os.path.join(STICK or "/nonexistent", "Quarantine"), "/tmp"):
+        try:
+            d = tempfile.mkdtemp(prefix="unbrick-selfhosted-", dir=base)
+            break
+        except Exception:
+            continue
+    else:
+        d = "/nonexistent-unbrick-state"
+    sn.set_state(d)
+    SNAPROOT = os.path.join(d, "snapshots")
+    IMAGES = os.path.join(d, "images.json")
+
+
+def _stopped_note():
+    if NET is not None and getattr(NET, "real_changes", 0) > 0:
+        return " What it changed before stopping is in the undo log: sudo python3 %s undo %s" % (os.path.abspath(__file__), NET.run)
+    return " Nothing was changed."
+
+
+def _on_term(*_):
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":
     try:
+        import signal
+        signal.signal(signal.SIGTERM, _on_term)       # the GUI stopping us: same tidy message as Ctrl-C
+    except Exception:
+        pass
+    try:
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:
-        out("Stopped.")
+        out("Stopped." + _stopped_note())
         sys.exit(130)
     except Exception:
         import traceback
         log("fatal", traceback.format_exc())
-        out("The self-hosted check stopped unexpectedly (details in %s). Nothing half-done was left behind." % sn.LOG)
+        out("The self-hosted check stopped unexpectedly (details in %s).%s" % (sn.LOG, _stopped_note()))
         sys.exit(1)

@@ -8,6 +8,7 @@ and repairs them by itself, with a way back for every change.
 sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py            # find and fix (automatic)
 sudo MODE=scan python3 ScanAndFix/fixers/selfhosted/selfhosted.py  # only look, change nothing
 sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py undo       # put back everything the last run changed
+sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py undo RUN   # an earlier run, by the name undo --list shows
 sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py undo --list
 ```
 
@@ -33,6 +34,15 @@ sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py undo --list
   the stick is unplugged); every change is a line in `undo.jsonl`.
 - Nothing is deleted: files are moved into the stick's `Quarantine/server-<date>-selfhosted/` (or the server's own
   `/var/lib/unbrick-selfhosted/Quarantine/` when the stick is full or absent) with a `RESTORE.txt` saying where each came from.
+- Every change is written into the undo log *before* it is made, so a power cut or Ctrl-C in the middle can still
+  be undone. Running `undo` twice never reaches back into an older run by itself; an older run has to be named.
+- If something can't be put back yet (for example a log won't fit on a disk that is full again), undo says so,
+  changes nothing for that item, and running the same undo again later does only what is left.
+- Stale lock and socket files a database makes afresh are never put back over the new ones (that would stop it).
+- Unbrick's own git moves are labelled in git's reflog (`unbrick-rollback`, `unbrick-undo`), so a later run never
+  "rolls back" to the version it just rejected. Undo only ever pops the stash Unbrick made, never your own.
+- If the system disk is read-only (a failing SD card or disk), it says so and only looks, changing nothing.
+- A mistyped option is refused instead of running the automatic fixes.
 - Database files are never modified. Only lock files, folder owners and permissions are changed, and those are recorded.
 - The tool needs no downloads and works offline, except certificate renewal and setting the clock.
 
@@ -42,4 +52,9 @@ sudo python3 ScanAndFix/fixers/selfhosted/selfhosted.py undo --list
 - Image rollback needs a compose stack; for a plain `docker run` container it shows which earlier image to use.
 - Podman is detected but was only tested with Docker.
 - A damaged SQLite file is rescued into a new file but not swapped in automatically, because rows can be missing.
+- Disk space: in `/opt`, `/srv` and `/var/www` only files named like logs (or text files in a `logs` folder) are
+  moved; a video or archive that happens to sit in a folder called `logs` is never touched.
+- Image rollback without a record of a healthy image only uses the untagged image the same tag pointed to before;
+  it never jumps to another version line (myapp:1 when myapp:2 crashes, or an older database major version).
+- A file name with a line break in it is shown over two lines.
 - Cron only logs failed jobs on some systems, so most cron checks look at the job and its script, not the log.

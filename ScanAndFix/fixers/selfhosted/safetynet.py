@@ -10,11 +10,32 @@ The undo log is /var/lib/unbrick-selfhosted/undo.jsonl: one JSON line per change
 "undo" walks one run backwards. Nothing in here deletes a person's file: an undo that would overwrite something
 moves the thing in the way into Quarantine first.
 """
-import os, sys, json, time, shutil, gzip, stat, socket, subprocess
+import os, sys, json, time, shutil, gzip, stat, socket, subprocess, hashlib
 
 STATE = os.environ.get("UNBRICK_SH_STATE", "/var/lib/unbrick-selfhosted")
 UNDO = os.path.join(STATE, "undo.jsonl")
 LOG = os.path.join(STATE, "selfhosted.log")
+
+
+def set_state(path):
+    """Use another folder for the undo log and backups (the usual one is on a read-only disk)."""
+    global STATE, UNDO, LOG
+    STATE = path
+    UNDO = os.path.join(STATE, "undo.jsonl")
+    LOG = os.path.join(STATE, "selfhosted.log")
+
+
+def _text(path, mode="a"):
+    """Odd file names (bytes that aren't UTF-8) are written back exactly, never crash a log line."""
+    return open(path, mode, encoding="utf-8", errors="surrogateescape")
+
+
+def _head_sha(path, n=65536):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read(n)).hexdigest()
+    except Exception:
+        return None
 
 
 def _home_scrub(s):
@@ -33,7 +54,7 @@ def _home_scrub(s):
 def log(*parts):
     try:
         os.makedirs(STATE, exist_ok=True)
-        with open(LOG, "a") as f:
+        with _text(LOG) as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + _home_scrub(" ".join(str(p) for p in parts)) + "\n")
         os.chmod(LOG, 0o600)
     except Exception:
@@ -107,6 +128,7 @@ class Net:
         self.seq = 0
         self.real_changes = 0
         self.last = None
+        self.kinds = {}
 
     # ---------- where things go ----------
     def quarantine_dir(self, need=0, prefer_off=None):
@@ -137,7 +159,7 @@ class Net:
 
     def _restore_note(self, qdir, line):
         try:
-            with open(os.path.join(qdir, "RESTORE.txt"), "a") as f:
+            with _text(os.path.join(qdir, "RESTORE.txt")) as f:
                 f.write(line + "\n")
         except Exception:
             pass
@@ -158,6 +180,7 @@ class Net:
         self.changes += 1
         if kind != "note":
             self.real_changes += 1
+        self.kinds[e["id"]] = kind
         self.last = e["id"]
         log("change:", kind, desc)
         return e["id"]
@@ -168,6 +191,8 @@ class Net:
             with open(UNDO, "a") as f:
                 f.write(json.dumps(dict(run=self.run, kind="cancel", target=entry_id, time=int(time.time()))) + "\n")
             self.changes -= 1
+            if self.kinds.pop(entry_id, "note") != "note":
+                self.real_changes -= 1
 
     def take_back(self, entry_id):
         """Undo one change of this run right away (a fix that didn't help) and strike it from the log."""
@@ -177,7 +202,10 @@ class Net:
             if e.get("id") == entry_id:
                 try:
                     msg = undo_entry(e)
-                finally:
+                except Exception as ex:
+                    log("take back failed", entry_id, repr(ex))
+                    return None                    # stays in the undo log, so 'undo' can still put it back
+                if not msg.startswith("could not"):
                     self.cancel(entry_id)
                 return msg
         return None
@@ -199,8 +227,9 @@ class Net:
                 pass
         return self.record("file", desc or ("changed " + path), path=path, backup=bk if exists else None)
 
-    def quarantine(self, path, why, prefer_off=None):
-        """Move a file (or symlink, or folder) into Quarantine. Returns where it went, or None."""
+    def quarantine(self, path, why, prefer_off=None, regenerated=False):
+        """Move a file (or symlink, or folder) into Quarantine. Returns where it went, or None.
+        regenerated=True: a lock/socket/pid file its program makes afresh; undo never moves a fresh one away."""
         if self.dry:
             return None
         size = 0
@@ -208,15 +237,39 @@ class Net:
             size = os.lstat(path).st_size if not os.path.isdir(path) else 0
         except Exception:
             return None
-        q = self.quarantine_dir(size, prefer_off)
+        st = os.lstat(path)
+        special = not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode))
+        if special:
+            # a socket or pipe holds no data and can't be copied to another disk: move it within its own disk
+            q = os.path.join(_mount_of(path), ".unbrick-quarantine", self.run)
+            note_q = self.quarantine_dir(0, prefer_off) or q
+        else:
+            q = note_q = self.quarantine_dir(size, prefer_off)
         if not q:
             return None
         dest = os.path.join(q, path.lstrip("/"))
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        st = os.lstat(path)
-        shutil.move(path, dest)
-        self._restore_note(q, "%s  <-  %s   (%s)" % (path, dest, why))
-        self.record("moved", why, orig=path, now=dest, uid=st.st_uid, gid=st.st_gid, mode=stat.S_IMODE(st.st_mode))
+        eid = None
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            self.record("moved", why, orig=path, now=dest, uid=st.st_uid, gid=st.st_gid, mode=stat.S_IMODE(st.st_mode),
+                        regenerated=regenerated)
+            eid = self.last
+            if special:
+                os.rename(path, dest)
+            else:
+                shutil.move(path, dest)
+        except Exception as ex:
+            log("could not move to Quarantine", path, repr(ex))
+            if os.path.lexists(path) and os.path.lexists(dest) and not os.path.isdir(dest):
+                try:
+                    os.unlink(dest)          # our own half-made copy; the original is still in place
+                except Exception:
+                    pass
+            if os.path.lexists(path):
+                self.cancel(eid)
+                return None
+            raise
+        self._restore_note(note_q, "%s  <-  %s   (%s)" % (path, dest, why))
         return dest
 
     def squeeze(self, path, why, prefer_off=None, truncate=True):
@@ -258,6 +311,26 @@ class Net:
             except Exception:
                 pass
             return None
+        # written down BEFORE the original is emptied, so a power cut from here on can still be undone
+        head = _head_sha(path)
+        try:
+            eid = self.record("squeezed", why, orig=path, now=dest, truncated=truncate, uid=st.st_uid, gid=st.st_gid,
+                              mode=stat.S_IMODE(st.st_mode), bytes=n, head=head)
+        except Exception as ex:
+            log("squeeze: could not write the undo log", repr(ex))
+            return None                      # nothing changed: the original is untouched
+        self._restore_note(q, "%s  <-  gunzip %s   (%s)" % (path, dest, why))
+        try:
+            self._empty(path, n, truncate)
+        except Exception as ex:
+            log("squeeze: could not empty", path, repr(ex))
+            if _untouched(path, n, head):
+                self.cancel(eid)             # the original is still complete: nothing changed
+                return None
+            raise
+        return dest
+
+    def _empty(self, path, n, truncate):
         if truncate:
             # copy-truncate: the program keeps its open file; what it wrote since the copy started stays
             with open(path, "r+b") as f:
@@ -268,13 +341,24 @@ class Net:
                 f.truncate(len(tail))
         else:
             os.unlink(path)        # its contents are safe in the .gz (read back and compared above)
-        self._restore_note(q, "%s  <-  gunzip %s   (%s)" % (path, dest, why))
-        self.record("squeezed", why, orig=path, now=dest, truncated=truncate, uid=st.st_uid, gid=st.st_gid,
-                    mode=stat.S_IMODE(st.st_mode), bytes=n)
-        return dest
 
 
 # ---------------- undo ----------------
+def _untouched(path, n, head):
+    """The original still holds everything (a squeeze was interrupted before it emptied the file)."""
+    try:
+        return head is not None and os.path.getsize(path) >= n and _head_sha(path) == head
+    except Exception:
+        return False
+
+
+def _mount_of(path):
+    p = os.path.dirname(os.path.abspath(path))
+    while p != "/" and not os.path.ismount(p):
+        p = os.path.dirname(p)
+    return p
+
+
 def _entries():
     out = []
     try:
@@ -290,20 +374,26 @@ def _entries():
 
 
 def runs():
-    """[(run, [entries], undone?)] oldest first"""
+    """[(run, [entries], undone?)] oldest first. An entry put back by an earlier undo carries _done=True."""
     es = _entries()
     cancelled = {e.get("target") for e in es if e.get("kind") == "cancel"}
+    done_ids = {e.get("target") for e in es if e.get("kind") == "entry-undone"}
     undone = {e.get("run") for e in es if e.get("kind") == "undone"}
     order, by = [], {}
     for e in es:
-        if e.get("kind") in ("cancel", "undone") or e.get("id") in cancelled:
+        if e.get("kind") in ("cancel", "undone", "entry-undone") or e.get("id") in cancelled:
             continue
         r = e.get("run")
         if r not in by:
             by[r] = []
             order.append(r)
+        e["_done"] = e.get("id") in done_ids
         by[r].append(e)
-    return [(r, by[r], r in undone) for r in order]
+    res = []
+    for r in order:
+        real = [e for e in by[r] if e.get("kind") != "note"]
+        res.append((r, by[r], r in undone or bool(real and all(e["_done"] for e in real))))
+    return res
 
 
 def _run(argv, timeout=120, user=None, cwd=None):
@@ -323,6 +413,12 @@ def _out_of_the_way(path, run):
         return True
     n = Net(None, "undo-" + run)
     q = os.path.join(STATE, "Quarantine", "undo-" + run)
+    try:
+        st = os.lstat(path)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+            q = os.path.join(_mount_of(path), ".unbrick-quarantine", "undo-" + run)   # sockets can't change disks
+    except Exception:
+        pass
     os.makedirs(os.path.dirname(os.path.join(q, path.lstrip("/"))), exist_ok=True)
     dest = os.path.join(q, path.lstrip("/"))
     if os.path.lexists(dest):
@@ -356,6 +452,9 @@ def undo_entry(e):
         return "took away " + p + " (Unbrick had added it)"
     if k == "moved":
         o, n = e["orig"], e["now"]
+        if e.get("regenerated") and os.path.lexists(o):
+            # a running database made a fresh lock/socket: putting the stale one back would stop it
+            return "left the fresh %s in place (its program made a new one); the stale one stays in Quarantine" % o
         if not os.path.lexists(n):
             return "could not put back %s: its quarantined copy is not here (is the stick plugged in?)" % o
         _out_of_the_way(o, e["run"])
@@ -364,30 +463,50 @@ def undo_entry(e):
         return "put back " + o
     if k == "squeezed":
         o, n = e["orig"], e["now"]
+        if os.path.exists(o) and _untouched(o, e.get("bytes", 0), e.get("head")):
+            return "%s was never emptied (the run was interrupted first); nothing to put back" % o
         if not os.path.exists(n):
             return "could not put back %s: its compressed copy is not here (is the stick plugged in?)" % o
-        newer = b""
-        if os.path.exists(o) and e.get("truncated"):
+        size = e.get("bytes") or 0
+        cur = os.path.getsize(o) if os.path.exists(o) else 0
+        need = size + (cur if not e.get("truncated") else 0) + 20 * 2**20
+        d = os.path.dirname(o)
+        if os.path.isdir(d) and free_bytes(d) < need:
+            return ("could not put back %s yet: its disk has %d MB free and it needs about %d MB. "
+                    "Free some space, then run undo again." % (o, free_bytes(d) // 2**20, need // 2**20))
+        if e.get("truncated") and os.path.exists(o):
+            # same inode as the writer holds: put the old part back in front of what was written since, in place
             with open(o, "rb") as f:
                 newer = f.read()
-        elif os.path.lexists(o):
+            try:
+                with gzip.open(n, "rb") as src, open(o, "r+b") as dst:
+                    shutil.copyfileobj(src, dst, 4 * 2**20)
+                    dst.write(newer)
+                    dst.truncate()
+            except Exception:
+                with open(o, "r+b") as dst:          # no room after all: leave it as it was before this undo
+                    dst.write(newer)
+                    dst.truncate(len(newer))
+                raise
+            return "put back the contents of " + o
+        if os.path.lexists(o):
             _out_of_the_way(o, e["run"])
         tmp = o + ".unbrick-restore"
-        with gzip.open(n, "rb") as src, open(tmp, "wb") as dst:
-            shutil.copyfileobj(src, dst, 4 * 2**20)
-            dst.write(newer)
         try:
-            os.chown(tmp, e.get("uid", 0), e.get("gid", 0))
-            os.chmod(tmp, e.get("mode", 0o640))
-        except Exception:
-            pass
-        if e.get("truncated") and os.path.exists(o):
-            # same inode as the writer holds: copy back in place
-            with open(tmp, "rb") as src, open(o, "r+b") as dst:
+            with gzip.open(n, "rb") as src, open(tmp, "wb") as dst:
                 shutil.copyfileobj(src, dst, 4 * 2**20)
-            os.unlink(tmp)
-        else:
+            try:
+                os.chown(tmp, e.get("uid", 0), e.get("gid", 0))
+                os.chmod(tmp, e.get("mode", 0o640))
+            except Exception:
+                pass
             os.replace(tmp, o)
+        except Exception:
+            try:
+                os.unlink(tmp)                    # our own half-written copy; the .gz in Quarantine is untouched
+            except Exception:
+                pass
+            raise
         return "put back the contents of " + o
     if k == "mode":
         os.chmod(e["path"], e["mode"])
@@ -406,12 +525,17 @@ def undo_entry(e):
     if k == "git":
         repo, user = e["repo"], e.get("user")
         g = ["git", "-c", "safe.directory=" + repo, "-C", repo]
-        rc, out = _run(g + ["reset", "--keep", e["from"]], user=user)
+        rc, out = _run(["env", "GIT_REFLOG_ACTION=unbrick-undo"] + g + ["reset", "--keep", e["from"]], user=user)
         log("undo git", rc, out[-500:])
         if rc != 0:
             return "could not move %s back to the newer version (files changed since? see the log)" % repo
         if e.get("stashed"):
-            rc, out = _run(g + ["stash", "pop"], user=user)
+            # pop only the stash Unbrick made (never someone's own, older stash)
+            rc, lst = _run(g + ["stash", "list", "--format=%gd %gs"], user=user)
+            mine = [l.split()[0] for l in lst.splitlines() if l.split() and e.get("stamp", "\0") in l]
+            if not mine:
+                return "moved %s back to the newer version; its saved local changes are in 'git stash list'" % repo
+            rc, out = _run(g + ["stash", "pop", mine[0]], user=user)
             log("undo git stash pop", rc, out[-500:])
             if rc != 0:
                 return "moved %s back to the newer version; its local changes are still saved in 'git stash list'" % repo
@@ -430,31 +554,46 @@ def undo_entry(e):
 
 
 def undo(run=None):
-    """Undo one run (the newest not-yet-undone one by default). Returns printable lines."""
+    """Undo one run (by default the newest run that changed anything). Running it again never reaches back
+    into an older run by itself: an older run has to be named. Returns printable lines."""
     rs = runs()
-    if not rs:
+    real = [x for x in rs if any(e.get("kind") != "note" for e in x[1])]
+    if not real:
         return ["Nothing to undo: the self-hosted fixer hasn't changed anything on this computer."]
     if run:
         pick = [x for x in rs if x[0] == run]
         if not pick:
             return ["There is no run called %s. See the list with: selfhosted.py undo --list" % run]
     else:
-        pick = [x for x in reversed(rs) if not x[2] and any(e.get("kind") != "note" for e in x[1])][:1]
-        if not pick:
-            return ["Nothing left to undo: every change has already been undone."]
+        pick = real[-1:]
     r, es, done = pick[0]
     if done:
-        return ["Run %s was already undone." % r]
+        older = [x[0] for x in real if not x[2] and x[0] != r]
+        return ["The changes of run %s were already undone." % r] + (
+            ["An earlier run can be undone by name, for example: selfhosted.py undo %s (see: undo --list)" % older[-1]] if older else [])
+    todo = [e for e in es if not e.get("_done")]
     when = time.strftime("%d %b %Y %H:%M", time.localtime(es[0].get("time", 0)))
-    lines = ["Undoing the changes made on %s (run %s, %d change(s), newest first):" % (when, r, len(es))]
-    for e in reversed(es):
+    lines = ["Undoing the changes made on %s (run %s, %d change(s), newest first):" % (when, r, len(todo))]
+    failed = 0
+    for e in reversed(todo):
         try:
-            lines.append("  " + undo_entry(e))
+            msg = undo_entry(e)
+            good = not msg.startswith("could not")
         except Exception as ex:
             log("undo failed", e.get("id"), repr(ex))
-            lines.append("  could not undo: %s (details in %s)" % (e.get("desc", "?"), LOG))
-    with open(UNDO, "a") as f:
-        f.write(json.dumps(dict(run=r, kind="undone", time=int(time.time()))) + "\n")
+            msg, good = "could not undo: %s (details in %s)" % (e.get("desc", "?"), LOG), False
+        lines.append("  " + msg)
+        if good and e.get("kind") != "note":
+            with open(UNDO, "a") as f:
+                f.write(json.dumps(dict(run=r, kind="entry-undone", target=e.get("id"), time=int(time.time()))) + "\n")
+        elif not good:
+            failed += 1
+    if failed:
+        lines.append("%d change(s) couldn't be put back yet. Fix what is said above, then run the same undo again: "
+                     "it only does what is left." % failed)
+    else:
+        with open(UNDO, "a") as f:
+            f.write(json.dumps(dict(run=r, kind="undone", time=int(time.time()))) + "\n")
     return lines
 
 
@@ -464,7 +603,9 @@ def list_runs():
         return ["No changes recorded."]
     out = []
     for r, es, done in rs:
-        out.append("%s  %s  %d change(s)" % (r, "undone" if done else "can be undone", len(es)))
+        left = [e for e in es if not e.get("_done")]
+        state = "undone" if done else ("can be undone" if len(left) == len(es) else "partly undone, %d left" % len(left))
+        out.append("%s  %s  %d change(s)" % (r, state, len(es)))
         for e in es:
-            out.append("    - " + e.get("desc", "?"))
+            out.append("    - " + e.get("desc", "?") + ("  (undone)" if e.get("_done") and not done else ""))
     return out
