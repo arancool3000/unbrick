@@ -99,10 +99,11 @@ jobs:
           b libxml2-$LIBXML2 -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICU=OFF \
             -DLIBXML2_WITH_ICONV=ON -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_CATALOG=OFF \
             -DLIBXML2_WITH_MODULES=OFF -DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_READLINE=OFF -DLIBXML2_WITH_HISTORY=OFF -DLIBXML2_WITH_DOCS=OFF
-          # libcurl for freshclam: OpenSSL only (ClamAV hands it the Mac's own root certificates), nothing else
+          # libcurl for freshclam: OpenSSL only, nothing else. It trusts the Mac's own list of root certificates,
+          # /etc/ssl/cert.pem (root-owned, on every macOS since 10.x; the official ClamAV Mac build uses it too)
           b curl-$CURL -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$S" -DOPENSSL_USE_STATIC_LIBS=TRUE \
             -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DUSE_APPLE_IDN=OFF -DUSE_NGHTTP2=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_ZLIB=OFF \
-            -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=none \
+            -DCURL_USE_LIBSSH2=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_LDAP=ON -DCURL_CA_BUNDLE=/etc/ssl/cert.pem -DCURL_CA_PATH=none \
             -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF
           ls "$D/lib" "$D/lib/cmake"
 
@@ -195,7 +196,7 @@ jobs:
           # 3. real definitions: freshclam downloads today's daily.cvd (over TLS with the Mac's own certificates),
           #    then clamscan checks its signature with etc/certs and finds the test file with Talos' own signature
           "$C/bin/freshclam" --config-file=fc.conf --stdout 2>&1 | tee fc.txt; rc=${PIPESTATUS[0]}
-          if grep -qiE 'dyld|Library not loaded|Symbol not found|Abort trap|Segmentation|certificate verify|SSL certificate' fc.txt || [ "$rc" -ge 128 ]; then
+          if grep -qiE 'dyld|Library not loaded|Symbol not found|Abort trap|Segmentation|certificate verify|SSL certificate|SSL peer certificate|Download failed \(60\)' fc.txt || [ "$rc" -ge 128 ]; then
             echo "freshclam is broken (exit $rc)"; exit 1; fi
           if ls cvd/daily.c?d >/dev/null 2>&1; then
             "$C/bin/clamscan" --database=cvd t/eicar.com t/clean.txt | tee scan2.txt; rc=${PIPESTATUS[0]}
