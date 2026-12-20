@@ -5,15 +5,15 @@
 STICK="$(cd "$(dirname "$0")/.." && pwd)"
 command -v photorec >/dev/null || { echo "PhotoRec is needed (Mac: brew install testdisk; Linux: apt install testdisk)."; exit 1; }
 echo "Which drive were the files on?"; (diskutil list 2>/dev/null || lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT) | sed 's/^/  /'
-read -r -p "Drive (e.g. /dev/disk4 or /dev/sdb1): " DEV
+DEV=${RS_DEV:-}; [ -z "$DEV" ] && read -r -p "Drive (e.g. /dev/disk4 or /dev/sdb1): " DEV
 [ -e "$DEV" ] || { echo "$DEV not found"; exit 1; }
-read -r -p "What are you looking for? Words from the file name, folder or contents (Enter = everything): " Q
-read -r -p "File types (e.g. jpg docx pdf, Enter = all): " TYPES
+Q=${RS_QUERY-}; [ -z "${RS_DEV:-}" ] && read -r -p "What are you looking for? Words from the file name, folder or contents (Enter = everything): " Q
+TYPES=${RS_TYPES-}; [ -z "${RS_DEV:-}" ] && read -r -p "File types (e.g. jpg docx pdf, Enter = all): " TYPES
 OUT="$STICK/Recovered/$(date +%F_%H%M)"; mkdir -p "$OUT"
 OPTS="options,paranoid,fileopt,everything,disable"; for t in ${TYPES:-everything}; do OPTS="$OPTS,$t,enable"; done
 [ -z "$TYPES" ] && OPTS="options,paranoid,fileopt,everything,enable"
 echo "Recovering... this can take a long time on big drives."
-sudo photorec /log /d "$OUT/f" /cmd "$DEV" "$OPTS,search" >/dev/null 2>&1
+$( [ "$(id -u)" = 0 ] || echo sudo ) photorec /log /d "$OUT/f" /cmd "$DEV" "$OPTS,search" >/dev/null 2>&1
 N=$(find "$OUT" -type f | wc -l | tr -d ' '); echo "Recovered $N files into $OUT"
 [ -z "$Q" ] && exit 0
 # fuzzy ranking: each query word scores by closeness (typos allowed) to words in the file's name and text

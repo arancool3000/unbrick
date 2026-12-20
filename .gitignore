@@ -10,3 +10,7 @@ Reports/*
 ai-keys.conf
 Learned/*
 !Learned/.keep
+.gui-url
+Recovered/
+Protected/
+Vault/

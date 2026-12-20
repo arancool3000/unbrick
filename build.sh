@@ -30,6 +30,7 @@ get https://www.cgsecurity.org/testdisk-7.2.win64.zip
 get https://www.7-zip.org/a/7zr.exe
 for os in windows linux darwin; do get https://dl.google.com/android/repository/platform-tools-latest-$os.zip; done
 get https://downloads.raspberrypi.com/raspios_lite_arm64_latest raspios_lite_arm64.img.xz   # reflash a dead Pi card
+get https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip                  # runs the GUI on Windows
 get https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.zip                          # Windows driver installer
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do
   get https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin-$b; done   # offline AI runner
@@ -60,6 +61,7 @@ unzip -q -o "$DL/clamav-$CLAM.win.x64.zip" -d "$T/Windows/clamav-tmp" && mkdir -
 unzip -q -o "$DL/testdisk-7.2.win64.zip" -d "$T/Windows/testdisk"; cp "$DL/7zr.exe" "$T/Windows/"
 cp "$DL/clamav-$CLAM.macos.universal.pkg" "$T/Mac/"
 unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -o "$DL/platform-tools-latest-linux.zip" -d "$T/Linux/"; unzip -q -o "$DL/platform-tools-latest-darwin.zip" -d "$T/Mac/"
+unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"
 unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"
 cp "$DL/raspios_lite_arm64.img.xz" "$T/Pi/"
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do cp "$DL/llama-$LLAMA-bin-$b" "$T/AI/"; done
