@@ -37,6 +37,7 @@ while true; do
     7  Protect a folder now / heal it later   (works offline)
     8  Phones: iPhone and Android
     9  ActiveRepair: keep a failing SD card alive (Pi / Linux servers)
+    m  Live Migrate: move a running Pi/Linux system off a failing SD card onto USB
     c  Chromebook help
     q  Quit
 EOF
@@ -52,6 +53,7 @@ EOF
        [ "$ph" = h ] && bash "$DIR/protect-heal.sh" heal "$fo" || bash "$DIR/protect-heal.sh" protect "$fo";;
     8) bash "$DIR/phones.sh";;
     9) read -r -p "  on / off / status: " ar </dev/tty; read -r -p "  Backup to (user@host:/path, Enter = none): " bd </dev/tty; sudo bash "$DIR/activerepair.sh" "$ar" "$bd";;
+    m|M) lsblk -d -o NAME,SIZE,MODEL,TRAN; read -r -p "  New USB drive (e.g. /dev/sda): " nd </dev/tty; sudo bash "$DIR/live-migrate.sh" "$nd";;
     c|C) less "$STICK/Guide/Chromebook.md";;
     q|Q) exit 0;;
     *) echo "  Type a number from the list.";;
