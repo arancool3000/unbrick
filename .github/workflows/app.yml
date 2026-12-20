@@ -1,7 +1,7 @@
 name: Build Unbrick app
 on:
   push:
-    paths: ["ScanAndFix/**", "brand/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
+    paths: ["ScanAndFix/**", "brand/**", "rescue/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
   workflow_dispatch:
 jobs:
   build:
@@ -147,6 +147,51 @@ jobs:
           python3 .github/scripts/usbzip.py check Unbrick-USB.zip
           bash tests-phoneflow.sh Unbrick-USB.zip
       - uses: actions/upload-artifact@v4
-        with: { name: Unbrick-USB, path: Unbrick-USB.zip }
+        with: { name: Unbrick-USB-app, path: Unbrick-USB.zip }
       - uses: actions/upload-artifact@v4
         with: { name: MANIFEST.sha256, path: MANIFEST.sha256 }
+
+  rescue-system:
+    # The part a broken PC starts from: a small Debian 13 live system with Unbrick's repair tools, and the
+    # start-up files signed by Microsoft (shim) and Debian (GRUB, kernel), so Secure Boot can stay on.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the rescue system (Debian 13, amd64) inside a Debian container
+        run: |
+          docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie bash -c '
+            set -e
+            apt-get update -qq
+            apt-get install -y -qq mmdebstrap squashfs-tools dpkg-dev ca-certificates >/dev/null
+            rescue/build-rescue.sh amd64 /src/rescue-out'
+          sudo chown -R "$(id -u):$(id -g)" rescue-out
+          du -sh rescue-out
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-Rescue, path: rescue-out }
+
+  usb-zip:
+    # The drag-and-drop stick: the phone edition (app, scanners, guides) plus the rescue system a broken PC starts
+    # from with Secure Boot on. Unzip onto ANY FAT32 USB stick from a phone, Windows or a Mac.
+    needs: [stick-zip, rescue-system]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Unbrick-USB-app, path: art }
+      - uses: actions/download-artifact@v4
+        with: { name: Unbrick-Rescue, path: rescue-out }
+      - name: Put the app and the rescue system together
+        run: |
+          set -e
+          unzip -q art/Unbrick-USB.zip              # gives Unbrick-USB/
+          cp -r rescue-out/. Unbrick-USB/
+          test -f Unbrick-USB/EFI/BOOT/BOOTX64.EFI
+          python3 .github/scripts/usbzip.py prepare Unbrick-USB
+          rm -f Unbrick-USB.zip
+          python3 .github/scripts/usbzip.py zip Unbrick-USB Unbrick-USB.zip
+          python3 .github/scripts/usbzip.py check Unbrick-USB.zip
+          mb=$(( $(stat -c %s Unbrick-USB.zip) / 1048576 ))
+          echo "Unbrick-USB.zip: $mb MB, $(find Unbrick-USB -type f | wc -l) files"
+          [ $mb -lt 1024 ] || echo "::warning::Unbrick-USB.zip is $mb MB (target: under 1 GB)"
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-USB, path: Unbrick-USB.zip, compression-level: 0 }

@@ -1,0 +1,27 @@
+# Unbrick rescue system: shows the repair countdown and menu on screen 1 (replaces the login prompt there).
+[Unit]
+Description=Unbrick repair
+After=systemd-user-sessions.service systemd-udev-settle.service NetworkManager.service
+Wants=NetworkManager.service
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+Type=idle
+ExecStart=/usr/local/sbin/unbrick-start
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=TERM=linux
+Restart=always
+RestartSec=1
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+[Install]
+WantedBy=multi-user.target

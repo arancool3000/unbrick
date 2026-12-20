@@ -1,0 +1,194 @@
+#!/bin/bash
+# Unbrick rescue system: what the screen shows after a computer starts from the Unbrick stick.
+# Runs as root on screen 1 (unbrick.service). First start: Unbrick's hands-free repair with its 10-second
+# countdown (ScanAndFix/offline-repair.sh on the stick). Afterwards, or if it is cancelled: a simple menu
+# (repair, check only, Wi-Fi, reports, recover files, command line, restart, switch off).
+export LC_ALL=C.UTF-8 TERM=${TERM:-linux} HOME=/root
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN=/run/unbrick; mkdir -p "$RUN"
+exec 2>>"$RUN/menu.log"          # technical messages go to a log, never onto the screen
+MARKER=unbrick/unbrick-stick.txt  # the file that tells us which disk is the Unbrick stick
+export UNBRICK_RESCUE_NAME="the Unbrick menu" UNBRICK_RESCUE=1
+
+screen_setup() {
+  setterm --blank 0 --powerdown 0 --cursor on >/dev/null 2>&1
+  local w f
+  w=$(cut -d, -f1 /sys/class/graphics/fb0/virtual_size 2>/dev/null)
+  if [ "${w:-0}" -ge 1600 ] 2>/dev/null; then f=/usr/share/consolefonts/Lat15-TerminusBold32x16.psf.gz
+  else f=/usr/share/consolefonts/Lat15-TerminusBold16.psf.gz; fi
+  [ -f "$f" ] && setfont "$f" >/dev/null 2>&1
+}
+
+STICK=""
+find_stick() {   # the stick the computer started from; else any FAT/exFAT disk that has Unbrick's marker file
+  local m d
+  for m in /run/live/medium /run/unbrick/stick; do
+    [ -f "$m/$MARKER" ] && { STICK=$m; return 0; }
+  done
+  mkdir -p /run/unbrick/stick
+  for d in $(lsblk -nrpo NAME,FSTYPE | awk '$2=="vfat"||$2=="exfat"{print $1}'); do
+    mount -o ro "$d" /run/unbrick/stick || continue
+    [ -f "/run/unbrick/stick/$MARKER" ] && { STICK=/run/unbrick/stick; return 0; }
+    umount /run/unbrick/stick
+  done
+  return 1
+}
+
+WRITABLE=no
+make_writable() {   # reports, quarantine and recovered files are saved on the stick
+  touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && { WRITABLE=yes; return; }
+  mount -o remount,rw "$STICK" && mkdir -p "$STICK/Reports" && touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && WRITABLE=yes
+}
+
+net_status() {
+  local s c
+  command -v nmcli >/dev/null || { echo "not available"; return; }
+  s=$(nmcli -t -f STATE general 2>/dev/null)
+  case $s in
+    connected*) c=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v ':loopback$' | head -1 | cut -d: -f1)
+                echo "connected${c:+ ($c)}";;
+    connecting*) echo "connecting...";;
+    *) if nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi; then echo "not connected (choose Wi-Fi below)"
+       else echo "not connected (plug in a network cable)"; fi;;
+  esac
+}
+sb_status() {
+  local v
+  v=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
+  case $v in 1) echo on;; 0) echo off;; *) echo "not reported";; esac
+}
+
+ask() { printf '%s' "$1"; read -r -s -n 1 KEY; echo; }   # prompt on the screen (read -p would print it into the log)
+pause() { echo; ask "  Press any key to go back to the menu."; }
+
+run_repair() {   # $1 = auto | scan, $2 = 1 for the hands-free start (countdown + repeat guard)
+  local s="$STICK/ScanAndFix/offline-repair.sh"
+  clear
+  if [ ! -f "$s" ]; then
+    echo
+    echo "  This copy of Unbrick is missing its repair program (ScanAndFix/offline-repair.sh)."
+    echo "  On a phone or another computer, download Unbrick again and copy all of its files onto the stick."
+    pause; return
+  fi
+  if [ "$1" = scan ]; then MODE=scan NOREBOOT=1 HANDSFREE=0 STICK="$STICK" bash "$s"
+  else MODE=auto HANDSFREE="${2:-0}" STICK="$STICK" bash "$s"; fi
+  [ "$1" = scan ] && pause
+}
+
+show_report() {
+  local r
+  r=$(ls -t "$STICK"/Reports/offline-repair-*.txt /tmp/unbrick-reports/offline-repair-*.txt 2>/dev/null | head -1)
+  if [ -z "$r" ]; then clear; echo; echo "  No repair report yet. Choose \"Repair this computer\" or \"Check only\" first."; pause; return; fi
+  less -R -P "Unbrick report  (arrows to scroll, Q to go back)" "$r"
+}
+
+wifi() {
+  clear
+  if ! nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi; then
+    echo
+    echo "  No Wi-Fi was found on this computer (or it needs a driver this stick does not have)."
+    echo "  Plug in a network cable instead: it connects by itself."
+    pause; return
+  fi
+  nmcli radio wifi on >/dev/null 2>&1
+  nmcli device wifi rescan >/dev/null 2>&1
+  nmtui-connect
+  clear
+}
+
+recover_files() {
+  clear
+  [ "$WRITABLE" = yes ] || { echo; echo "  The stick can't be written to, so recovered files have nowhere to go."; pause; return; }
+  mkdir -p "$STICK/Recovered"
+  cat <<'EOF'
+
+  Recover deleted files (PhotoRec)
+  ---------------------------------
+  Files found are copied onto this stick, into the "Recovered" folder. Nothing on the computer is changed.
+  The stick needs enough free space: photos and documents are usually fine, a whole disk may not fit.
+
+  In PhotoRec: pick the computer's disk (not the stick), then the partition, then "Search".
+  When it asks where to save, just press C: the Recovered folder is already chosen.
+
+EOF
+  ask "  Press any key to start PhotoRec, or Q to go back. "
+  case $KEY in q|Q) return;; esac
+  (cd "$STICK/Recovered" && photorec /log /d "$STICK/Recovered/")
+  rm -f "$STICK/Recovered/photorec.log" 2>/dev/null
+}
+
+command_line() {
+  clear
+  cat <<EOF
+
+  Command line (for experts). You are root. The stick is at $STICK.
+  Tools: ntfs-3g, dislocker, cryptsetup, smartctl, ddrescue, testdisk, photorec, chntpw, hivexsh,
+         efibootmgr, os-prober, clamscan, fsck, nmtui.   Type  exit  to go back to the menu.
+
+EOF
+  (cd "$STICK" 2>/dev/null || cd /; PS1='unbrick# ' bash --norc -i 2>&1)
+}
+
+menu_plain() {   # used only if whiptail is missing
+  clear
+  printf '\n  UNBRICK\n\n%s\n\n' "$1"
+  printf '  1  Repair this computer\n  2  Check only (change nothing)\n  3  Connect to Wi-Fi\n  4  Read the last report\n'
+  printf '  5  Recover deleted files\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
+  printf '  Type a number and press Enter: '; read -r CHOICE
+}
+
+main_menu() {
+  local info
+  while true; do
+    info="  Internet: $(net_status)
+  Secure Boot: $(sb_status)
+  Reports are saved $([ "$WRITABLE" = yes ] && echo "on the stick, in the Reports folder" || echo "in memory only (the stick is read-only)")"
+    CHOICE=""
+    if command -v whiptail >/dev/null; then
+      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 20 70 8 \
+        1 "Repair this computer" \
+        2 "Check only (change nothing)" \
+        3 "Connect to Wi-Fi" \
+        4 "Read the last report" \
+        5 "Recover deleted files" \
+        6 "Command line (for experts)" \
+        7 "Restart" \
+        8 "Switch off" 2>&1 >/dev/tty)
+    else menu_plain "$info"; fi
+    case $CHOICE in
+      1) run_repair auto 0;;
+      2) run_repair scan;;
+      3) wifi;;
+      4) show_report;;
+      5) recover_files;;
+      6) command_line;;
+      7) clear; echo; echo "  Restarting. Take the stick out if you want the computer to start normally."; sync; sleep 2; systemctl reboot; sleep 30;;
+      8) clear; echo; echo "  Switching off."; sync; sleep 1; systemctl poweroff; sleep 30;;
+    esac
+  done
+}
+
+# ---------- start ----------
+screen_setup
+clear
+if ! find_stick; then
+  cat <<'EOF'
+
+  UNBRICK
+
+  The computer started from the stick, but Unbrick's files were not found on it.
+  On a phone or another computer, copy ALL the files from the Unbrick download onto the stick again
+  (the folders EFI, unbrick and ScanAndFix must be at the top of the stick, not inside another folder).
+
+EOF
+  STICK=/run/unbrick/none; mkdir -p "$STICK"
+else
+  make_writable
+fi
+
+# the hands-free repair runs once per start; after that (or if it was cancelled) the menu takes over
+if [ ! -e "$RUN/started" ]; then
+  : > "$RUN/started"
+  [ "$STICK" != /run/unbrick/none ] && run_repair auto 1
+fi
+main_menu
