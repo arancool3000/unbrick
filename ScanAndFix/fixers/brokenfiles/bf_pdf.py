@@ -188,10 +188,21 @@ def unpack_objstm(o, partial=False):
             if partial:
                 break        # the last object may be the one the damage cut through
         body = raw[start:end].strip()
-        if body:
+        if body and (not partial or _looks_whole(body)):
             x = Obj(num, 0, o.pos + k); x.body = body; x.from_objstm = True
             out.append(x)
     return out
+
+
+def _looks_whole(body):
+    """Data unpacked just before a damaged spot can already be garbage: only trust complete, clean objects."""
+    if sum(1 for c in body if c < 9 or 13 < c < 32 or c > 126) > len(body) // 50:
+        return False
+    if body.startswith(b"<<"):
+        return _dict_end(body, 0) == len(body)
+    if body.startswith(b"["):
+        return body.endswith(b"]") and body.count(b"[") == body.count(b"]")
+    return re.match(rb"^[-+0-9. ]+$|^/[A-Za-z0-9]+$|^\(.*\)$|^(true|false|null)$|^\d+ \d+ R$", body, re.S) is not None
 
 
 def _fix_length(dct, n):
@@ -380,6 +391,8 @@ def rebuild(d):
             c = Obj(root, 0, len(d)); c.body = b"<< /Type /Catalog /Pages %d 0 R >>" % new_pages
             objs[root] = c
         reach = order
+        for n in [n for n, o in objs.items() if n != new_pages and re.search(rb"/Type\s*/Pages(?![A-Za-z])", o.body)]:
+            del objs[n]              # the old, broken page lists (copies in our memory only)
     if not reach:
         raise Plain("no pages could be found in this PDF")
     # references to objects that no longer exist (shown as blank or missing parts)
