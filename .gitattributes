@@ -1,0 +1,10 @@
+# Scripts for Mac, Linux and the Raspberry Pi must keep Unix line endings, even in a checkout made on Windows
+# (git for Windows converts to Windows line endings by default, which breaks them). build.ps1 also fixes them
+# while copying, for copies made without git.
+*.sh       text eol=lf
+*.command  text eol=lf
+*.py       text eol=lf
+*.desktop  text eol=lf
+autorun    text eol=lf
+# Windows batch files are stored with Windows line endings; leave them exactly as they are
+*.bat      -text

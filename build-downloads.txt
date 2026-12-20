@@ -1,0 +1,40 @@
+# What goes on an Unbrick stick, for build-mac.sh and build.ps1 (build.sh has the same list in shell form;
+# tests-builders.sh fails if the two drift apart).
+#
+#   tier   smallest stick size (GB) that gets the file
+#   check  pinned   = the URL names a fixed version: the file must match the SHA-256 below or the build stops
+#          latest   = the URL always points at the newest release, so a different fingerprint is expected
+#                     from time to time: the build says so and carries on (STRICT=1 / -Strict stops instead)
+#          optional = may be missing upstream; the build carries on without it
+#   sha256 the fingerprint of the file this list was made with (checked against the publishers' own
+#          checksums where they publish one: Ventoy, SystemRescue, ClamAV, llama.cpp, Rescuezilla, Unbrick)
+#   name   file name inside downloads/
+#
+# tier check    sha256                                                            name                                url
+16 pinned   3e8c3772658f17c6a3d15189433abc6d02d6936b36fc8289cfc5796495a6173d  Unbrick.exe                          https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick.exe
+16 pinned   5ac925f946357bd9f1786db2f7e1564fc1600f4d4cd13da2159382917faf0d19  Unbrick-Mac.zip                      https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-Mac.zip
+16 optional fdd35feebf6b746a2d53896a5278dc763f8da7efd5bae1321def7bf02bdb909f  Unbrick-mac-intel.zip                https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-mac-intel.zip
+16 pinned   7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9  ventoy-1.1.19-linux.tar.gz           https://github.com/ventoy/Ventoy/releases/download/v1.1.19/ventoy-1.1.19-linux.tar.gz
+16 pinned   08c5b2ffabcb81da89eb24fc3607842cb58ada3ee67579f16682208aef685b00  ventoy-1.1.19-windows.zip            https://github.com/ventoy/Ventoy/releases/download/v1.1.19/ventoy-1.1.19-windows.zip
+16 latest   8a0544f36b834247ebdae2713ee002381cb37ab3c4892b4e3b9c09206e04a337  HBCD_PE_x64.iso                      https://www.hirensbootcd.org/files/HBCD_PE_x64.iso
+16 pinned   0bceef177de6a39b7088a2625ab9100b953470d02948a03fe81f5ee9dba68938  systemrescue-13.04-amd64.iso         https://fastly-cdn.system-rescue.org/releases/13.04/systemrescue-13.04-amd64.iso
+16 pinned   a2565c81c1303fe46d30558ee406c45cf921f92a127cca3ed1ea54d2da89bfeb  mt86plus_9.20_x86_64.iso.zip         https://memtest.org/download/v9.20/mt86plus_9.20_x86_64.iso.zip
+16 pinned   285db0af83213e2297490ca1cfd74ecd607c3b0a2f1d14e11a8412c0b71eea50  rescuezilla-2.6.2-64bit.noble.iso    https://github.com/rescuezilla/rescuezilla/releases/download/2.6.2/rescuezilla-2.6.2-64bit.noble.iso
+16 pinned   90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4  clamav-1.5.5.win.x64.zip             https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.win.x64.zip
+16 pinned   b69eecbfc4eba394d7ee44b07abe9d0215801c14819465876b6e5c739205fb51  clamav-1.5.5.macos.universal.pkg     https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.macos.universal.pkg
+16 pinned   fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c  clamav-1.5.5.linux.x86_64.deb        https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.linux.x86_64.deb
+16 pinned   3df976260dd631936f945c7b92e32bf530f43dab05a8a469b3a8cbb5d83b6100  clamav-1.5.5.linux.aarch64.deb       https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.linux.aarch64.deb
+16 pinned   e97e203ce77b6b1a3a37d01beccf069dc6c4632b579ffbb82ae739cdda229f38  testdisk-7.2.win64.zip               https://www.cgsecurity.org/testdisk-7.2.win64.zip
+16 latest   256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e8276d282  7zr.exe                              https://www.7-zip.org/a/7zr.exe
+16 latest   89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d  platform-tools-latest-windows.zip    https://dl.google.com/android/repository/platform-tools-latest-windows.zip
+16 latest   214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1  platform-tools-latest-linux.zip      https://dl.google.com/android/repository/platform-tools-latest-linux.zip
+16 latest   df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6  platform-tools-latest-darwin.zip     https://dl.google.com/android/repository/platform-tools-latest-darwin.zip
+16 latest   f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf  raspios_lite_arm64.img.xz            https://downloads.raspberrypi.com/raspios_lite_arm64_latest
+16 pinned   1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890  python-3.13.11-embed-amd64.zip       https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip
+16 latest   a1b8a52c453be538457b9d3b74deefc5eda22943e8b19c62a610e60ac8cef6b1  SDIO_Update.zip                      https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.zip
+16 pinned   ac4ea7fea2306d0063ca5bd2a6e41615a78e2af4aee3b7349882c44abf9a0e20  llama-b13535-bin-win-cpu-x64.zip     https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-win-cpu-x64.zip
+16 pinned   5a384c6f730c443dabb51a7792561c84958e075add065d72eeafc92ae90563bf  llama-b13535-bin-ubuntu-x64.tar.gz   https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-ubuntu-x64.tar.gz
+16 pinned   b49ecac6ba85ff37ff429515f7e3aa1c72ed2a24afafac9a7d794100b6120578  llama-b13535-bin-ubuntu-arm64.tar.gz https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-ubuntu-arm64.tar.gz
+16 pinned   53acf21c041b4a1e0d2bbb3a3827d5d63fc78461d83bb07b0fca27091400d90e  llama-b13535-bin-macos-arm64.tar.gz  https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-macos-arm64.tar.gz
+16 pinned   6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  qwen2.5-1.5b-instruct-q4_k_m.gguf    https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+32 pinned   626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d  qwen2.5-3b-instruct-q4_k_m.gguf      https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf
