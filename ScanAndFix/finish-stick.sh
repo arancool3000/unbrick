@@ -11,10 +11,13 @@
 #   bash finish-stick.sh plan                 what would be downloaded now, and what doesn't fit
 #   bash finish-stick.sh fetch                download what's missing, in priority order
 #   bash finish-stick.sh fetch --background   the same, quietly in the background at low priority
+#   bash finish-stick.sh stop                 stop a background download (so the stick can be ejected); it carries on next time
 # Options: --stick PATH, --manifest FILE, --only ID (one item), --quiet
 # Results: Reports/stick-finishing.txt (plain English) and .unbrick-finish/status.json (for the app).
-# Stick space: files over 4 GB are split into pieces (or skipped) on FAT32 sticks; on small sticks the most
-# important items that fit are chosen and the rest are listed. Works with bash 3.2 (every Mac) and Linux.
+# A file already on the stick is never replaced, even if it differs from the list (it may be a newer version
+# from a release); only missing files are added. Stick space: files over 4 GB are split into pieces (or skipped)
+# on FAT32 sticks; on small sticks the most important items that fit are chosen and the rest are listed.
+# Works with bash 3.2 (every Mac) and Linux.
 # For tests only: UNBRICK_FS, UNBRICK_FAT_LIMIT, UNBRICK_STICK_BYTES, UNBRICK_RESERVE_MB, UNBRICK_FRESHCLAM,
 #   UNBRICK_RETRY_WAIT.
 export LC_ALL=C COPYFILE_DISABLE=1
@@ -23,14 +26,14 @@ SELF="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
 STICK=""; MANIFEST=""; CMD=status; BG=0; QUIET=0; ONLY=""
 while [ $# -gt 0 ]; do
   case $1 in
-    status|plan|fetch) CMD=$1 ;;
+    status|plan|fetch|stop) CMD=$1 ;;
     --background) BG=1; CMD=fetch ;;
     --quiet) QUIET=1 ;;
     --stick) STICK=${2:-}; shift ;;
     --manifest) MANIFEST=${2:-}; shift ;;
     --only) ONLY=${2:-}; shift ;;
     -h|--help|help) sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "Unknown choice: $1. Use: status, plan, or fetch [--background]"; exit 2 ;;
+    *) echo "Unknown choice: $1. Use: status, plan, fetch [--background], or stop"; exit 2 ;;
   esac
   [ $# -gt 0 ] && shift
 done
@@ -226,7 +229,9 @@ file_present() {
     if [ -n "$c" ]; then [ -e "$STICK/$c" ]; else [ -d "$STICK/${F_INTO[$j]}" ] && [ -n "$(ls -A "$STICK/${F_INTO[$j]}" 2>/dev/null)" ]; fi
     return
   fi
-  [ -f "$STICK/${F_SAVE[$j]}" ] && [ "$(fsize "$STICK/${F_SAVE[$j]}")" = "${F_SIZE[$j]}" ] && return 0
+  # a file already there counts, whatever its size: it may be a newer version that came with the stick (the phone
+  # zip carries the latest app), and putting the list's older one over it would undo that. Only empty files are refilled.
+  [ -f "$STICK/${F_SAVE[$j]}" ] && [ "$(fsize "$STICK/${F_SAVE[$j]}")" -gt 0 ] && return 0
   pieces_present "$j"
 }
 partial_have() {   # bytes already downloaded towards file j
@@ -350,7 +355,7 @@ write_status() {
     else
       echo "Repairs work without these; only the parts named above wait for them."
       [ "$ONLINE" = no ] && echo "Connect this computer to the internet and start Unbrick again to add them."
-      [ "$RUNNING" = 1 ] && echo "Still downloading in the background. Take the stick out any time: it carries on next time."
+      [ "$RUNNING" = 1 ] && echo "Still downloading in the background. If the computer says the stick is in use when you eject it, that's this download: stop it first (finish-stick stop), or wait. It carries on next time."
     fi
     echo "Stick: $(human "$(set -- $(stick_space); echo "${2:-0}")") free of $(human "$TOTAL") ($FSNAME)."
   } > "$r" && mv -f "$r" "$REPORT"
@@ -387,6 +392,7 @@ grab() {   # grab URL FILE EXPECTED [START]: get the bytes of a file (or of one 
   opts=$(curl_opts "$url")
   while [ "$tries" -lt 5 ]; do
     tries=$((tries + 1))
+    [ -L "$out" ] && rm -f "$out"   # a planted link must never send the download somewhere else
     have=$(fsize "$out"); [ -f "$out" ] || have=0
     [ "$have" -gt "$want" ] && { rm -f "$out"; have=0; }
     [ "$have" = "$want" ] && return 0
@@ -451,6 +457,15 @@ unpack_zip() {   # unpack_zip FILE-INDEX ZIP: unpack beside the stick's tools, t
   dest="$STICK/${F_INTO[$j]}"
   mkdir -p "$(dirname "$dest")" && rm -rf "$dest" && mv "$src" "$dest" || { rm -rf "$stage"; DL_WHY="it couldn't be put in place on the stick"; return 1; }
   rm -rf "$stage"; rm -f "$zip"
+  record_unpacked "$j"
+  return 0
+}
+record_unpacked() {   # fingerprints of what an archive unpacked, so selfcheck.py can tell them from files added later
+  local j=$1 list rel
+  list="$WORK/unpacked/$(basename "$(part_name "$j")").sha256"
+  mkdir -p "$WORK/unpacked" || return 0
+  ( cd "$STICK" && find "${F_INTO[$j]}" -type f ! -name '._*' 2>/dev/null | while IFS= read -r rel; do
+      printf '%s  %s\n' "$(sha_of "$rel")" "$rel"; done ) > "$list.tmp" && mv -f "$list.tmp" "$list"
   return 0
 }
 place() {   # place FILE-INDEX: move a checked download to its place on the stick
@@ -458,6 +473,7 @@ place() {   # place FILE-INDEX: move a checked download to its place on the stic
   p=$(part_name "$j")
   if [ "${F_UNPACK[$j]}" = zip ]; then unpack_zip "$j" "$p"; return; fi
   d="$STICK/${F_SAVE[$j]}"; mkdir -p "$(dirname "$d")" || { DL_WHY="the stick couldn't be written to"; return 1; }
+  [ -L "$d" ] && rm -f "$d"
   if [ "${F_SPLIT[$j]}" = 1 ]; then
     n=$(piece_count "$j"); k=1
     while [ "$k" -le "$n" ]; do mv -f "$p.$(printf %03d "$k")" "$d.$(printf %03d "$k")" || { DL_WHY="it couldn't be put in place on the stick"; return 1; }; k=$((k + 1)); done
@@ -557,11 +573,28 @@ lock_busy() {
   read -r pid t m < "$L/owner" 2>/dev/null
   [ "$m" = "$MID" ] && is_num "$pid" && ps -p "$pid" >/dev/null 2>&1 && [ $(( $(date +%s) - ${t:-0} )) -lt 43200 ]
 }
+kids() { ps -A -o pid= -o ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'; }
+kill_tree() { local c; for c in $(kids "$1"); do kill_tree "$c" "$2"; done; kill "-$2" "$1" 2>/dev/null; }   # a download runs a few levels down
+stop_fetch() {   # stop a download running in the background on this computer, so the stick can be ejected
+  local L="$WORK/lock" pid t m c i=0
+  [ -d "$L" ] || { say "Nothing is downloading in the background."; return 0; }
+  read -r pid t m < "$L/owner" 2>/dev/null
+  if ! { [ "$m" = "$MID" ] && is_num "$pid" && ps -p "$pid" -o command= 2>/dev/null | grep -q finish-stick; }; then
+    say "Nothing is downloading in the background."; return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || { say "The background download couldn't be stopped from here (the administrator started it). It's safe to wait for it."; return 0; }
+  for c in $(kids "$pid"); do kill_tree "$c" TERM; done   # its download too (curl, freshclam), so it lets go of the stick at once
+  while [ "$i" -lt 20 ] && ps -p "$pid" >/dev/null 2>&1; do sleep 0.5; i=$((i + 1)); done
+  if ps -p "$pid" >/dev/null 2>&1; then kill_tree "$pid" KILL; sleep 0.5; fi
+  ps -p "$pid" >/dev/null 2>&1 || rm -rf "$L"
+  say "Stopped the background download. The stick can be ejected now; it carries on next time."
+}
 finish() { [ "$LOCKED" = 1 ] && rm -rf "$WORK/lock"; [ -n "$TMPWORK" ] && rm -rf "$TMPWORK"; }
 trap finish EXIT
 trap 'RUNNING=0; for x in $ORDER; do [ "${C_STATE[$x]}" = working ] && { C_STATE[$x]=failed; C_NOTE[$x]="Stopped part-way; it carries on next time."; }; done; write_status; exit 0' INT TERM HUP
 
 # ---------- go ----------
+if [ "$CMD" = stop ]; then stop_fetch; CMD=status; QUIET=1; fi
 if ! load_manifest; then
   say "The stick's list of extras (ScanAndFix/components.json) can't be read, so nothing was added. Repairs still work."
   echo "manifest unreadable: $MANIFEST" >&2; exit 0
@@ -578,7 +611,8 @@ show_list() {
     case ${C_STATE[$x]} in
       ready) say "  Ready      ${C_NAME[$x]}" ;;
       *) case ${C_ACT[$x]} in
-           fetch) say "  To get     ${C_NAME[$x]} ($(human "${C_NEED[$x]}"))$( [ "${C_STATE[$x]}" = stale ] && echo ', an update')" ;;
+           fetch) say "  To get     ${C_NAME[$x]} ($(human "${C_NEED[$x]}"))$( [ "${C_STATE[$x]}" = stale ] && echo ', an update')"
+                  [ -n "${C_NOTE[$x]}" ] && say "             ${C_NOTE[$x]}" ;;
            *) say "  $(printf '%-10s' "$(state_word "${C_STATE[$x]}")") ${C_NAME[$x]}"; [ -n "${C_NOTE[$x]}" ] && say "             ${C_NOTE[$x]}" ;;
          esac ;;
     esac
@@ -586,6 +620,12 @@ show_list() {
   say "  Stick: $(human "$FREE0") free of $(human "$TOTAL") ($FSNAME)."
 }
 todo=""; for x in $ORDER; do [ "${C_ACT[$x]}" = fetch ] && todo="$todo $x"; done
+nothing() {   # nothing to download: say so, and whether some extras can't go on this stick at all
+  local x n=0
+  for x in $ORDER; do [ "${C_ACT[$x]}" = skip ] && n=$((n + 1)); done
+  if [ "$n" = 0 ]; then say "Nothing to download: everything is already on the stick."
+  else say "Nothing to download now. $n extra(s) can't go on this stick (too little room, or too big for its format); Reports/stick-finishing.txt says which."; fi
+}
 
 if [ "$CMD" != fetch ]; then
   say "Unbrick extras on this stick:"
@@ -599,8 +639,7 @@ if [ "$CANWRITE" != 1 ]; then
   say "The stick can't be written to (it may be locked or full), so nothing can be added. Repairs still run."; exit 0
 fi
 if [ -z "$todo" ]; then
-  write_status
-  say "Nothing to download: everything that fits is already on the stick."; exit 0
+  write_status; nothing; exit 0
 fi
 
 if [ "$BG" = 1 ]; then   # hand over to a quiet, low-priority copy and return at once, so repairs start now
@@ -616,7 +655,7 @@ if ! take_lock; then say "The stick is already fetching its extras (another wind
 # look again now that this copy has the stick to itself: another copy may have finished some of it meanwhile
 survey; plan
 todo=""; for x in $ORDER; do [ "${C_ACT[$x]}" = fetch ] && todo="$todo $x"; done
-[ -n "$todo" ] || { write_status; say "Nothing to download: everything that fits is already on the stick."; exit 0; }
+[ -n "$todo" ] || { write_status; nothing; exit 0; }
 # partial downloads left by an older list are of no use any more
 for f in "$WORK"/partial/*; do
   [ -e "$f" ] || continue

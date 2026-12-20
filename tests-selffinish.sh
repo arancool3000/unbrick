@@ -11,7 +11,10 @@
 # a fetch killed part-way (resumed on the next run); a stick that fills up during a download; a stick too small for
 # an item; an item only for bigger sticks; FAT32's 4 GB limit (split into pieces, or left off); unsafe list entries
 # and an unsafe archive; a second run downloads nothing; background mode returns at once and one copy runs;
-# a read-only stick; a damaged list; selfcheck.py does not report downloaded extras as "added"; no raw errors on screen.
+# a read-only stick; a damaged list; selfcheck.py does not report downloaded extras as "added", but does report a
+# file slipped in among them or a downloaded app changed afterwards; a newer app already on the stick is never
+# replaced by the list's older one; "stop" ends a background download (so the stick can be ejected) and it carries on
+# next time; no raw errors on screen.
 VM=${VM:-rstest}
 SRC="$(cd "$(dirname "$0")" && pwd)"
 if [ "${1:-}" = --linux ]; then
@@ -208,7 +211,17 @@ chk "nothing already there is downloaded again" '! grep -qE "^GET /(files/app|fi
 chk "the ones that failed are tried again" 'grep -q "^GET /bad/bad.bin" "$SRVLOG"'
 run "$S2" status > "$T/o3b" 2>&1
 chk "status lists ready and missing items" 'grep -q "Ready *Fake app" "$T/o3b" && grep -q "Always damaged" "$T/o3b"'
+chk "...and why the last try didn't work" 'grep -A1 "Always damaged" "$T/o3b" | grep -q "Last try: the download arrived damaged twice"'
 noraw "$T/o3" "second run"; noraw "$T/o3b" "status"
+
+echo "-- 3b. selfcheck still notices files added among the extras"
+printf 'not from the archive' > "$S2/Tools/T/tool/evil.exe"
+cp "$S2/Unbrick.exe" "$T/app.keep"; printf 'X' | dd of="$S2/Unbrick.exe" bs=1 seek=100 conv=notrunc 2>/dev/null
+python3 "$S2/ScanAndFix/selfcheck.py" verify --stick "$S2" > "$T/sc2" 2>&1; rc=$?
+chk "a file slipped into a downloaded tool's folder is reported as added (code $rc)" '[ "$rc" = 1 ] && grep -q "added: Tools/T/tool/evil.exe" "$T/sc2"'
+chk "a downloaded app changed afterwards is reported too" 'grep -q "added: Unbrick.exe" "$T/sc2"'
+chk "...but the untouched extras still aren't" '! grep -qE "added: Tools/T/(tool/run.exe|cut.bin|split.bin)" "$T/sc2"'
+rm -f "$S2/Tools/T/tool/evil.exe"; cp "$T/app.keep" "$S2/Unbrick.exe"
 
 echo "-- 4. stopped part-way (power cut / stick pulled), then started again"
 make_stick || exit 1; S3=$NEW
@@ -249,6 +262,28 @@ chk "the report says the stick filled up" 'grep -q "filled up" "$S3/Reports/stic
 chk "the half download is removed, giving the space back" '[ -z "$(ls "$S3"/.unbrick-finish/partial/ 2>/dev/null)" ] && [ ! -e "$S3/Tools/T/fill.bin" ]'
 noraw "$T/o6" "stick fills up"
 rm -f "$S3/filler"
+
+echo "-- 6b. a newer app already on the stick; stopping a background download"
+rm -rf "$S3/Tools/T" "$S3/.unbrick-finish"
+head -c 1234 /dev/urandom > "$S3/Unbrick.exe"; h0=$(sha "$S3/Unbrick.exe")
+manifest "$S3/ScanAndFix/components.json" "$U" "$U/mark/online" 0 "$(c app "Fake app" 2 "$(f "$U/files/app.bin" Unbrick.exe "$(Z app.bin)" "$(S app.bin)")"),$(c slowres "Slow download" 3 "$(f "$U/slow/slowres.bin" Tools/T/slowres.bin "$(Z slowres.bin)" "$(S slowres.bin)")")"
+: > "$SRVLOG"
+run "$S3" fetch --background > "$T/o6b" 2>&1
+for i in $(seq 1 60); do p=$(ls "$S3"/.unbrick-finish/partial/slowres-* 2>/dev/null | head -1); [ -n "$p" ] && [ "$(fsize "$p")" -gt 200000 ] && break; sleep 0.2; done
+run "$S3" stop > "$T/o6c" 2>&1
+sleep 0.5; p=$(ls "$S3"/.unbrick-finish/partial/slowres-* 2>/dev/null | head -1); h=$(fsize "$p")
+chk "stop says the stick can be ejected now" 'grep -q "can be ejected" "$T/o6c"'
+chk "...and the background download really stopped" '! pgrep -f "$S3/ScanAndFix/finish-stick" >/dev/null && [ ! -d "$S3/.unbrick-finish/lock" ]'
+sleep 1
+chk "...keeping what it had downloaded ($h bytes)" '[ "$h" -gt 0 ] && [ "$h" -lt "$(Z slowres.bin)" ] && [ "$(fsize "$p")" = "$h" ]'
+chk "...and the app is told it's no longer running" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[\"running\"] is False else 1)" "$S3/.unbrick-finish/status.json"'
+run "$S3" stop > "$T/o6e" 2>&1
+chk "stop with nothing running says so plainly" 'grep -q "Nothing is downloading" "$T/o6e"'
+run "$S3" fetch > "$T/o6d" 2>&1
+chk "a newer app already on the stick is kept, not swapped for the list's older one" '[ "$(sha "$S3/Unbrick.exe")" = "$h0" ] && ! grep -q "^GET /files/app.bin" "$SRVLOG"'
+chk "the stopped download carries on and finishes" 'grep -q "^GET /slow/slowres.bin bytes=$h-" "$SRVLOG" && [ "$(sha "$S3/Tools/T/slowres.bin")" = "$(S slowres.bin)" ]'
+noraw "$T/o6b" "stop: start"; noraw "$T/o6c" "stop"; noraw "$T/o6e" "stop twice"; noraw "$T/o6d" "after stop"
+rm -f "$S3/Unbrick.exe"
 
 echo "-- 7. damaged list, read-only stick"
 echo '{"schema":1, "components": [ {"id": ' > "$S3/ScanAndFix/components.json"

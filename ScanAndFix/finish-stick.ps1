@@ -11,9 +11,11 @@ Broken downloads carry on where they stopped (even one started on a Mac or Linux
   powershell -ExecutionPolicy Bypass -File finish-stick.ps1 plan                 what would be downloaded now
   powershell -ExecutionPolicy Bypass -File finish-stick.ps1 fetch                download what's missing
   powershell -ExecutionPolicy Bypass -File finish-stick.ps1 fetch -Background    the same, hidden, low priority
+  powershell -ExecutionPolicy Bypass -File finish-stick.ps1 stop                 stop a background download (to eject)
 Options: -Stick PATH, -Manifest FILE, -Only ID, -Quiet
 Results: Reports\stick-finishing.txt (plain English) and .unbrick-finish\status.json (for the app).
 Same rules as finish-stick.sh (Mac and Linux): FAT32's 4 GB limit, small sticks, no internet, never raw errors.
+A file already on the stick is never replaced (it may be a newer version from a release); only missing files are added.
 For tests only: UNBRICK_FS, UNBRICK_FAT_LIMIT, UNBRICK_STICK_BYTES, UNBRICK_RESERVE_MB, UNBRICK_FRESHCLAM,
 UNBRICK_RETRY_WAIT.
 #>
@@ -37,7 +39,8 @@ $Sep = [IO.Path]::DirectorySeparatorChar
 $NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:LogFile = $null
 
-function Say([string]$t) { if (-not $Quiet) { Write-Host $t } }
+$script:Quiet = [bool]$Quiet
+function Say([string]$t) { if (-not $script:Quiet) { Write-Host $t } }
 function Log([string]$t) {
   if (-not $script:LogFile) { return }
   try { [IO.File]::AppendAllText($script:LogFile, $t + "`n", $NoBom) } catch { }
@@ -258,7 +261,9 @@ function FilePresent($fe) {
     return ((Test-Path -LiteralPath $d -PathType Container) -and @(Get-ChildItem -LiteralPath $d -Force).Count -gt 0)
   }
   $p = OnStick $fe.Save
-  if ((FileLen $p) -eq $fe.Size) { return $true }
+  # a file already there counts, whatever its size: it may be a newer version that came with the stick (the phone zip
+  # carries the latest app), and putting the list's older one over it would undo that. Only empty files are refilled.
+  if ((FileLen $p) -gt 0) { return $true }
   return (PiecesPresent $fe)
 }
 function PartialHave($it, $fe) {
@@ -364,7 +369,7 @@ function WriteStatus($order) {
     else {
       [void]$sb.Append("Repairs work without these; only the parts named above wait for them.$nl")
       if ($script:Online -eq 'no') { [void]$sb.Append("Connect this computer to the internet and start Unbrick again to add them.$nl") }
-      if ($script:Running) { [void]$sb.Append("Still downloading in the background. Take the stick out any time: it carries on next time.$nl") }
+      if ($script:Running) { [void]$sb.Append("Still downloading in the background. If the computer says the stick is in use when you eject it, that's this download: stop it first (finish-stick stop), or wait. It carries on next time.$nl") }
     }
     [void]$sb.Append("Stick: $(Human $sp.Free) free of $(Human $script:Total) ($($script:FsName)).$nl")
     WriteText $script:ReportFile $sb.ToString()
@@ -421,7 +426,23 @@ function UnpackZip($it, $fe, [string]$zip) {
   }
   Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+  RecordUnpacked $it $fe
   return $true
+}
+function RecordUnpacked($it, $fe) {
+  # fingerprints of what an archive unpacked, so selfcheck.py can tell them from files added later (same layout as the Mac/Linux one)
+  try {
+    $dir = Join-Path $script:Work 'unpacked'
+    if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+    $list = Join-Path $dir ([IO.Path]::GetFileName((PartName $it $fe)) + '.sha256')
+    $root = OnStick $fe.Into
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('._') })) {
+      $rel = $fe.Into + '/' + ($f.FullName.Substring($root.Length).TrimStart([char]$Sep) -replace '\\', '/')
+      [void]$sb.Append((ShaOf @($f.FullName)) + '  ' + $rel + "`n")
+    }
+    WriteText $list $sb.ToString()
+  } catch { Log "record: $($_.Exception.Message)" }
 }
 function Place($it, $fe) {
   $p = PartName $it $fe
@@ -559,6 +580,26 @@ function TakeLock {
   return $true
 }
 
+function StopFetch {
+  # stop a download running in the background on this computer, so the stick can be ejected; it carries on next time
+  $L = Join-Path $script:Work 'lock'; $o = Join-Path $L 'owner'
+  $proc = $null
+  if (Test-Path -LiteralPath $o) {
+    $parts = ([IO.File]::ReadAllText($o)).Trim() -split '\s+'
+    if ($parts.Count -ge 3 -and $parts[2] -eq (MachineId) -and (IsNum $parts[0])) {
+      $proc = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+      if ($proc -and $proc.ProcessName -notmatch '^(powershell|pwsh)$') { $proc = $null }   # that number now belongs to something else
+    }
+  }
+  if (-not $proc) { Say 'Nothing is downloading in the background.'; return }
+  try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch {
+    Log "stop: $($_.Exception.Message)"
+    Say "The background download couldn't be stopped from here (the administrator started it). It's safe to wait for it."; return
+  }
+  try { [void]$proc.WaitForExit(10000) } catch { }
+  RemoveLock
+  Say 'Stopped the background download. The stick can be ejected now; it carries on next time.'
+}
 function IsOnline {
   try {
     $req = [System.Net.HttpWebRequest]::Create($script:OnlineUrl)
@@ -572,7 +613,7 @@ function IsOnline {
 
 # ---------- go ----------
 function Main {
-  if ($Command -notin @('status', 'plan', 'fetch')) { Say "Unknown choice: $Command. Use: status, plan, or fetch [-Background]"; return }
+  if ($Command -notin @('status', 'plan', 'fetch', 'stop')) { Say "Unknown choice: $Command. Use: status, plan, fetch [-Background], or stop"; return }
   if ($Background) { $script:Cmd = 'fetch' } else { $script:Cmd = $Command }
   if (-not $Stick) { $Stick = EnvOr 'UNBRICK_STICK' (Split-Path -Parent $PSScriptRoot) }
   try { $script:StickPath = (Resolve-Path -LiteralPath $Stick).ProviderPath.TrimEnd([char]$Sep); if ($script:StickPath -match '^[A-Za-z]:$') { $script:StickPath += $Sep } } catch { $script:StickPath = '' }
@@ -599,6 +640,7 @@ function Main {
   try { if (-not (Test-Path -LiteralPath $rdir)) { [void](New-Item -ItemType Directory -Path $rdir -Force) } } catch { }
   $script:ReportFile = Join-Path $rdir 'stick-finishing.txt'; if (-not $script:CanWrite) { $script:ReportFile = Join-Path $script:Work 'stick-finishing.txt' }
   $script:StatusFile = Join-Path $script:Work 'status.json'
+  if ($script:Cmd -eq 'stop') { StopFetch; $script:Cmd = 'status'; $script:Quiet = $true }
 
   $script:Space = StickSpace
   $script:Total = [long](EnvOr 'UNBRICK_STICK_BYTES' $script:Space.Total)
@@ -616,12 +658,17 @@ function Main {
   $order = Survey $items
   Plan $order
   $todo = @($order | Where-Object { $_.Act -eq 'fetch' })
+  $nothing = {
+    $n = @($order | Where-Object { $_.Act -eq 'skip' }).Count
+    if ($n -eq 0) { Say 'Nothing to download: everything is already on the stick.' }
+    else { Say "Nothing to download now. $n extra(s) can't go on this stick (too little room, or too big for its format); Reports\stick-finishing.txt says which." }
+  }
 
   if ($script:Cmd -ne 'fetch') {
     Say 'Unbrick extras on this stick:'
     foreach ($it in $order) {
       if ($it.State -eq 'ready') { Say "  Ready      $($it.Name)"; continue }
-      if ($it.Act -eq 'fetch') { $extra = ''; if ($it.State -eq 'stale') { $extra = ', an update' }; Say "  To get     $($it.Name) ($(Human $it.Need))$extra"; continue }
+      if ($it.Act -eq 'fetch') { $extra = ''; if ($it.State -eq 'stale') { $extra = ', an update' }; Say "  To get     $($it.Name) ($(Human $it.Need))$extra"; if ($it.Note) { Say "             $($it.Note)" }; continue }
       Say ('  {0,-10} {1}' -f (StateWord $it.State), $it.Name)
       if ($it.Note) { Say "             $($it.Note)" }
     }
@@ -631,7 +678,7 @@ function Main {
     WriteStatus $order; return
   }
   if (-not $script:CanWrite) { Say "The stick can't be written to (it may be locked or full), so nothing can be added. Repairs still run."; return }
-  if ($todo.Count -eq 0) { WriteStatus $order; Say 'Nothing to download: everything that fits is already on the stick.'; return }
+  if ($todo.Count -eq 0) { WriteStatus $order; & $nothing; return }
 
   if ($Background) {   # hand over to a hidden, low-priority copy and return at once, so repairs start now
     if (LockOwnerAlive) { Say 'The stick is already fetching its extras in the background.'; return }
@@ -651,7 +698,7 @@ function Main {
   # look again now that this copy has the stick to itself: another copy may have finished some of it meanwhile
   $order = Survey $items; Plan $order
   $todo = @($order | Where-Object { $_.Act -eq 'fetch' })
-  if ($todo.Count -eq 0) { WriteStatus $order; Say 'Nothing to download: everything that fits is already on the stick.'; return }
+  if ($todo.Count -eq 0) { WriteStatus $order; & $nothing; return }
   # partial downloads left by an older list are of no use any more
   $keep = @{}
   foreach ($it in $items) { foreach ($fe in $it.Files) { if ($fe.Sha.Length -ge 16) { $keep[[IO.Path]::GetFileName((PartName $it $fe))] = 1 } } }
