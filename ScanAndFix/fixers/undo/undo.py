@@ -1,0 +1,2011 @@
+#!/usr/bin/env python3
+"""Unbrick: undo the last change (Linux and Raspberry Pi).
+
+    sudo python3 undo.py                 same as "auto"
+    sudo python3 undo.py auto            list what changed, find when problems began, roll back the change
+                                         that started them (only when it is still causing trouble)
+    sudo python3 undo.py list            only list changes and problems, change nothing
+    sudo python3 undo.py rollback [N]    roll back change set N from the list (default: the newest);
+                                         --include-new also removes packages that set newly installed
+    sudo python3 undo.py kernel          start the previous kernel from the next restart on
+    sudo python3 undo.py pi-keep         Raspberry Pi: keep a copy of the working kernel and firmware for later
+    sudo python3 undo.py pi-firmware     Raspberry Pi: put the kept start-up firmware back
+    sudo python3 undo.py etc [--apply]   settings files (/etc) changed since the problems began, and put them back
+    sudo python3 undo.py snapshots [--apply ID]   Timeshift / Snapper / btrfs snapshots before the change
+    sudo python3 undo.py undo            reverse the last thing this tool did (one command, works offline)
+    sudo python3 undo.py history         everything this tool did on this computer
+
+Options: --days N (default 7), --root DIR (a Linux system mounted from the stick; default /),
+         --stick DIR, --yes (no questions), --json (list only).
+Plain-English lines only. Exit codes: 0 fine, 1 something still wrong, 2 could not run.
+Every change is backed up on the stick first and logged in Undo/last-change/<computer id>/log.jsonl.
+Nothing is deleted: removed things go to Quarantine/ with a restore line.
+"""
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat as stat_
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_STICK = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+APT_MARK = "Unbrick::Undo=1"          # put on every apt command we run, so our own work is never "the last change"
+KERNEL_PKG = re.compile(r"^(linux-(image|modules|headers|kbuild|tools)-|raspberrypi-kernel|raspberrypi-bootloader|linux-image$)")
+SECRET = re.compile(r"^etc/(g?shadow|security/opasswd)|^etc/ssh/.*_key$|^etc/ssl/private/|^etc/NetworkManager/system-connections/"
+                    r"|^etc/wpa_supplicant/|\.key$|\.pem$|^etc/sudoers|^etc/krb5\.keytab|^etc/.*(secret|token|credentials)"
+                    r"|^etc/netplan/|^etc/wireguard/|^etc/openvpn/|^etc/ppp/|^etc/iwd/|^etc/letsencrypt/|\.(keytab|p12|pfx|psk)$")
+# generated or per-machine files that must never be "put back"
+NOISE = re.compile(r"^etc/(machine-id|adjtime|resolv\.conf|mtab|ld\.so\.cache|\.pwd\.lock|fake-hwclock\.data|hostname|hosts|"
+                   r"passwd|group|subuid|subgid|.*-$|.*\.(dpkg|ucf)-(old|new|dist|bak)$|\.git/|\.etckeeper|"
+                   r"apparmor\.d/cache/|ssl/certs/|alternatives/|lvm/(archive|backup|cache)/|cups/subscriptions)")
+DAY = 86400
+NEW_PROBLEM_WINDOW = 2 * DAY          # a problem that starts within 2 days of a change can be blamed on it
+
+OUT = []
+
+
+def say(line=""):
+    print(line, flush=True)
+    OUT.append(line)
+
+
+def fixed(text):
+    say("  %s FIXED %s" % (time.strftime("%H:%M:%S"), text))
+
+
+def warn(text):
+    say("  WARNING: %s" % text)
+
+
+class Plain(Exception):
+    """An error already worded for a person."""
+
+
+def run(cmd, timeout=120, env=None, inp=None):
+    try:
+        e = dict(os.environ, LC_ALL="C", LANG="C", DEBIAN_FRONTEND="noninteractive")
+        e.update(env or {})
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=e,
+                           input=inp.encode() if inp else None)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except OSError as ex:
+        return 127, "", str(ex)
+
+
+def have(tool):
+    return shutil.which(tool) is not None
+
+
+# ------------------------------------------------------------------ where things are
+
+class Ctx(object):
+    def __init__(self, root="/", stick=None, days=7, yes=False):
+        self.root = os.path.abspath(root or "/")
+        self.live = self.root == "/"
+        self.stick = os.path.abspath(stick or os.environ.get("UNBRICK_STICK") or DEFAULT_STICK)
+        self.days = days
+        self.yes = yes
+        self.now = time.time()
+        self.id = self.computer_id()
+        self.logdir = os.path.join(self.stick, "Undo", "last-change", self.id)
+        self.mirror = self.p("/var/lib/unbrick/undo-log.jsonl")
+
+    def p(self, path):
+        return os.path.join(self.root, path.lstrip("/"))
+
+    def computer_id(self):
+        for f in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                with open(self.p(f)) as h:
+                    v = h.read().strip()
+                if v:
+                    return "linux-" + hashlib.sha256(v.encode()).hexdigest()[:12]
+            except OSError:
+                pass
+        return "linux-" + hashlib.sha256(os.uname()[1].encode()).hexdigest()[:12]
+
+    def chroot(self, cmd):
+        """Run a package tool inside the repaired system when it is mounted from the stick."""
+        return cmd if self.live else ["chroot", self.root] + cmd
+
+
+# ------------------------------------------------------------------ the undo log
+
+def log_read(ctx):
+    rows = []
+    for path in (os.path.join(ctx.logdir, "log.jsonl"), ctx.mirror):
+        try:
+            with open(path) as f:
+                for line in f:
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        pass
+            break
+        except OSError:
+            continue
+    last = {}
+    for r in rows:                       # later lines update earlier ones with the same id
+        last.setdefault(r.get("id"), {}).update(r)
+    return sorted(last.values(), key=lambda r: r.get("time", 0))
+
+
+def log_write(ctx, entry):
+    line = json.dumps(entry, sort_keys=True) + "\n"
+    ok = False
+    for path in (os.path.join(ctx.logdir, "log.jsonl"), ctx.mirror):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+            ok = True
+        except OSError:
+            pass
+    if not ok:
+        raise Plain("Could not write the undo log on the stick or the computer, so nothing was changed.")
+
+
+def new_entry(ctx, kind, what):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    bdir = os.path.join(ctx.logdir, stamp)
+    n = 1
+    while os.path.exists(bdir):
+        n += 1
+        bdir = os.path.join(ctx.logdir, "%s-%d" % (stamp, n))
+    try:
+        os.makedirs(bdir)
+    except OSError:
+        raise Plain("Can't write to the stick (full or read-only), so nothing was changed: every change is backed up there first.")
+    return {"id": os.path.basename(bdir), "time": time.time(), "kind": kind, "what": what, "state": "started",
+            "backup": os.path.relpath(bdir, ctx.stick), "undo": {}}
+
+
+def need_space(ctx, mb):
+    try:
+        free = shutil.disk_usage(ctx.stick).free // (1024 * 1024)
+    except OSError:
+        raise Plain("Can't reach the stick, so nothing was changed.")
+    if free < mb:
+        raise Plain("The stick needs %d MB free to keep a backup first (it has %d MB), so nothing was changed." % (mb, free))
+
+
+def quarantine(ctx, path, why):
+    """Move a file or folder into the computer's own Quarantine folder (same disk, so owners, permissions and links survive)
+    and write how to put it back there and on the stick. Returns the new path."""
+    qdir = ctx.p("/var/lib/unbrick/Quarantine/" + time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(qdir, exist_ok=True)
+    dst = os.path.join(qdir, path[len(ctx.root):].lstrip("/").replace("/", "__") if path.startswith(ctx.root) else os.path.basename(path))
+    n = 1
+    while os.path.lexists(dst):
+        n += 1
+        dst = "%s.%d" % (dst.rsplit(".", 1)[0] if n > 2 else dst, n)
+    try:
+        os.rename(path, dst)
+    except OSError:
+        shutil.move(path, dst)
+    shown = lambda x: "/" + os.path.relpath(x, ctx.root)
+    line = "%s\n  was: %s\n  why: %s\n  put it back: sudo mv '%s' '%s'\n" % (os.path.basename(dst), shown(path), why, shown(dst), shown(path))
+    for d in (qdir, os.path.join(ctx.stick, "Quarantine", "undo-" + ctx.id)):
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "RESTORE.txt"), "a") as f:
+                f.write(line)
+        except OSError:
+            pass
+    return dst
+
+
+# ------------------------------------------------------------------ reading what changed
+
+def open_any(path):
+    if path.endswith(".gz"):
+        return io.TextIOWrapper(gzip.open(path), errors="replace")
+    return open(path, errors="replace")
+
+
+def rotated(path):
+    """path, path.1, path.2.gz ... oldest first."""
+    d, base = os.path.split(path)
+    try:
+        names = [n for n in os.listdir(d) if n == base or re.match(re.escape(base) + r"\.\d+(\.gz)?$", n)]
+    except OSError:
+        return []
+
+    def age(n):
+        m = re.search(r"\.(\d+)(\.gz)?$", n)
+        return int(m.group(1)) if m else 0
+    return [os.path.join(d, n) for n in sorted(names, key=age, reverse=True)]
+
+
+def ts(text, fmt):
+    try:
+        return time.mktime(time.strptime(text, fmt))
+    except (ValueError, OverflowError):
+        return None
+
+
+DPKG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (install|upgrade|remove|purge) (\S+) (\S+) (\S+)$")
+
+
+def read_dpkg_log(ctx, since):
+    ev = []
+    for path in rotated(ctx.p("/var/log/dpkg.log")):
+        try:
+            with open_any(path) as f:
+                for line in f:
+                    m = DPKG_LINE.match(line.strip())
+                    if not m:
+                        continue
+                    t = ts(m.group(1), "%Y-%m-%d %H:%M:%S")
+                    if t is None or t < since:
+                        continue
+                    name, _, arch = m.group(3).partition(":")
+                    old = None if m.group(4) == "<none>" else m.group(4)
+                    new = None if m.group(5) == "<none>" else m.group(5)
+                    act = m.group(2)
+                    if act == "purge":
+                        act = "remove"
+                    if act == "upgrade" and old == new:
+                        act = "reinstall"
+                    ev.append({"t": t, "act": act, "pkg": name, "arch": arch, "old": old, "new": new})
+        except (OSError, EOFError, zlib.error):
+            continue
+    ev.sort(key=lambda e: e["t"])
+    return ev
+
+
+def read_apt_history(ctx, since):
+    runs = []
+    cur = None
+    for path in rotated(ctx.p("/var/log/apt/history.log")):
+        try:
+            with open_any(path) as f:
+                for line in f:
+                    line = line.rstrip("\n")
+                    if line.startswith("Start-Date:"):
+                        cur = {"start": ts(" ".join(line.split()[1:]), "%Y-%m-%d %H:%M:%S"), "cmd": "", "end": None}
+                    elif cur is not None and line.startswith("Commandline:"):
+                        cur["cmd"] = line.split(":", 1)[1].strip()
+                    elif cur is not None and line.startswith("End-Date:"):
+                        cur["end"] = ts(" ".join(line.split()[1:]), "%Y-%m-%d %H:%M:%S")
+                        if cur["start"] and cur["start"] >= since - DAY:
+                            runs.append(cur)
+                        cur = None
+        except (OSError, EOFError, zlib.error):
+            continue
+    return runs
+
+
+def ours(ctx, t, log):
+    """Was this package event made by this tool (a rollback, or putting one back)? Then it is not "a change"."""
+    for r in log:
+        if r.get("kind") != "packages":
+            continue
+        for s, e in ((r.get("time"), r.get("end")), (r.get("undo_start"), r.get("undone"))):
+            if s is None:
+                continue
+            if s - 5 <= t <= (e if e is not None else s + 600) + 5:
+                return True
+    return False
+
+
+def change_sets(ctx, days=None):
+    """Package changes grouped the way they happened (one apt run, or dpkg calls close together)."""
+    since = ctx.now - (days or ctx.days) * DAY
+    log = log_read(ctx)
+    runs = read_apt_history(ctx, since)
+    sets = []
+    for e in read_dpkg_log(ctx, since):
+        if ours(ctx, e["t"], log):
+            continue
+        run_ = next((r for r in runs if r["start"] and r["start"] - 2 <= e["t"] <= (r["end"] or r["start"]) + 10), None)
+        if run_ and APT_MARK in run_["cmd"]:
+            continue
+        key = ("apt", run_["start"]) if run_ else None
+        last = sets[-1] if sets else None
+        if last and ((key and last["key"] == key) or (not key and last["key"][0] == "dpkg" and e["t"] - last["end"] < 180)):
+            last["events"].append(e)
+            last["end"] = e["t"]
+        else:
+            sets.append({"key": key or ("dpkg", e["t"]), "start": e["t"], "end": e["t"], "events": [e],
+                         "cmd": run_["cmd"] if run_ else ""})
+    for s in sets:
+        s["id"] = "pkg-%d" % int(s["start"])
+        s["when"] = s["start"]
+        s["kind"] = "packages"
+        s["text"] = describe_set(s)
+    return sets
+
+
+def describe_set(s):
+    up, new, gone, down = [], [], [], []
+    seen = set()
+    for e in s["events"]:
+        if e["pkg"] in seen:
+            continue
+        seen.add(e["pkg"])
+        if e["act"] == "install" and not e["old"]:
+            new.append(e["pkg"])
+        elif e["act"] == "remove":
+            gone.append(e["pkg"])
+        elif e["act"] in ("upgrade", "install") and e["old"] and e["new"]:
+            (down if vcmp(e["new"], "lt", e["old"]) else up).append(e["pkg"])
+    kern = kernels_in(s)
+    parts = []
+    if up:
+        parts.append("updated %s" % names(up))
+    if down:
+        parts.append("downgraded %s" % names(down))
+    if new:
+        parts.append("installed %s" % names(new))
+    if gone:
+        parts.append("removed %s" % names(gone))
+    text = ", ".join(parts) if parts else "changed software"
+    if "unattended" in s["cmd"]:
+        text = "automatically " + text
+    if kern:
+        text += " (including a new kernel, %s)" % kern[-1]
+    return text
+
+
+def names(lst, show=3):
+    lst = list(lst)
+    if len(lst) == 1:
+        return lst[0]
+    if len(lst) <= show:
+        return ", ".join(lst[:-1]) + " and " + lst[-1]
+    return "%d packages (%s and %d more)" % (len(lst), ", ".join(lst[:2]), len(lst) - 2)
+
+
+def kernels_in(s):
+    out = []
+    for e in s["events"]:
+        if e["act"] != "remove" and re.match(r"^linux-image-\d", e["pkg"]):
+            out.append(e["pkg"][len("linux-image-"):])
+        elif e["act"] != "remove" and e["pkg"] == "raspberrypi-kernel":
+            out.append(e["new"] or "")
+    return out
+
+
+VCMP_CACHE = {}
+
+
+def vcmp(a, op, b):
+    key = (a, op, b)
+    if key not in VCMP_CACHE:
+        rc, _, _ = run(["dpkg", "--compare-versions", a, op, b], timeout=10) if have("dpkg") else (1, "", "")
+        if rc not in (0, 1):
+            VCMP_CACHE[key] = natural(a) < natural(b) if op == "lt" else natural(a) > natural(b)
+        else:
+            VCMP_CACHE[key] = rc == 0
+    return VCMP_CACHE[key]
+
+
+def natural(v):
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", v or "")]
+
+
+def other_changes(ctx, since):
+    """Settings changes that are not packages: etckeeper commits and new start-up entries."""
+    out = []
+    if os.path.isdir(ctx.p("/etc/.git")) and have("git"):
+        rc, o, _ = run(["git", "-C", ctx.p("/etc"), "log", "--since=@%d" % int(since), "--format=%ct %s", "-n", "50"], timeout=30)
+        for line in o.splitlines() if rc == 0 else []:
+            t, _, msg = line.partition(" ")
+            if t.isdigit() and not msg.startswith(("committing changes in /etc made by \"apt", "saving uncommitted")):
+                out.append({"id": "etc-%s" % t, "when": int(t), "kind": "settings", "text": "settings in /etc were changed (%s)" % msg[:60]})
+    for d in ("/etc/systemd/system", "/etc/cron.d", "/etc/xdg/autostart", "/etc/profile.d", "/etc/ld.so.preload"):
+        full = ctx.p(d)
+        items = [full] if os.path.isfile(full) else [os.path.join(full, n) for n in safe_listdir(full)]
+        for f in items:
+            try:
+                st = os.lstat(f)
+            except OSError:
+                continue
+            if not stat_.S_ISREG(st.st_mode) or os.path.basename(f).startswith("unbrick"):
+                continue                       # enable/disable links and folders change all the time; Unbrick's own files aren't "the change"
+            if st.st_mtime >= since:
+                out.append({"id": "file-%d-%s" % (int(st.st_mtime), os.path.basename(f)), "when": st.st_mtime, "kind": "startup",
+                            "text": "a start-up entry was added or changed (%s)" % ("/" + os.path.relpath(f, ctx.root))})
+    return out
+
+
+def safe_listdir(d):
+    try:
+        return sorted(os.listdir(d))
+    except OSError:
+        return []
+
+
+# ------------------------------------------------------------------ reading when problems began
+
+PATTERNS = [
+    (re.compile(r"(\S+)\.service: Failed with result '([^']+)'"), lambda m: ("svc:" + m.group(1), "the service %s started failing" % m.group(1))),
+    (re.compile(r"(\S+)\.service: Main process exited, code=(dumped|killed), status=\d+/(SEGV|ABRT|BUS|ILL|FPE)"),
+     lambda m: ("svc:" + m.group(1), "the service %s started crashing" % m.group(1))),
+    (re.compile(r"Process \d+ \(([^)]+)\) of user \d+ dumped core"), lambda m: ("core:" + m.group(1), "the program %s started crashing" % m.group(1))),
+    (re.compile(r"\b([\w.+-]+)\[\d+\]: segfault at"), lambda m: ("core:" + m.group(1), "the program %s started crashing" % m.group(1))),
+    (re.compile(r"Out of memory: Killed process \d+ \(([^)]+)\)"), lambda m: ("oom:" + m.group(1), "the computer started running out of memory (%s was stopped)" % m.group(1))),
+    (re.compile(r"(Kernel panic|Oops:|BUG: |general protection fault|kernel BUG at)"),
+     lambda m: ("kernel", "the system core (kernel) started reporting crashes")),
+    (re.compile(r"Failed to start ([^.]{3,80})\.?$"), lambda m: ("start:" + m.group(1), "\"%s\" stopped starting" % m.group(1))),
+]
+
+
+def match_problem(msg):
+    for rx, f in PATTERNS:
+        m = rx.search(msg)
+        if m:
+            return f(m)
+    return None
+
+
+NOISE_UNITS = re.compile(r"^(svc|start):(user@|user-runtime-dir@|session-|systemd-coredump@|unbrick-)")
+
+
+def add_problem(probs, sig, text, t):
+    if NOISE_UNITS.match(sig):
+        return                                   # a person's login session or our own helpers: not a system problem
+    p = probs.get(sig)
+    if not p:
+        probs[sig] = {"sig": sig, "text": text, "first": t, "last": t, "count": 1}
+    else:
+        p["first"] = min(p["first"], t)
+        p["last"] = max(p["last"], t)
+        p["count"] += 1
+
+
+def problems(ctx, since):
+    """Crashes and failures, keyed by kind, with when each first and last happened."""
+    probs = {}
+    jdir = None if ctx.live else ctx.p("/var/log/journal")
+    if have("journalctl") and (ctx.live or os.path.isdir(jdir or "")):
+        base = ["journalctl", "--no-pager", "-q", "-o", "short-unix", "--since", "@%d" % int(since), "-p", "notice"]
+        if jdir:
+            base[1:1] = ["--directory", jdir]
+        rc, out, _ = run(base + ["-n", "200000"], timeout=180)
+        for line in out.splitlines():
+            t, _, msg = line.partition(" ")
+            try:
+                t = float(t)
+            except ValueError:
+                continue
+            hit = match_problem(msg)
+            if hit:
+                add_problem(probs, hit[0], hit[1], t)
+        for b in sudden_stops(ctx, since, jdir):
+            add_problem(probs, "stop", "the computer started stopping suddenly (crash, freeze or power cut)", b)
+    else:
+        for path in rotated(ctx.p("/var/log/syslog")):
+            try:
+                with open_any(path) as f:
+                    for line in f:
+                        t = syslog_time(line)
+                        if t is None or t < since:
+                            continue
+                        hit = match_problem(line)
+                        if hit:
+                            add_problem(probs, hit[0], hit[1], t)
+            except (OSError, EOFError, zlib.error):
+                continue
+    for f in safe_listdir(ctx.p("/var/crash")):
+        if f.endswith(".crash"):
+            try:
+                t = os.stat(ctx.p("/var/crash/" + f)).st_mtime
+            except OSError:
+                continue
+            if t >= since:
+                prog = re.sub(r"\.\d+$", "", f[:-6]).split("_")[-1]       # _usr_bin_prog.<user number>.crash
+                add_problem(probs, "core:" + prog, "the program %s started crashing" % prog, t)
+    return probs
+
+
+def syslog_time(line):
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", line)
+    if m:
+        return ts(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    m = re.match(r"^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d)", line)
+    if m:
+        y = time.localtime().tm_year
+        t = ts("%d %s" % (y, " ".join(m.group(1).split())), "%Y %b %d %H:%M:%S")
+        if t and t > time.time() + DAY:
+            t = ts("%d %s" % (y - 1, " ".join(m.group(1).split())), "%Y %b %d %H:%M:%S")
+        return t
+    return None
+
+
+def sudden_stops(ctx, since, jdir):
+    """Earlier boots whose log ends without a normal shutdown: the computer crashed, froze or lost power."""
+    base = ["journalctl", "--no-pager", "-q"] + (["--directory", jdir] if jdir else [])
+    rc, out, _ = run(base + ["--list-boots"], timeout=60)
+    ids = []
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) >= 2 and re.match(r"^-?\d+$", f[0]) and re.match(r"^[0-9a-f]{32}$", f[1]):
+            ids.append((int(f[0]), f[1]))
+    stops = []
+    for off, bid in ids:
+        if off == 0 and ctx.live:
+            continue                                     # the boot we are running in now
+        rc, tail, _ = run(base + ["-b", bid, "-o", "short-unix", "-n", "80"], timeout=60)
+        lines = [l for l in tail.splitlines() if l.strip()]
+        if not lines:
+            continue
+        try:
+            end = float(lines[-1].split()[0])
+        except (ValueError, IndexError):
+            continue
+        if end < since:
+            continue
+        if not re.search(r"Journal stopped|systemd-shutdown|Reached target (System )?(Power-Off|Reboot|Shutdown|Halt)|"
+                         r"Shutting down\.|reboot: (Restarting|Power down)|Stopped target", "\n".join(lines)):
+            stops.append(end)
+    return stops
+
+
+# ------------------------------------------------------------------ the shared plain-English summary
+
+def when(t, now=None):
+    now = now or time.time()
+    lt, ln = time.localtime(t), time.localtime(now)
+    hm = time.strftime("%H:%M", lt)
+    days = (time.mktime(ln[:3] + (0, 0, 0, 0, 0, -1)) - time.mktime(lt[:3] + (0, 0, 0, 0, 0, -1))) / DAY
+    days = int(round(days))
+    if days == 0:
+        return "Today at " + hm
+    if days == 1:
+        return "Yesterday at " + hm
+    if days < 7:
+        return "On %s at %s" % (time.strftime("%A", lt), hm)
+    return "On %s at %s" % (time.strftime("%-d %b", lt), hm)
+
+
+def when_l(t, now=None):
+    w = when(t, now)
+    return w[0].lower() + w[1:]
+
+
+def gap(sec):
+    sec = max(0, int(sec))
+    if sec < 90:
+        return "within a minute"
+    if sec < 5400:
+        return "%d minutes later" % round(sec / 60.0)
+    if sec < 36 * 3600:
+        return "%d hours later" % round(sec / 3600.0)
+    return "%d days later" % round(sec / float(DAY))
+
+
+def ago(sec):
+    sec = max(0, int(sec))
+    if sec < 5400:
+        return "%d minutes ago" % max(1, round(sec / 60.0))
+    if sec < 36 * 3600:
+        return "%d hours ago" % round(sec / 3600.0)
+    return "%d days ago" % round(sec / float(DAY))
+
+
+def correlate(changes, probs, window_start, now, last_boot=None, linked=None):
+    """Blame each problem on the newest change before it first happened (within 2 days); when one of those changes is
+    clearly linked to the problem (linked(change, problem)), the newest linked one wins over a newer unrelated one.
+    A problem already seen before the window started (or before any change) is not blamed on anything."""
+    changes = sorted(changes, key=lambda c: c["when"])
+    blamed = {}
+    for p in sorted(probs.values(), key=lambda p: p["first"]):
+        if p["first"] < window_start:
+            continue
+        cand = [c for c in changes if c["when"] <= p["first"] and p["first"] - c["when"] <= NEW_PROBLEM_WINDOW]
+        if not cand:
+            continue
+        tied = [x for x in cand if linked and linked(x, p)]
+        c = tied[-1] if tied else cand[-1]
+        p["still"] = p["last"] >= now - DAY or (last_boot is not None and p["last"] >= last_boot)
+        blamed.setdefault(c["id"], {"change": c, "problems": []})["problems"].append(p)
+    return sorted(blamed.values(), key=lambda b: b["change"]["when"])
+
+
+def summary_lines(os_name, blamed, changes, probs, now):
+    out = []
+    for b in blamed:
+        c = b["change"]
+        ps = sorted(b["problems"], key=lambda p: p["first"])
+        bits = ["%s %s" % (p["text"], gap(p["first"] - c["when"])) for p in ps[:3]]
+        more = "" if len(ps) <= 3 else " (and %d more problems)" % (len(ps) - 3)
+        subj = os_name + " " if c["kind"] == "packages" else ""
+        line = "%s %s%s, and %s%s." % (when(c["when"], now), subj, c["text"], "; ".join(bits), more)
+        still = [p for p in ps if p.get("still")]
+        line += " Still happening (last %s)." % ago(now - max(p["last"] for p in still)) if still else \
+            " It has not happened again since %s." % when_l(max(p["last"] for p in ps), now)
+        out.append(line)
+    if not out:
+        if probs:
+            first = min(probs.values(), key=lambda p: p["first"])
+            out.append("Problems were found (%s, first %s), but nothing changed in the 2 days before they began, "
+                       "so undoing a change is unlikely to help." % (first["text"], when_l(first["first"], now)))
+        elif changes:
+            c = max(changes, key=lambda c: c["when"])
+            out.append("No crashes or failures found. The last change: %s %s%s." % (when(c["when"], now), os_name + " " if c["kind"] == "packages" else "", c["text"]))
+        else:
+            out.append("Nothing changed and nothing failed in this period.")
+    return out
+
+
+# ------------------------------------------------------------------ packages: find the older version
+
+def deb_name(pkg, ver, arch):
+    return "%s_%s_%s.deb" % (pkg, ver.replace(":", "%3a"), arch)
+
+
+def deb_fields(path):
+    rc, out, _ = run(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"], timeout=60)
+    if rc != 0:
+        return None
+    d = {}
+    for line in out.splitlines():
+        k, _, v = line.partition(":")
+        d[k.strip()] = v.strip()
+    return d
+
+
+def deb_matches(path, pkg, ver):
+    d = deb_fields(path)
+    return bool(d) and d.get("Package") == pkg and d.get("Version") == ver
+
+
+def pkg_arch(ctx, pkg, arch):
+    if arch and arch != "all":
+        return arch
+    rc, out, _ = run(ctx.chroot(["dpkg", "--print-architecture"]), timeout=20)
+    return out.strip() or "all"
+
+
+def find_deb(ctx, pkg, ver, arch, tmp, online):
+    """Look for pkg=ver: the computer's own package cache, the stick, our backups, then the official archive."""
+    cands = []
+    for a in {arch, "all", pkg_arch(ctx, pkg, arch)}:
+        n = deb_name(pkg, ver, a)
+        cands.append(os.path.join(apt_archives(ctx), n))
+        for d in safe_listdir(os.path.join(ctx.stick, "Prepared")):
+            cands.append(os.path.join(ctx.stick, "Prepared", d, "debs", n))
+        for root, _, files in os.walk(ctx.logdir):
+            if n in files:
+                cands.append(os.path.join(root, n))
+    for c in cands:
+        if os.path.isfile(c) and deb_matches(c, pkg, ver):
+            return c, "found on the stick" if c.startswith(ctx.stick + os.sep) else "found on this computer"
+    if not online:
+        return None, "not on this computer or the stick, and there is no internet"
+    # 1. apt itself: only the configured (signed, checksummed) sources of this system
+    if ctx.live:
+        cwd = os.getcwd()
+        try:
+            os.chdir(tmp)
+            rc, _, _ = run(["apt-get", "download", "%s=%s" % (pkg, ver)], timeout=300)
+        finally:
+            os.chdir(cwd)
+        for n in safe_listdir(tmp):
+            f = os.path.join(tmp, n)
+            if n.startswith(pkg + "_") and n.endswith(".deb") and deb_matches(f, pkg, ver):
+                return f, "downloaded from this system's official package source"
+    # 2. snapshot.debian.org keeps every version Debian ever published (Debian and 64-bit Raspberry Pi OS)
+    if os_release(ctx).get("ID") == "debian":
+        f = from_snapshot(pkg, ver, pkg_arch(ctx, pkg, arch), tmp)
+        if f:
+            return f, "downloaded from snapshot.debian.org (checksum checked)"
+    return None, "no longer offered by the official package source"
+
+
+def apt_archives(ctx):
+    """Where apt keeps downloaded packages (usually /var/cache/apt/archives, but it can be moved)."""
+    rc, out, _ = run(ctx.chroot(["apt-config", "shell", "A", "Dir::Cache::archives/d"]), timeout=20)
+    m = re.search(r"A='([^']+)'", out)
+    path = m.group(1) if rc == 0 and m else "/var/cache/apt/archives/"
+    return ctx.p(path)
+
+
+def os_release(ctx):
+    d = {}
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(ctx.p(path)) as f:
+                for line in f:
+                    k, _, v = line.strip().partition("=")
+                    d[k] = v.strip('"')
+            break
+        except OSError:
+            continue
+    return d
+
+
+def from_snapshot(pkg, ver, arch, tmp):
+    base = "https://snapshot.debian.org"
+    try:
+        url = "%s/mr/binary/%s/%s/binfiles?fileinfo=1" % (base, urllib.request.quote(pkg), urllib.request.quote(ver, safe=""))
+        with urllib.request.urlopen(url, timeout=30) as r:
+            info = json.loads(r.read().decode())
+        pick = [x["hash"] for x in info.get("result", []) if x.get("architecture") in (arch, "all")]
+        names_ = [fi for h in pick for fi in info.get("fileinfo", {}).get(h, []) if fi.get("archive_name") in ("debian", "debian-security")]
+        if not pick or not names_:
+            return None
+        h = pick[0]
+        dst = os.path.join(tmp, deb_name(pkg, ver, arch))
+        with urllib.request.urlopen("%s/file/%s" % (base, h), timeout=300) as r, open(dst, "wb") as f:
+            shutil.copyfileobj(r, f)
+        s = hashlib.sha1()
+        with open(dst, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                s.update(chunk)
+        if s.hexdigest() != h or not deb_matches(dst, pkg, ver):
+            os.rename(dst, dst + ".bad-checksum")
+            return None
+        return dst
+    except Exception:
+        return None
+
+
+def online():
+    for host in ("deb.debian.org", "archive.ubuntu.com", "snapshot.debian.org"):
+        try:
+            import socket
+            socket.create_connection((host, 443), timeout=5).close()
+            return True
+        except Exception:
+            continue
+    return False
+
+
+# ------------------------------------------------------------------ packages: back up the current version first
+
+def repack(ctx, pkg, dest):
+    """Rebuild a .deb of the version installed now, from the files on disk (like dpkg-repack), so the
+    rollback can always be undone offline. Returns the path or None."""
+    rc, status, _ = run(ctx.chroot(["dpkg-query", "-s", pkg]), timeout=30)
+    if rc != 0 or "Status: install ok installed" not in status:
+        return None
+    fields, conffiles, key = [], [], None
+    for line in status.splitlines():
+        if line.startswith((" ", "\t")):
+            if key == "Conffiles":
+                bits = line.split()
+                if bits and "obsolete" not in bits[2:]:
+                    conffiles.append(bits[0])
+                continue
+            if key in ("Status", "Config-Version"):
+                continue
+            fields.append(line)
+            continue
+        key = line.split(":", 1)[0]
+        if key in ("Status", "Config-Version", "Conffiles"):
+            continue
+        fields.append(line)
+    control = "\n".join(fields).strip() + "\n"
+    ver = re.search(r"^Version: (.+)$", control, re.M).group(1)
+    arch = re.search(r"^Architecture: (.+)$", control, re.M).group(1)
+    rc, lst, _ = run(ctx.chroot(["dpkg-query", "-L", pkg]), timeout=60)
+    paths = [l for l in lst.splitlines() if l.startswith("/") and l != "/."]
+    diverted = {}
+    rc, dv, _ = run(ctx.chroot(["dpkg-divert", "--list"]), timeout=30)
+    for line in dv.splitlines():
+        m = re.match(r"(?:local )?diversion of (\S+) to (\S+)(?: by (\S+))?", line)
+        if m and m.group(3) != pkg:
+            diverted[m.group(1)] = m.group(2)
+    size = 0
+    for p_ in paths:
+        try:
+            st = os.lstat(ctx.p(diverted.get(p_, p_)))
+            if not os.path.isdir(ctx.p(p_)):
+                size += st.st_size
+        except OSError:
+            pass
+    if size > 700 * 1024 * 1024:
+        return None
+    need_space(ctx, size // (1024 * 1024) + 50)
+    info = ctx.p("/var/lib/dpkg/info")
+    out = os.path.join(dest, deb_name(pkg, ver, arch))
+    try:
+        cbuf = io.BytesIO()
+        with tarfile.open(fileobj=cbuf, mode="w:gz", format=tarfile.GNU_FORMAT) as t:
+            addbytes(t, "./control", control.encode(), 0o644)
+            if conffiles:
+                addbytes(t, "./conffiles", ("\n".join(conffiles) + "\n").encode(), 0o644)
+            for suffix in ("preinst", "postinst", "prerm", "postrm", "config", "templates", "triggers", "shlibs", "symbols", "md5sums"):
+                for n in (pkg, "%s:%s" % (pkg, arch)):
+                    f = os.path.join(info, "%s.%s" % (n, suffix))
+                    if os.path.isfile(f):
+                        with open(f, "rb") as h:
+                            addbytes(t, "./" + suffix, h.read(), 0o755 if suffix in ("preinst", "postinst", "prerm", "postrm", "config") else 0o644)
+                        break
+        dbuf_path = out + ".data.tmp"
+        with tarfile.open(dbuf_path, mode="w:gz", format=tarfile.GNU_FORMAT) as t:
+            done = set()
+            for p_ in paths:
+                for parent in parents(p_):                     # dpkg wants every folder before its files
+                    if parent not in done and os.path.isdir(ctx.p(parent)):
+                        t.add(ctx.p(parent), arcname="." + parent, recursive=False)
+                        done.add(parent)
+                if p_ in done:
+                    continue
+                src = ctx.p(diverted.get(p_, p_))
+                if os.path.lexists(src):
+                    t.add(src, arcname="." + p_, recursive=False)
+                    done.add(p_)
+        with open(out, "wb") as f:
+            f.write(b"!<arch>\n")
+            armember(f, "debian-binary", b"2.0\n")
+            armember(f, "control.tar.gz", cbuf.getvalue())
+            with open(dbuf_path, "rb") as h:
+                armember(f, "data.tar.gz", h.read())
+        os.remove(dbuf_path)                                  # our own temporary file
+    except (OSError, tarfile.TarError):
+        return None
+    return out if deb_matches(out, pkg, ver) else None
+
+
+def parents(path):
+    bits = path.strip("/").split("/")[:-1]
+    return ["/" + "/".join(bits[:i + 1]) for i in range(len(bits))]
+
+
+def addbytes(t, name, data, mode):
+    ti = tarfile.TarInfo(name)
+    ti.size, ti.mode, ti.mtime, ti.uname, ti.gname = len(data), mode, int(time.time()), "root", "root"
+    t.addfile(ti, io.BytesIO(data))
+
+
+def armember(f, name, data):
+    f.write(("%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, int(time.time()), 0, 0, "100644", len(data))).encode())
+    f.write(data)
+    if len(data) % 2:
+        f.write(b"\n")
+
+
+# ------------------------------------------------------------------ packages: roll back
+
+def dpkg_busy(ctx):
+    """True when another program holds the package manager's lock (checked the way apt itself checks it)."""
+    import fcntl
+    for name in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"):
+        path = ctx.p(name)
+        if not os.path.exists(path):
+            continue
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    return False
+
+
+def wait_for_dpkg(ctx, seconds=300):
+    end = time.time() + seconds
+    told = False
+    while dpkg_busy(ctx):
+        if time.time() > end:
+            return False
+        if not told:
+            say("  Another program is installing software; waiting for it to finish (up to %d minutes)." % (seconds // 60))
+            told = True
+        time.sleep(5)
+    return True
+
+
+def installed_version(ctx, pkg):
+    rc, out, _ = run(ctx.chroot(["dpkg-query", "-W", "-f", "${db:Status-Abbrev}|${Version}", pkg]), timeout=20)
+    if rc != 0:
+        return None
+    st, _, v = out.partition("|")
+    return v if st.startswith("ii") else None
+
+
+def apt_install_debs(ctx, debs, allowed):
+    """Install local .deb files with apt (it checks dependencies). Refuses if apt wants to remove anything
+    or touch packages outside the set. Returns (ok, plain message)."""
+    if not debs:
+        return True, ""
+    tmpdir = None
+    files = debs
+    if not ctx.live:                                       # the debs must be inside the system we chroot into
+        tmpdir = ctx.p("/var/cache/unbrick-undo")
+        os.makedirs(tmpdir, exist_ok=True)
+        files = []
+        for d in debs:
+            shutil.copy2(d, tmpdir)
+            files.append("/var/cache/unbrick-undo/" + os.path.basename(d))
+    else:
+        files = [os.path.abspath(d) for d in debs]
+    opts = ["-o", APT_MARK, "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+            "--allow-downgrades", "--no-install-recommends", "-y"]
+    mounts = bind_mounts(ctx)
+    try:
+        rc, out, err = run(ctx.chroot(["apt-get", "install", "-s"] + opts + files), timeout=300)
+        if rc != 0:
+            # apt refuses while other software is left broken; dpkg can still check and install just these packages
+            rc2, out2, err2 = run(ctx.chroot(["dpkg", "--dry-run", "-i"] + files), timeout=300)
+            if rc2 != 0:
+                return False, "the package manager says these versions don't fit together (%s)" % first_line(err or out)
+            rc2, out2, err2 = run(ctx.chroot(["dpkg", "--force-confdef", "--force-confold", "-i"] + files), timeout=1800)
+            return (True, "") if rc2 == 0 else (False, "the package manager stopped (%s)" % first_line(err2 or out2))
+        bad = []
+        for line in out.splitlines():
+            m = re.match(r"^(Remv|Inst|Purg) (\S+)", line)
+            if m and (m.group(1) != "Inst" or m.group(2) not in allowed):
+                bad.append(m.group(2))
+        if bad:
+            return False, "it would also have to change %s" % names(sorted(set(bad)))
+        rc, out, err = run(ctx.chroot(["apt-get", "install"] + opts + files), timeout=1800)
+        if rc == 0:
+            return True, ""
+        # apt also tries to finish other software that was left half-installed before, and stops when that fails;
+        # dpkg on its own only touches these packages (it still checks their dependencies)
+        rc2, out2, err2 = run(ctx.chroot(["dpkg", "--force-confdef", "--force-confold", "-i"] + files), timeout=1800)
+        if rc2 == 0:
+            return True, ""
+        return False, "the package manager stopped (%s)" % first_line(err2 or out2 or err or out)
+    finally:
+        unbind(mounts)
+        if tmpdir:
+            for d in files:
+                try:
+                    shutil.move(ctx.p(d), os.path.join(ctx.logdir, os.path.basename(d) + ".copy"))
+                except OSError:
+                    pass
+
+
+def first_line(text):
+    lines = (text or "").splitlines()
+    errs = [l for l in lines if l.strip().startswith(("E: ", "dpkg: error", "dpkg: dependency problems"))]
+    for line in errs + lines:
+        line = line.strip()
+        if line and not line.startswith(("WARNING: apt does not have a stable", "Reading", "Building", "NOTE:")):
+            return re.sub(r"^(E|W): ", "", line)[:160]
+    return "no details"
+
+
+def bind_mounts(ctx):
+    done = []
+    if ctx.live:
+        return done
+    for d in ("/dev", "/proc", "/sys"):
+        tgt = ctx.p(d)
+        if os.path.isdir(tgt) and run(["mount", "--bind", d, tgt], timeout=20)[0] == 0:
+            done.append(tgt)
+    return done
+
+
+def unbind(mounts):
+    for m in reversed(mounts):
+        run(["umount", "-l", m], timeout=20)
+
+
+def rollback_set(ctx, s, include_new=False):
+    """Put every package in change set s back to the version it had before.
+    Returns "done" (packages changed), "nothing" (nothing to change) or "failed" (left as it was)."""
+    if not wait_for_dpkg(ctx):
+        warn("another program is still installing software, so nothing was rolled back; try again when it has finished.")
+        return "failed"
+    want = {}          # pkg -> (version before, arch)
+    new = []
+    for e in s["events"]:
+        if KERNEL_PKG.match(e["pkg"]):
+            continue                                       # kernels are switched at start-up instead (see "kernel")
+        if e["pkg"] in want or e["pkg"] in new:
+            continue
+        if e["act"] in ("upgrade", "install") and e["old"]:
+            want[e["pkg"]] = (e["old"], e["arch"])
+        elif e["act"] == "install" and not e["old"]:
+            new.append(e["pkg"])
+    want = {k: v for k, v in want.items() if installed_version(ctx, k) not in (None, v[0])}
+    new = [p for p in new if installed_version(ctx, p)]
+    if not want and not new and kernels_in(s):
+        say("  That change was a new kernel; the earlier kernel is chosen at start-up instead.")
+        return "nothing"
+    if not want and new and not include_new:
+        say("  That change only added new software (%s); it isn't removed automatically. To remove it (a backup is kept): "
+            "sudo python3 undo.py rollback N --include-new" % names(new))
+        return "nothing"
+    if not want and not (include_new and new):
+        say("  Nothing to put back in that change: the packages are already at their earlier versions.")
+        return "nothing"
+    before = {k: installed_version(ctx, k) for k in want}
+    entry = new_entry(ctx, "packages", "put %s back to the versions from before %s" % (names(sorted(want) or new), when_l(s["when"])))
+    bdir = os.path.join(ctx.stick, entry["backup"])
+    tmp = tempfile.mkdtemp(prefix="unbrick-undo-")
+    net = None
+    debs, missing = [], []
+    for pkg, (ver, arch) in sorted(want.items()):
+        f, how = find_deb(ctx, pkg, ver, arch, tmp, False)
+        if not f:
+            if net is None:
+                net = online()
+            if net:
+                f, how = find_deb(ctx, pkg, ver, arch, tmp, True)
+        if f:
+            debs.append(f)
+            say("  %s %s: %s" % (pkg, ver, how))
+        else:
+            missing.append(pkg)
+            say("  %s %s: %s" % (pkg, ver, how))
+    if missing:
+        warn("the earlier version of %s can't be found, so this change can't be rolled back automatically. "
+             "Run prepare.sh on a healthy computer to keep copies on the stick." % names(missing))
+        entry.update(state="not-needed", end=time.time())
+        log_write(ctx, entry)
+        return "failed"
+    # back up what is installed now, so "undo" works offline
+    backups = []
+    for pkg in sorted(want) + (new if include_new else []):
+        b = repack(ctx, pkg, bdir)
+        if not b:
+            warn("couldn't keep a backup copy of %s, so nothing was changed." % pkg)
+            entry.update(state="not-needed", end=time.time())
+            log_write(ctx, entry)
+            return "failed"
+        backups.append(os.path.relpath(b, ctx.stick))
+    entry["undo"] = {"reinstall": backups, "unhold": sorted(want), "pkgs": {k: v[0] for k, v in want.items()},
+                     "removed": new if include_new else []}
+    entry["change"] = s["id"]
+    log_write(ctx, entry)                                   # logged before anything changes
+    ok, why = apt_install_debs(ctx, debs, set(want))
+    if ok and include_new and new:
+        ok, why = apt_remove(ctx, new)
+    entry["end"] = time.time()
+    if not ok:
+        entry["state"] = "failed"
+        log_write(ctx, entry)
+        changed = [k for k in want if installed_version(ctx, k) != before[k]] + [p for p in new if include_new and not installed_version(ctx, p)]
+        if changed:                                        # half-done: put the newer versions straight back
+            back = undo_entry(ctx, entry, quiet=True)
+            warn("could not roll back the packages (%s); %s" % (why, "everything was put back as it was." if back else
+                 "some packages were changed, and putting them back did not fully work: run 'undo.py undo' with this stick."))
+        else:
+            warn("could not roll back the packages (%s); nothing was changed." % why)
+        return "failed"
+    if want:
+        run(ctx.chroot(["apt-mark", "hold"] + sorted(want)), timeout=60)
+    entry["state"] = "done"
+    log_write(ctx, entry)
+    if want:
+        fixed("rolled back %s to the versions from before %s, and paused their updates so the problem doesn't come back "
+              "(undo: undo.py undo)" % (names(sorted(want)), when_l(s["when"])))
+    if include_new and new:
+        fixed("removed %s, added %s (a backup copy is on the stick; undo: undo.py undo)" % (names(new), when_l(s["when"])))
+    return "done"
+
+
+def apt_remove(ctx, pkgs):
+    opts = ["-o", APT_MARK, "-o", "DPkg::Lock::Timeout=300", "-y"]
+    rc, out, err = run(ctx.chroot(["apt-get", "remove", "-s"] + opts + pkgs), timeout=300)
+    extra = [m.group(1) for m in re.finditer(r"^Remv (\S+)", out, re.M) if m.group(1) not in pkgs]
+    if rc != 0 or extra:
+        return False, "removing them would also remove %s" % names(extra) if extra else first_line(err)
+    rc, out, err = run(ctx.chroot(["apt-get", "remove"] + opts + pkgs), timeout=900)
+    return rc == 0, first_line(err)
+
+
+# ------------------------------------------------------------------ kernel
+
+def is_pi(ctx):
+    try:
+        with open(ctx.p("/proc/device-tree/model") if ctx.live else "/nonexistent", "rb") as f:
+            if b"Raspberry Pi" in f.read():
+                return True
+    except OSError:
+        pass
+    return os.path.isfile(ctx.p("/boot/firmware/config.txt")) or (
+        os.path.isfile(ctx.p("/boot/config.txt")) and os.path.isfile(ctx.p("/boot/start.elf")))
+
+
+def pi_boot(ctx):
+    return ctx.p("/boot/firmware") if os.path.isfile(ctx.p("/boot/firmware/config.txt")) else ctx.p("/boot")
+
+
+def kernels(ctx):
+    """Installed kernel versions with both the kernel and its start-up file (initrd), oldest first."""
+    vers = []
+    for n in safe_listdir(ctx.p("/boot")):
+        m = re.match(r"^vmlinu[xz]-(.+)$", n)
+        if m and not m.group(1).endswith((".old", ".bak", ".dpkg-tmp")):
+            v = m.group(1)
+            if os.path.exists(ctx.p("/boot/initrd.img-" + v)) or os.path.exists(ctx.p("/boot/initramfs-%s.img" % v)):
+                if os.path.isdir(ctx.p("/lib/modules/" + v)) or os.path.isdir(ctx.p("/usr/lib/modules/" + v)):
+                    vers.append(v)
+    vers.sort(key=natural)
+    return vers
+
+
+def running_kernel(ctx):
+    return os.uname()[2] if ctx.live else None
+
+
+def grub_entries(ctx):
+    """(menu id, kernel version) for every 'advanced options' entry in grub.cfg."""
+    out = []
+    sub = None
+    try:
+        with open(ctx.p("/boot/grub/grub.cfg"), errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                m = re.match(r"^submenu .*\$menuentry_id_option '([^']+)'", s)
+                if m:
+                    sub = m.group(1)
+                m = re.match(r"^menuentry '[^']*' .*\$menuentry_id_option '(gnulinux-(.+)-advanced-[^']+)'", s)
+                if m and sub:
+                    out.append((sub + ">" + m.group(1), m.group(2)))
+    except OSError:
+        pass
+    return out
+
+
+def set_grub_default(ctx, value, entry):
+    path = ctx.p("/etc/default/grub")
+    with open(path) as f:
+        text = f.read()
+    bdir = os.path.join(ctx.stick, entry["backup"])
+    shutil.copy2(path, os.path.join(bdir, "etc-default-grub"))
+    shutil.copy2(ctx.p("/boot/grub/grub.cfg"), os.path.join(bdir, "grub.cfg"))
+    entry["undo"] = {"restore": [["etc-default-grub", "/etc/default/grub"], ["grub.cfg", "/boot/grub/grub.cfg"]], "then": "update-grub"}
+    log_write(ctx, entry)
+    line = 'GRUB_DEFAULT="%s"' % value
+    if re.search(r"^GRUB_DEFAULT=.*$", text, re.M):
+        text = re.sub(r"^GRUB_DEFAULT=.*$", line, text, count=1, flags=re.M)
+    else:
+        text += "\n" + line + "\n"
+    write_atomic(path, text)
+    return update_grub(ctx)
+
+
+def update_grub(ctx):
+    mounts = bind_mounts(ctx)
+    try:
+        for cmd in (["update-grub"], ["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]):
+            if ctx.live and not have(cmd[0]):
+                continue
+            rc, _, _ = run(ctx.chroot(cmd), timeout=300)
+            if rc == 0:
+                return True
+        return False
+    finally:
+        unbind(mounts)
+
+
+def write_atomic(path, text):
+    tmp = path + ".unbrick-tmp"
+    st = os.stat(path)
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.rename(tmp, path)
+
+
+def kernel_previous(ctx, newer_than_change=None):
+    """Make the computer start the previous kernel. Returns True when switched (needs a restart)."""
+    if is_pi(ctx):
+        return pi_previous(ctx)
+    ks = kernels(ctx)
+    cur = running_kernel(ctx) or (ks[-1] if ks else None)
+    if len(ks) < 2 or cur not in ks:
+        say("  Only one kernel is installed, so there is no earlier one to go back to.")
+        return False
+    idx = ks.index(cur)
+    if idx == 0:
+        say("  The computer already runs the oldest installed kernel (%s)." % cur)
+        return False
+    prev = ks[idx - 1]
+    # prefer the normal (not recovery) entry
+    ids = [i for i, v in grub_entries(ctx) if v == prev and "recovery" not in i]
+    if not ids or not os.path.isfile(ctx.p("/etc/default/grub")):
+        warn("the earlier kernel %s is installed, but this computer's start-up menu (GRUB) can't be changed automatically. "
+             "Hold Shift (or press Esc) while it starts, choose 'Advanced options' and pick %s." % (prev, prev))
+        return False
+    need_space(ctx, 5)
+    entry = new_entry(ctx, "kernel", "start the earlier kernel %s instead of %s" % (prev, cur))
+    if set_grub_default(ctx, ids[0], entry):
+        entry.update(state="done", end=time.time())
+        log_write(ctx, entry)
+        fixed("from the next restart the computer starts the earlier kernel %s (the newer %s stays installed; undo: undo.py undo)" % (prev, cur))
+        return True
+    entry.update(state="failed", end=time.time())
+    log_write(ctx, entry)
+    undo_entry(ctx, entry, quiet=True)
+    warn("couldn't update the start-up menu, so it was left as it was.")
+    return False
+
+
+# Raspberry Pi: the firmware loads kernel and device tree files from config.txt's os_prefix folder.
+PI_KEEP = "unbrick-kernel-"
+
+
+def pi_kernel_files(boot):
+    return [n for n in safe_listdir(boot) if re.match(r"^(kernel[\w]*\.img|initramfs[\w]*|.*\.dtb)$", n)]
+
+
+def pi_keep(ctx, quiet=False):
+    """Copy the working kernel, device trees, overlays and modules so a later bad update can be undone."""
+    boot = pi_boot(ctx)
+    if not os.path.isfile(os.path.join(boot, "config.txt")):
+        if not quiet:
+            say("  Not a Raspberry Pi system.")
+        return False
+    ver = running_kernel(ctx) or (kernels(ctx) or ["unknown"])[-1]
+    dst = os.path.join(boot, PI_KEEP + ver)
+    if os.path.isdir(dst):
+        if not quiet:
+            say("  A copy of the working kernel %s is already kept." % ver)
+        return True
+    files = pi_kernel_files(boot)
+    size = sum(os.path.getsize(os.path.join(boot, n)) for n in safe_listdir(boot)
+               if os.path.isfile(os.path.join(boot, n)) and re.match(r"^(kernel|initramfs|start|fixup|bootcode|.*\.dtb$)", n)) \
+        + dir_size(os.path.join(boot, "overlays"))
+    free = shutil.disk_usage(boot).free
+    if free < size * 2 + 20 * 1024 * 1024:
+        warn("the start-up partition is too full to keep a copy of the working kernel (%d MB needed)." % (size * 2 // 1048576 + 20))
+        return False
+    entry = new_entry(ctx, "pi-keep", "keep a copy of the working kernel %s" % ver)
+    entry["undo"] = {"quarantine": ["/" + os.path.relpath(dst, ctx.root)]}
+    log_write(ctx, entry)
+    tmp = dst + ".tmp"
+    os.makedirs(tmp, exist_ok=True)
+    for n in files:
+        shutil.copy2(os.path.join(boot, n), os.path.join(tmp, n))
+    if os.path.isdir(os.path.join(boot, "overlays")):
+        shutil.copytree(os.path.join(boot, "overlays"), os.path.join(tmp, "overlays"))
+    fw = [n for n in safe_listdir(boot) if re.match(r"^(start\w*\.elf|fixup\w*\.dat|bootcode\.bin)$", n)]
+    if fw:
+        os.makedirs(os.path.join(tmp, "firmware"), exist_ok=True)
+        for n in fw:
+            shutil.copy2(os.path.join(boot, n), os.path.join(tmp, "firmware", n))
+    mods = ctx.p("/lib/modules/" + ver)
+    if os.path.isdir(mods):                 # old Pi kernels delete their modules on update: keep them on the stick
+        need_space(ctx, dir_size(mods) // 1048576 + 20)
+        with tarfile.open(os.path.join(ctx.logdir, "pi-modules-%s.tar.gz" % ver), "w:gz") as t:
+            t.add(mods, arcname="lib/modules/" + ver)
+    os.rename(tmp, dst)
+    entry.update(state="done", end=time.time(), version=ver)
+    log_write(ctx, entry)
+    # keep at most two copies; older ones go to Quarantine
+    kept = sorted([n for n in safe_listdir(boot) if n.startswith(PI_KEEP) and not n.endswith(".tmp")],
+                  key=lambda n: os.path.getmtime(os.path.join(boot, n)))
+    for n in kept[:-2]:
+        quarantine(ctx, os.path.join(boot, n), "older spare kernel copy made by Unbrick")
+    fixed("kept a copy of the working kernel %s on the start-up partition (%d MB), so a bad kernel update can be undone" % (ver, size // 1048576))
+    return True
+
+
+def dir_size(d):
+    total = 0
+    for r, _, files in os.walk(d):
+        for n in files:
+            try:
+                total += os.lstat(os.path.join(r, n)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def pi_previous(ctx):
+    boot = pi_boot(ctx)
+    cfg = os.path.join(boot, "config.txt")
+    cur = running_kernel(ctx)
+    with open(cfg) as f:
+        text = f.read()
+    if re.search(r"^\s*os_prefix=%s" % re.escape(PI_KEEP), text, re.M):
+        say("  The Raspberry Pi is already set to start an earlier kernel.")
+        return False
+    # candidates: copies we kept, then earlier versioned kernels Raspberry Pi OS (bookworm) leaves installed
+    cands = []
+    for n in safe_listdir(boot):
+        if n.startswith(PI_KEEP) and os.path.isdir(os.path.join(boot, n)):
+            v = n[len(PI_KEEP):]
+            if v != cur:
+                cands.append((v, "kept"))
+    for v in kernels(ctx):
+        if v != cur and os.path.isdir(ctx.p("/usr/lib/linux-image-" + v)) and (cur is None or natural(v) < natural(cur)):
+            cands.append((v, "installed"))
+    older = [c for c in cands if cur is None or natural(c[0]) < natural(cur)]
+    if not older:
+        say("  No earlier Raspberry Pi kernel is available. Unbrick keeps a copy of the working kernel from now on ('pi-keep').")
+        return False
+    ver, src = sorted(older, key=lambda c: natural(c[0]))[-1]
+    need_space(ctx, 5)
+    entry = new_entry(ctx, "kernel", "start the earlier Raspberry Pi kernel %s" % ver)
+    bdir = os.path.join(ctx.stick, entry["backup"])
+    shutil.copy2(cfg, os.path.join(bdir, "config.txt"))
+    rel_cfg = "/" + os.path.relpath(cfg, ctx.root)
+    entry["undo"] = {"restore": [["config.txt", rel_cfg]], "quarantine": []}
+    log_write(ctx, entry)
+    folder = PI_KEEP + ver
+    dst = os.path.join(boot, folder)
+    if src == "installed" and not os.path.isdir(dst):
+        kimg = [n for n in safe_listdir(boot) if re.match(r"^kernel.*\.img$", n)]
+        # the firmware picks the file name it normally would (kernel8.img, kernel_2712.img ...): copy the old kernel under each
+        os.makedirs(dst + ".tmp", exist_ok=True)
+        for n in kimg:
+            shutil.copy2(ctx.p("/boot/vmlinuz-" + ver), os.path.join(dst + ".tmp", n))
+        ird = ctx.p("/boot/initrd.img-" + ver)
+        for n in safe_listdir(boot):
+            if n.startswith("initramfs") and os.path.isfile(ird):
+                shutil.copy2(ird, os.path.join(dst + ".tmp", n))
+        lib = ctx.p("/usr/lib/linux-image-" + ver)
+        for r, _, fs in os.walk(lib):
+            for n in fs:
+                if n.endswith(".dtb"):
+                    shutil.copy2(os.path.join(r, n), os.path.join(dst + ".tmp", n))
+        if os.path.isdir(os.path.join(lib, "overlays")):
+            shutil.copytree(os.path.join(lib, "overlays"), os.path.join(dst + ".tmp", "overlays"))
+        os.rename(dst + ".tmp", dst)
+        entry["undo"]["quarantine"].append("/" + os.path.relpath(dst, ctx.root))
+        log_write(ctx, entry)
+    mods = ctx.p("/lib/modules/" + ver)
+    tarball = os.path.join(ctx.logdir, "pi-modules-%s.tar.gz" % ver)
+    if not os.path.isdir(mods) and os.path.isfile(tarball):
+        with tarfile.open(tarball) as t:
+            t.extractall(ctx.root, members=[m for m in t.getmembers() if m.name.startswith("lib/modules/%s" % ver)])
+        entry["undo"]["quarantine"].append("/lib/modules/" + ver)
+        log_write(ctx, entry)
+    if not os.path.isdir(mods):
+        warn("the earlier kernel %s has no driver files (modules) left, so it can't be started safely; nothing was changed." % ver)
+        undo_entry(ctx, entry, quiet=True)
+        return False
+    text = text.rstrip("\n") + "\n\n[all]\n# Unbrick: start the earlier kernel. Undo: remove these two lines.\nos_prefix=%s/\n" % folder
+    write_atomic(cfg, text)
+    entry.update(state="done", end=time.time())
+    log_write(ctx, entry)
+    fixed("from the next restart the Raspberry Pi starts the earlier kernel %s (undo: undo.py undo)" % ver)
+    return True
+
+
+def pi_firmware(ctx):
+    """Put back the start-up firmware (start*.elf, fixup*.dat, bootcode.bin) from the newest kept copy that differs."""
+    boot = pi_boot(ctx)
+    kept = sorted([n for n in safe_listdir(boot) if n.startswith(PI_KEEP) and os.path.isdir(os.path.join(boot, n, "firmware"))],
+                  key=lambda n: -os.path.getmtime(os.path.join(boot, n)))
+    for k in kept:
+        src = os.path.join(boot, k, "firmware")
+        diff = [n for n in safe_listdir(src) if not same_file(os.path.join(src, n), os.path.join(boot, n))]
+        if not diff:
+            continue
+        need_space(ctx, dir_size(src) // 1048576 + 5)
+        entry = new_entry(ctx, "pi-firmware", "put back the Raspberry Pi start-up firmware kept with %s" % k[len(PI_KEEP):])
+        bdir = os.path.join(ctx.stick, entry["backup"])
+        entry["undo"] = {"restore": []}
+        for n in diff:
+            if os.path.isfile(os.path.join(boot, n)):
+                shutil.copy2(os.path.join(boot, n), os.path.join(bdir, n))
+                entry["undo"]["restore"].append([n, "/" + os.path.relpath(os.path.join(boot, n), ctx.root)])
+        log_write(ctx, entry)
+        for n in diff:
+            shutil.copy2(os.path.join(src, n), os.path.join(boot, n + ".unbrick-tmp"))
+            os.rename(os.path.join(boot, n + ".unbrick-tmp"), os.path.join(boot, n))
+        entry.update(state="done", end=time.time())
+        log_write(ctx, entry)
+        fixed("put back %d Raspberry Pi start-up firmware files from the kept copy; restart to use them (undo: undo.py undo)" % len(diff))
+        return True
+    say("  No kept firmware differs from the one in use, so there is nothing to put back.")
+    return False
+
+
+def same_file(a, b):
+    try:
+        with open(a, "rb") as x, open(b, "rb") as y:
+            return hashlib.sha256(x.read()).digest() == hashlib.sha256(y.read()).digest()
+    except OSError:
+        return False
+
+
+# ------------------------------------------------------------------ settings files (/etc)
+
+def etc_changes(ctx, since):
+    """Files in /etc changed since 'since', with where an earlier copy can be found."""
+    out = []
+    etc = ctx.p("/etc")
+    if os.path.isdir(os.path.join(etc, ".git")) and have("git"):
+        rc, base, _ = run(["git", "-C", etc, "rev-list", "-1", "--before=@%d" % int(since), "HEAD"], timeout=30)
+        base = base.strip()
+        if base:
+            rc, o, _ = run(["git", "-C", etc, "diff", "--name-status", base], timeout=60)
+            for line in o.splitlines():
+                st, _, path = line.partition("\t")
+                if path and not skip_etc("etc/" + path):
+                    out.append({"path": "/etc/" + path, "how": "etckeeper", "base": base, "new": st.startswith("A")})
+            rc, o, _ = run(["git", "-C", etc, "ls-files", "--others", "--exclude-standard"], timeout=60)
+            for path in o.splitlines():
+                p_ = os.path.join(etc, path)
+                if path and not skip_etc("etc/" + path) and os.path.getmtime(p_) >= since:
+                    out.append({"path": "/etc/" + path, "how": "etckeeper", "base": base, "new": True})
+            return out
+    snap = etc_snapshot_before(ctx, since)
+    if not snap:
+        return None
+    try:
+        with tarfile.open(snap) as t:
+            names_ = {m.name: m for m in t.getmembers() if m.isfile() or m.issym()}
+            for r, dirs, files in os.walk(etc):
+                for n in files:
+                    full = os.path.join(r, n)
+                    rel = "etc/" + os.path.relpath(full, etc)
+                    if skip_etc(rel):
+                        continue
+                    try:
+                        if os.lstat(full).st_mtime < since:
+                            continue
+                    except OSError:
+                        continue
+                    m = names_.get(rel)
+                    if m is None:
+                        out.append({"path": "/" + rel, "how": "snapshot", "base": snap, "new": True})
+                    elif m.isfile():
+                        f = t.extractfile(m)
+                        with open(full, "rb") as h:
+                            if f.read() != h.read():
+                                out.append({"path": "/" + rel, "how": "snapshot", "base": snap, "new": False})
+    except (OSError, tarfile.TarError):
+        return None
+    return out
+
+
+def skip_etc(rel):
+    return bool(SECRET.search(rel) or NOISE.search(rel))
+
+
+def etc_snapshot_before(ctx, since):
+    """Newest /etc copy on the stick (made by safety.py's undo point or prepare) older than 'since'."""
+    best = None
+    for root in (os.path.join(ctx.stick, "Undo"), ctx.logdir):
+        for r, _, files in os.walk(root):
+            for n in files:
+                if n == "etc.tar.gz":
+                    f = os.path.join(r, n)
+                    t = os.path.getmtime(f)
+                    if t < since and (best is None or t > best[0]):
+                        best = (t, f)
+    return best[1] if best else None
+
+
+def etc_restore(ctx, items):
+    need_space(ctx, 50)
+    entry = new_entry(ctx, "etc", "put back %d settings files" % len(items))
+    bdir = os.path.join(ctx.stick, entry["backup"])
+    entry["undo"] = {"restore": [], "quarantine": [], "moved_back": []}
+    log_write(ctx, entry)
+    done = 0
+    for it in items:
+        full = ctx.p(it["path"])
+        if it["new"]:
+            if os.path.lexists(full):
+                q = quarantine(ctx, full, "settings file added after the problems began")
+                entry["undo"]["moved_back"].append(["/" + os.path.relpath(q, ctx.root), it["path"]])
+                done += 1
+            continue
+        if os.path.lexists(full):
+            keep = os.path.join(bdir, "files", it["path"].lstrip("/"))
+            os.makedirs(os.path.dirname(keep), exist_ok=True)
+            shutil.copy2(full, keep, follow_symlinks=False)
+            entry["undo"]["restore"].append([os.path.join("files", it["path"].lstrip("/")), it["path"]])
+        else:
+            entry["undo"]["quarantine"].append(it["path"])
+        log_write(ctx, entry)
+        if it["how"] == "etckeeper":
+            rc, data, _ = run_bytes(["git", "-C", ctx.p("/etc"), "show", "%s:%s" % (it["base"], it["path"][5:])])
+            if rc != 0:
+                continue
+        else:
+            with tarfile.open(it["base"]) as t:
+                f = t.extractfile(it["path"].lstrip("/"))
+                data = f.read() if f else None
+            if data is None:
+                continue
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        st = os.stat(full) if os.path.exists(full) else None
+        with open(full + ".unbrick-tmp", "wb") as f:
+            f.write(data)
+        if st:
+            os.chmod(full + ".unbrick-tmp", st.st_mode & 0o7777)
+            os.chown(full + ".unbrick-tmp", st.st_uid, st.st_gid)
+        os.rename(full + ".unbrick-tmp", full)
+        done += 1
+    entry.update(state="done", end=time.time())
+    log_write(ctx, entry)
+    fixed("put back %d settings files from before the problems began (undo: undo.py undo)" % done)
+
+
+def run_bytes(cmd):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, b"", b""
+
+
+# ------------------------------------------------------------------ whole-system snapshots
+
+def snapshots(ctx):
+    out = []
+    if have("timeshift") and ctx.live:
+        rc, o, _ = run(["timeshift", "--list", "--scripted"], timeout=120)
+        for line in o.splitlines():
+            m = re.match(r"^\s*\d+\s+>\s+(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)\s+\S*\s*(.*)$", line)
+            if m:
+                t = ts(m.group(1), "%Y-%m-%d_%H-%M-%S")
+                out.append({"tool": "timeshift", "id": m.group(1), "when": t, "desc": m.group(2).strip()})
+    if have("snapper") and ctx.live:
+        rc, o, _ = run(["snapper", "--no-headers", "--separator", "|", "list", "--columns", "number,date,description"], timeout=60)
+        if rc != 0:
+            rc, o, _ = run(["snapper", "list"], timeout=60)
+        for line in o.splitlines():
+            f = [x.strip() for x in line.split("|")]
+            if len(f) >= 3 and f[0].rstrip("*-+ ").isdigit() and f[0].rstrip("*-+ ") != "0":
+                t = None
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%a %d %b %Y %H:%M:%S %Z", "%a %b %d %H:%M:%S %Y"):
+                    t = t or ts(f[1] if len(f) == 3 else f[3], fmt)
+                out.append({"tool": "snapper", "id": f[0].rstrip("*-+ "), "when": t, "desc": f[-1]})
+    if not out and have("btrfs") and ctx.live:
+        rc, o, _ = run(["btrfs", "subvolume", "list", "-s", "/"], timeout=60)
+        for line in o.splitlines():
+            m = re.search(r"otime (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .* path (\S+)", line)
+            if m:
+                out.append({"tool": "btrfs", "id": m.group(2), "when": ts(m.group(1), "%Y-%m-%d %H:%M:%S"), "desc": ""})
+    return out
+
+
+def snapshot_restore(ctx, snap):
+    entry = new_entry(ctx, "snapshot", "go back to the %s snapshot from %s" % (snap["tool"], when_l(snap["when"]) if snap["when"] else snap["id"]))
+    if snap["tool"] == "timeshift":
+        rc, o, _ = run(["timeshift", "--create", "--scripted", "--comments", "Unbrick: before going back"], timeout=3600)
+        m = re.search(r"(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)", o)
+        if rc != 0 or not m:
+            raise Plain("Couldn't make a fresh Timeshift snapshot first, so nothing was changed.")
+        entry["undo"] = {"timeshift": m.group(1)}
+        log_write(ctx, entry)
+        rc, o, e = run(["timeshift", "--restore", "--snapshot", snap["id"], "--scripted", "--yes", "--skip-grub"], timeout=7200)
+    elif snap["tool"] == "snapper":
+        rc, o, _ = run(["snapper", "create", "--print-number", "--description", "Unbrick: before going back"], timeout=600)
+        if rc != 0 or not o.strip().isdigit():
+            raise Plain("Couldn't make a fresh Snapper snapshot first, so nothing was changed.")
+        entry["undo"] = {"snapper": o.strip()}
+        log_write(ctx, entry)
+        rc, o, e = run(["snapper", "undochange", "%s..%s" % (snap["id"], o.strip())], timeout=7200)
+    else:
+        raise Plain("Plain btrfs snapshots can't be restored automatically; see Guide/Undo.md.")
+    entry.update(state="done" if rc == 0 else "failed", end=time.time())
+    log_write(ctx, entry)
+    if rc == 0:
+        fixed("went back to the snapshot from %s; restart the computer (undo: undo.py undo)" % (when_l(snap["when"]) if snap["when"] else snap["id"]))
+    else:
+        warn("going back to the snapshot did not finish (%s). Run 'undo.py undo' to return to how it was." % first_line(e or o))
+
+
+# ------------------------------------------------------------------ undo what this tool did
+
+def undo_entry(ctx, entry, quiet=False):
+    u = entry.get("undo", {})
+    ok = True
+    entry["undo_start"] = time.time()
+    if u.get("reinstall"):
+        log_write(ctx, entry)                     # so the package log knows these installs are ours
+    if u.get("reinstall"):
+        if not wait_for_dpkg(ctx):
+            say("  Another program is installing software right now; try 'undo' again when it has finished.")
+            return False
+        debs = [os.path.join(ctx.stick, d) for d in u["reinstall"]]
+        missing = [d for d in debs if not os.path.isfile(d)]
+        if missing:
+            say("  The backup copies are not on this stick; plug in the stick that made the change.")
+            return False
+        run(ctx.chroot(["apt-mark", "unhold"] + u.get("unhold", [])), timeout=60)
+        good, why = apt_install_debs(ctx, debs, set(u.get("pkgs", {})) | set(u.get("removed", [])))
+        if not good:
+            mounts = bind_mounts(ctx)
+            try:
+                files = debs
+                rc, _, err = run(ctx.chroot(["dpkg", "-i"] + files) if ctx.live else ["false"], timeout=1800)
+            finally:
+                unbind(mounts)
+            ok = rc == 0
+            if not ok:
+                say("  Couldn't put the newer packages back: %s." % why)
+    for src, dst in u.get("restore", []):
+        s = os.path.join(ctx.stick, entry["backup"], src)
+        if os.path.lexists(s):
+            d = ctx.p(dst)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copy2(s, d + ".unbrick-tmp", follow_symlinks=False)
+            os.rename(d + ".unbrick-tmp", d)
+        else:
+            ok = False
+    for path in u.get("quarantine", []):
+        full = ctx.p(path)
+        if os.path.lexists(full):
+            quarantine(ctx, full, "added by Unbrick, taken away again by undo")
+    for src, dst in u.get("moved_back", []):
+        s = ctx.p(src)
+        if os.path.lexists(s) and not os.path.lexists(ctx.p(dst)):
+            shutil.move(s, ctx.p(dst))
+    if u.get("then") == "update-grub":
+        ok = update_grub(ctx) and ok
+    if u.get("timeshift"):
+        rc, _, _ = run(["timeshift", "--restore", "--snapshot", u["timeshift"], "--scripted", "--yes", "--skip-grub"], timeout=7200)
+        ok = rc == 0
+    if u.get("snapper"):
+        rc, _, _ = run(["snapper", "undochange", "%s..0" % u["snapper"]], timeout=7200)
+        ok = rc == 0
+    entry.update(state="undone" if ok else "undo-failed", undone=time.time())
+    log_write(ctx, entry)
+    if not quiet:
+        if ok:
+            fixed("undid: %s" % entry.get("what", "the last change"))
+        else:
+            warn("could only partly undo: %s. The backups are in %s on the stick." % (entry.get("what"), entry.get("backup")))
+    return ok
+
+
+def cmd_undo(ctx):
+    log = [r for r in log_read(ctx) if r.get("state") in ("done", "failed", "started")]
+    if not log:
+        say("  Nothing to undo: Unbrick hasn't changed anything on this computer.")
+        return 0
+    e = log[-1]
+    say("  Undoing: %s (%s)" % (e.get("what"), when_l(e.get("time", 0))))
+    return 0 if undo_entry(ctx, e) else 1
+
+
+def cmd_history(ctx):
+    log = log_read(ctx)
+    if not log:
+        say("  Unbrick hasn't changed anything on this computer.")
+    names_ = {"done": "done", "undone": "undone", "failed": "failed, left as it was", "started": "interrupted",
+              "not-needed": "not done", "undo-failed": "undo only partly worked"}
+    for r in log:
+        say("  %s: %s [%s]" % (when(r.get("time", 0)), r.get("what"), names_.get(r.get("state"), r.get("state"))))
+    return 0
+
+
+# ------------------------------------------------------------------ the main flow
+
+def last_boot_time(ctx):
+    if not ctx.live:
+        return None
+    try:
+        with open("/proc/stat") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return float(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+
+def gather(ctx):
+    sets = change_sets(ctx)
+    other = other_changes(ctx, ctx.now - ctx.days * DAY)
+    # problems are read from further back, so a problem that was already there before the changes isn't blamed on them
+    probs = problems(ctx, ctx.now - (ctx.days + 14) * DAY)
+    return sets, other, probs
+
+
+def cmd_list(ctx, as_json=False):
+    sets, other, probs = gather(ctx)
+    changes = sets + other
+    blamed = correlate(changes, probs, ctx.now - ctx.days * DAY, ctx.now, last_boot_time(ctx), lambda c, p: strong_link(ctx, c, p))
+    if as_json:
+        print(json.dumps({"changes": [{k: c[k] for k in ("id", "when", "kind", "text")} for c in changes],
+                          "problems": list(probs.values()),
+                          "blamed": [{"change": b["change"]["id"], "problems": [p["sig"] for p in b["problems"]]} for b in blamed],
+                          "summary": summary_lines("Linux", blamed, changes, probs, ctx.now)}, indent=1))
+        return 0
+    say("[Undo the last change] What changed in the last %d days" % ctx.days)
+    if not changes:
+        say("  nothing was installed, updated or removed")
+    for i, c in enumerate(sorted(changes, key=lambda c: -c["when"])):
+        tag = (" [%d]" % (sets.index(c) + 1)) if c in sets else ""
+        say("  %s%s: %s" % (when(c["when"], ctx.now), tag, c["text"]))
+    recent = [p for p in probs.values() if p["last"] >= ctx.now - ctx.days * DAY]
+    say("  Problems in the same period: %s" % ("none found" if not recent else
+        "; ".join("%s (%d times, first %s)" % (p["text"].replace(" started ", " kept "), p["count"], when_l(p["first"], ctx.now))
+                  for p in sorted(recent, key=lambda p: p["first"])[:6])))
+    for line in summary_lines("Linux", blamed, changes, probs, ctx.now):
+        say("  SUMMARY: " + line)
+    return 0, sets, blamed
+
+
+def cmd_auto(ctx):
+    rc, sets, blamed = cmd_list(ctx)
+    log = log_read(ctx)
+    done_ids = {r.get("change") for r in log if r.get("state") == "done"}
+    still_bad = False
+    acted = False
+    weak = False
+    for b in blamed:
+        c = b["change"]
+        live = [p for p in b["problems"] if p.get("still")]
+        if not live:
+            continue
+        strong = [p for p in live if strong_link(ctx, c, p)]
+        if not strong:
+            weak = True
+            continue
+        if c["kind"] != "packages":
+            still_bad = True
+            say("  This change can't be rolled back automatically. To put the settings back: undo.py etc --apply")
+            continue
+        if c["id"] in done_ids:
+            say("  That change was already rolled back earlier (undo: undo.py undo).")
+            continue
+        if not confirm("  Roll back: %s %s?" % (when_l(c["when"]), c["text"])):
+            continue
+        res = rollback_set(ctx, c)
+        acted = acted or res == "done"
+        still_bad = still_bad or res == "failed"
+        if kernels_in(c) and any(p["sig"] in ("kernel", "stop") for p in strong):
+            acted = kernel_previous(ctx) or acted
+        done_ids.add(c["id"])
+        if res == "done":
+            restart_services(ctx, strong)
+    if weak and not acted:
+        say("  The timing above may be a coincidence (what fails has no clear link to what changed), so nothing was rolled back.")
+        say("  To roll a change back anyway, use its number from the list: sudo python3 undo.py rollback N")
+    if is_pi(ctx) and ctx.live:
+        pi_keep(ctx, quiet=True)
+    if acted:
+        say("  If anything looks worse, one command puts it all back: sudo python3 undo.py undo")
+    return 1 if still_bad else 0
+
+
+def strong_link(ctx, c, p):
+    """Is this problem clearly tied to this change? (Then it is undone automatically; otherwise it is only reported.)"""
+    if p["sig"] in ("kernel", "stop"):
+        return True                              # the whole system began crashing after the change
+    if c.get("kind") != "packages" or ":" not in p["sig"]:
+        return False
+    name = p["sig"].split(":", 1)[1].lower()
+    pkgs = {e["pkg"] for e in c["events"]}
+    if any(len(name) >= 3 and (name == k or k.startswith(name + "-") or name.startswith(k)) for k in pkgs):
+        return True
+    owner = owning_package(ctx, p["sig"])
+    if owner and owner in pkgs:
+        return True
+    # repeated failures that began soon after the change
+    return p["count"] >= 2 and p["first"] - c["when"] <= 2 * 3600
+
+
+def owning_package(ctx, sig):
+    kind, _, name = sig.partition(":")
+    paths = []
+    if kind in ("svc", "start") and ctx.live:
+        rc, out, _ = run(["systemctl", "show", "-p", "FragmentPath", name + ".service"], timeout=20)
+        paths.append(out.strip().partition("=")[2])
+    elif kind == "core":
+        w = shutil.which(name)
+        paths.append(w or "")
+    for path in paths:
+        if path:
+            rc, out, _ = run(ctx.chroot(["dpkg-query", "-S", path]), timeout=20)
+            if rc == 0 and ":" in out:
+                return out.split(":", 1)[0].split(",")[0].strip()
+    return None
+
+
+def confirm(question):
+    """MODE=ask (the scan's default): ask the person; MODE=auto or no screen: yes; MODE=scan never gets here."""
+    if os.environ.get("MODE", "auto") != "ask":
+        return True
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(question + " [y/N] ")
+            tty.flush()
+            ok = tty.readline().strip().lower().startswith("y")
+    except OSError:
+        return True
+    say("%s -> %s" % (question, "yes" if ok else "no"))
+    return ok
+
+
+def restart_services(ctx, probs):
+    if not ctx.live or not have("systemctl"):
+        return
+    for p in probs:
+        if p["sig"].startswith("svc:"):
+            u = p["sig"][4:] + ".service"
+            run(["systemctl", "reset-failed", u], timeout=30)
+            run(["systemctl", "restart", u], timeout=90)
+            time.sleep(2)
+            rc, o, _ = run(["systemctl", "is-active", u], timeout=30)
+            if o.strip() == "active":
+                fixed("%s is running again" % u[:-8])
+            else:
+                rc, o, _ = run(["systemctl", "show", "-p", "Type,ActiveState,Result", u], timeout=30)
+                if "Type=oneshot" in o and "Result=success" in o:
+                    fixed("%s runs without errors again" % u[:-8])
+                else:
+                    warn("%s still fails after the rollback; the change was probably not the cause (undo: undo.py undo)" % u[:-8])
+
+
+def cmd_rollback(ctx, which, include_new):
+    sets = change_sets(ctx)
+    if not sets:
+        say("  No package changes in the last %d days." % ctx.days)
+        return 0
+    order = sorted(sets, key=lambda s: -s["when"])
+    try:
+        s = order[int(which) - 1] if which else order[0]
+    except (ValueError, IndexError):
+        raise Plain("There is no change number %s; run 'undo.py list' to see the numbers." % which)
+    say("  Rolling back: %s %s" % (when_l(s["when"]), s["text"]))
+    res = rollback_set(ctx, s, include_new)
+    if res != "failed" and kernels_in(s):
+        kernel_previous(ctx)
+    return 1 if res == "failed" else 0
+
+
+def cmd_etc(ctx, apply_):
+    since = ctx.now - ctx.days * DAY
+    sets, other, probs = gather(ctx)
+    firsts = [p["first"] for p in probs.values() if p["first"] >= since]
+    blamed = correlate(sets + other, probs, since, ctx.now)
+    if blamed:
+        since = blamed[-1]["change"]["when"] - 60
+    elif firsts:
+        since = min(firsts) - 3600
+    items = etc_changes(ctx, since)
+    if items is None:
+        say("  No earlier copy of the settings folder exists (no etckeeper and no Unbrick undo point), so they can't be compared.")
+        return 0
+    if not items:
+        say("  No settings files changed since %s." % when_l(since))
+        return 0
+    say("  Settings files changed since %s:" % when_l(since))
+    for it in items[:40]:
+        say("    %s%s" % (it["path"], " (new)" if it["new"] else ""))
+    if not apply_:
+        say("  To put them back (backed up first): sudo python3 undo.py etc --apply")
+        return 0
+    etc_restore(ctx, items)
+    return 0
+
+
+def cmd_snapshots(ctx, apply_id):
+    snaps = snapshots(ctx)
+    if not snaps:
+        say("  No Timeshift, Snapper or btrfs snapshots found on this computer.")
+        return 0
+    for s in snaps[-15:]:
+        say("  %s %s: %s %s" % (s["tool"], s["id"], when_l(s["when"]) if s["when"] else "", s["desc"]))
+    if not apply_id:
+        say("  To go back to one (a fresh snapshot is made first): sudo python3 undo.py snapshots --apply ID")
+        return 0
+    pick = [s for s in snaps if s["id"] == apply_id]
+    if not pick:
+        raise Plain("There is no snapshot called %s." % apply_id)
+    snapshot_restore(ctx, pick[0])
+    return 0
+
+
+def main(argv):
+    args = list(argv)
+    opts = {"days": 7, "root": "/", "stick": None, "yes": False, "json": False, "include_new": False, "apply": None}
+    pos = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--days", "--root", "--stick") and i + 1 < len(args):
+            opts[a[2:]] = args[i + 1]
+            i += 2
+            continue
+        if a == "--apply":
+            nxt = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("--") else True
+            opts["apply"] = nxt
+            i += 2 if nxt is not True else 1
+            continue
+        if a in ("--yes", "-y"):
+            opts["yes"] = True
+        elif a == "--json":
+            opts["json"] = True
+        elif a == "--include-new":
+            opts["include_new"] = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            pos.append(a)
+        i += 1
+    cmd = pos[0] if pos else "auto"
+    if cmd == "auto" and os.environ.get("MODE") == "scan":
+        cmd = "list"                                   # the scan's look-only mode never changes anything
+    try:
+        days = int(opts["days"])
+        if not 1 <= days <= 365:
+            raise ValueError
+    except ValueError:
+        say("  --days needs a number of days between 1 and 365.")
+        return 2
+    if sys.platform != "linux" and cmd not in ("help",):
+        say("  This part is for Linux and Raspberry Pi. On a Mac use undo-mac.sh; on Windows undo.ps1.")
+        return 2
+    if os.geteuid() != 0 and cmd not in ("list", "history"):
+        say("  This needs administrator rights: run it with sudo.")
+        return 2
+    if not os.path.isdir(opts["root"]):
+        say("  The folder %s doesn't exist." % opts["root"])
+        return 2
+    ctx = Ctx(opts["root"], opts["stick"], days, opts["yes"])
+    if not have("dpkg") and cmd in ("auto", "rollback"):
+        say("  Package rollback works on Debian, Ubuntu and Raspberry Pi OS; this system uses another package manager.")
+        if cmd == "rollback":
+            return 2
+    if cmd == "auto":
+        return cmd_auto(ctx)
+    if cmd == "list":
+        r = cmd_list(ctx, opts["json"])
+        return r if isinstance(r, int) else r[0]
+    if cmd == "rollback":
+        return cmd_rollback(ctx, pos[1] if len(pos) > 1 else None, opts["include_new"])
+    if cmd == "kernel":
+        return 0 if kernel_previous(ctx) else 1
+    if cmd == "pi-keep":
+        return 0 if pi_keep(ctx) else 1
+    if cmd == "pi-firmware":
+        return 0 if pi_firmware(ctx) else 1
+    if cmd == "etc":
+        return cmd_etc(ctx, opts["apply"] is not None)
+    if cmd == "snapshots":
+        return cmd_snapshots(ctx, opts["apply"] if isinstance(opts["apply"], str) else None)
+    if cmd == "undo":
+        return cmd_undo(ctx)
+    if cmd == "history":
+        return cmd_history(ctx)
+    say("  Unknown command '%s'. Try: auto, list, rollback, kernel, pi-keep, etc, snapshots, undo, history." % cmd)
+    return 2
+
+
+def details_file():
+    d = os.path.join(DEFAULT_STICK, "Reports", "details")
+    try:
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "undo-%s.txt" % time.strftime("%Y%m%d-%H%M%S"))
+    except OSError:
+        return None
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Plain as ex:
+        say("  " + str(ex))
+        code = 1
+    except KeyboardInterrupt:
+        say("  Stopped. Anything half-done can be reversed with: sudo python3 undo.py undo")
+        code = 1
+    except Exception:
+        import traceback
+        f = details_file()
+        if f:
+            try:
+                with open(f, "w") as h:
+                    h.write(traceback.format_exc())
+            except OSError:
+                f = None
+        say("  Something unexpected stopped the undo tool. Nothing was left half-done that 'undo.py undo' can't reverse.%s"
+            % (" Technical details were saved in Reports/details/." if f else ""))
+        code = 2
+    sys.exit(code)
