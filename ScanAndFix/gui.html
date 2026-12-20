@@ -515,7 +515,8 @@ const MORE=[
  ['phones','Phones','iPhone and Android: the official recovery and restore steps, from this computer.',['Start'],'nix'],
  ['explain','Explain what went wrong','Reads the last serious errors and says what broke, in plain English. Works offline.',['Explain']],
  ['report','Report','Makes a colour-coded report of the last check, and a copy with your personal details removed for sharing.',['Make']],
- ['usbguard','USB guard','Lists keyboards and other input devices, and spots USB gadgets pretending to be a keyboard.',['Check']]];
+ ['usbguard','USB guard','Lists keyboards and other input devices, and spots USB gadgets pretending to be a keyboard.',['Check']],
+ ['phonereviver','Phone reviver','Android that won\'t start or keeps crashing: finds the mode, reads why it restarts, backs up photos, then the official fixes gentlest first. iPhone: Update vs Restore. Never bypasses phone locks.',['Check','Fix','Undo']]];
 function drawMore(){ const box=q('#morelist'); box.innerHTML='';
   MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')||(os==='win'&&OS!=='Windows')) return;
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
