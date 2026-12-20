@@ -21,7 +21,7 @@ It refuses to run when the stick is on the drive being recovered: writing there 
 Anything filled in by a guess is saved as "<name> (reconstructed, not original).png" and never replaces a file.
 Python 3 standard library only. Works on Mac, Linux / Raspberry Pi and Windows.
 """
-import argparse, datetime, difflib, glob, hashlib, html, io, json, mmap, os, platform, plistlib, re, shutil
+import argparse, bisect, datetime, difflib, glob, hashlib, html, io, json, mmap, os, platform, plistlib, re, shutil
 import sqlite3, struct, subprocess, sys, time, urllib.parse, zipfile, zlib
 
 OS = platform.system()          # Darwin / Linux / Windows
@@ -34,10 +34,11 @@ def say(msg=""):
     try: print(msg, flush=True)
     except UnicodeEncodeError: print(msg.encode("ascii", "replace").decode(), flush=True)
 
-def run(cmd, timeout=120):
-    """Run a command, never raise. Returns (exit code, output text)."""
+def run(cmd, timeout=120, env=None):
+    """Run a command, never raise. Returns (exit code, output text). env: extra environment variables."""
     kw = {}
     if OS == "Windows": kw["creationflags"] = 0x08000000      # no console window
+    if env: kw["env"] = dict(os.environ, **env)
     try:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                            timeout=timeout, **kw)
@@ -136,7 +137,9 @@ def parse_when(text):
     m = re.fullmatch(r"(\d+)\s*(day|week|month|year)s?\s*ago", s)
     if m:
         n, unit = int(m.group(1)), m.group(2); days = {"day": 1, "week": 7, "month": 30, "year": 365}[unit] * n
-        slack = max(1, days // 4); c = today - D(days); return c - D(slack), c + D(slack)
+        slack = max(1, days // 4)
+        try: c = today - D(days); return c - D(slack), c + D(slack)
+        except OverflowError: raise ValueError("date")
     m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)
     if m: d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))); return d, d
     m = re.fullmatch(r"(\d{4})-(\d{1,2})", s)
@@ -382,17 +385,21 @@ def zip_scan(mm, limit_bytes=1_500_000_000):
                 p += 4 + hl
         data = b""; complete = False; end = ds
         if meth == 8:
-            d = zlib.decompressobj(-15); out = []; p = ds
+            # output is capped per call, so a small hostile entry can't expand to gigabytes in one step
+            d = zlib.decompressobj(-15); out = bytearray(); p = ds; buf = b""; base = ds; got = 0
             try:
-                while p < n:
-                    chunk = mm[p:p + (1 << 20)]; out.append(d.decompress(chunk))
-                    if d.eof: end = p + len(chunk) - len(d.unused_data); complete = True; break
-                    p += len(chunk)
-                    if sum(map(len, out)) > 400_000_000: break
+                while True:
+                    if not buf:
+                        if p >= n: break
+                        buf = mm[p:p + (1 << 20)]; base = p; p += len(buf)
+                    piece = d.decompress(buf, 1 << 24); out += piece; got += len(piece)
+                    if d.eof: end = base + len(buf) - len(d.unused_data); complete = True; break
+                    tail = d.unconsumed_tail; base += len(buf) - len(tail); buf = tail
+                    if got > 400_000_000 or got + total > limit_bytes: break
                 if not complete: end = n
             except zlib.error:
                 end = ds + max(csz, 1)
-            data = b"".join(out)
+            data = out
         else:
             if flag & 8 and csz == 0:
                 nxt = [x for x in (mm.find(b"PK\x07\x08", ds), mm.find(b"PK\x03\x04", ds), mm.find(b"PK\x01\x02", ds)) if x >= 0]
@@ -525,7 +532,7 @@ def _segments_in(b, marker, limit):
         ok = len(seg) == 2 + L and L >= 4
         if ok and marker == 0xDB: ok = (L - 2) % 65 == 0 or (L - 2) % 129 == 0
         if ok and marker == 0xC4: ok = L > 20 and seg[4] in (0, 1, 0x10, 0x11, 2, 3, 0x12, 0x13)
-        if ok and marker in SOF: ok = L == 8 + 3 * seg[9] and seg[4] == 8
+        if ok and marker in SOF: ok = L >= 11 and L == 8 + 3 * seg[9] and seg[4] == 8
         if ok and i + 2 + L + 1 < len(b) and b[i + 2 + L] != 0xFF: ok = False
         if ok: out.append(seg)
         p = i + 2
@@ -544,7 +551,7 @@ def repair_jpeg(b, ref=None):
     if not r: return None, "the reference photo is damaged too; pick another one from the same camera"
     segs = [ref[s:e] for m, s, e in r["segs"]]
     sof = next((x for x in segs if x[1] in SOF), None)
-    if sof is None: return None, "the reference photo has no picture header"
+    if sof is None or len(sof) < 10 or len(sof) != 10 + 3 * sof[9]: return None, "the reference photo has no usable picture header; pick another one from the same camera"
     if sof[1] not in (0xC0, 0xC1):
         return None, "the reference is a progressive JPEG; header rebuilding only works for normal (baseline) photos"
     ncomp = sof[9]; sos_ref = segs[-1]
@@ -587,8 +594,8 @@ def find_reference_photo(damaged_path, exclude=()):
     except OSError: return None
     for n in names:
         p = os.path.join(folder, n)
-        if os.path.splitext(n)[1].lower() not in (".jpg", ".jpeg") or p in exclude or os.path.samefile(p, damaged_path): continue
         try:
+            if os.path.splitext(n)[1].lower() not in (".jpg", ".jpeg") or p in exclude or os.path.samefile(p, damaged_path): continue
             with open(p, "rb") as f: head = f.read(2_000_000)
             r = jpeg_parse(head)
             if not r or not {s[0] for s in r["segs"]} & SOF: continue
@@ -838,7 +845,9 @@ def repair_mp4(path, ref_path, out_folder, stem, ext):
         else:
             return None, ["the video's index (moov) is missing; give a video that plays, recorded on the same phone or "
                           "camera with the same settings, with --reference"]
-        info = video_info(ref_moov)
+        try: info = video_info(ref_moov)
+        except (TypeError, IndexError, ValueError, struct.error):
+            return None, ["the reference video's settings couldn't be read; pick another video that plays, from the same phone or camera"]
         if not info: return None, ["the reference video isn't H.264 or HEVC, which is all this repair understands"]
         _, nl, hevc, ts, delta, maxu = info
         # the frames run from the mdat header to the index (if one follows) or the end of the file: a cut-off
@@ -853,7 +862,9 @@ def repair_mp4(path, ref_path, out_folder, stem, ext):
         payload = de - ds; big = payload + 16 > 0xFFFFFFFF
         hdr = (struct.pack(">I4sQ", 1, b"mdat", payload + 16) if big else struct.pack(">I4s", payload + 8, b"mdat"))
         shift = len(ftyp) + len(hdr) - ds
-        new_moov = unboxes([build_moov(ref_moov, samples, shift)])
+        try: new_moov = unboxes([build_moov(ref_moov, samples, shift)])
+        except (TypeError, IndexError, ValueError, struct.error, OverflowError):
+            return None, ["the reference video's settings couldn't be used; pick another video that plays, from the same phone or camera"]
         out = unique_path(out_folder, f"{stem} (repaired){ext}")
         with open(out, "wb") as o:
             o.write(ftyp); o.write(hdr); p = ds
@@ -898,7 +909,9 @@ def pdf_ok(b):
         base = off + m2.end(); cnt = int(m2.group(2))
         for k in range(min(cnt, 20)):
             e = b[base + 20 * k:base + 20 * k + 18]
-            if e.endswith(b"n") and not OBJ_RE.match(b[int(e[:10]):int(e[:10]) + 30]): return False
+            if e.endswith(b"n"):
+                if not e[:10].isdigit(): return False
+                if not OBJ_RE.match(b[int(e[:10]):int(e[:10]) + 30]): return False
         return True
     return bool(OBJ_RE.match(b[off:off + 40]))
 
@@ -906,10 +919,13 @@ def repair_pdf(path, out_folder, stem):
     f, mm = open_map(path)
     try:
         objs = {}; last_end = 0; stms = []
-        for m in OBJ_RE.finditer(mm):
-            e = mm.find(b"endobj", m.end())
-            if e < 0: continue
-            if OBJ_RE.search(mm, m.end(), e): continue          # cut off: another object starts before it ends
+        # one pass each over object starts and ends (a damaged file can hold millions of either)
+        starts = list(OBJ_RE.finditer(mm)); ends = [x.start() for x in re.finditer(rb"endobj", mm)]
+        for idx, m in enumerate(starts):
+            k = bisect.bisect_left(ends, m.end())
+            if k >= len(ends): break
+            e = ends[k]
+            if idx + 1 < len(starts) and starts[idx + 1].start() < e: continue   # cut off: another object starts before it ends
             num, gen = int(m.group(1)), int(m.group(2))
             objs[num] = (m.start(), gen); last_end = max(last_end, e + 6)
             head = mm[m.end():min(e, m.end() + 600)]
@@ -976,7 +992,7 @@ def repair_pdf(path, out_folder, stem):
                         % (me, size, root[0], root[1], extra, len(data)))
                 o.write(data + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xoff)
         notes = [f"rebuilt the PDF's index from {len(objs) + len(compressed)} surviving objects"]
-        if last_end < len(mm) - 64: notes.append("the end of the file was damaged or cut off; pages stored there may be blank")
+        if last_end < len(mm) - 64 and b"%%EOF" not in mm[max(last_end, len(mm) - 1024):]: notes.append("the end of the file was damaged or cut off; pages stored there may be blank")
         return out, notes
     finally:
         if f: mm.close(); f.close()
@@ -1000,6 +1016,14 @@ def png_chunks(data):
         yield t, data[p + 8:p + 8 + L]; p += 12 + L
         if t == b"IEND": return
 
+MAX_SIDE = 30000; MAX_PIXELS = 60_000_000          # bigger pictures than this are refused, not decoded
+
+def good_image(r):
+    """A decoded picture whose size and pixel data agree (a hostile file could claim anything)."""
+    if not r: return None
+    w, h, px = r
+    return r if 0 < w <= MAX_SIDE and 0 < h <= MAX_SIDE and w * h <= MAX_PIXELS and len(px) == w * h * 3 else None
+
 def png_read(data):
     """Decode a non-interlaced 8-bit PNG to (w, h, RGB bytearray). None if unsupported."""
     ihdr = None; idat = []; pal = None
@@ -1010,8 +1034,9 @@ def png_read(data):
     if not ihdr: return None
     w, h, depth, ct, _, _, inter = ihdr
     if depth != 8 or inter or ct not in (0, 2, 3, 4, 6): return None
+    if not 0 < w <= MAX_SIDE or not 0 < h <= MAX_SIDE or w * h > MAX_PIXELS: return None
     bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
-    try: raw = zlib.decompress(b"".join(idat))
+    try: raw = zlib.decompressobj().decompress(b"".join(idat), h * (w * bpp + 1))
     except zlib.error: return None
     stride = w * bpp; prev = bytearray(stride); out = bytearray()
     for y in range(h):
@@ -1044,7 +1069,9 @@ def bmp_read(data):
     if data[:2] != b"BM": return None
     off = struct.unpack("<I", data[10:14])[0]; w, h = struct.unpack("<ii", data[18:26]); bpp = struct.unpack("<H", data[28:30])[0]
     if bpp not in (24, 32): return None
-    top_down = h < 0; h = abs(h); B = bpp // 8; stride = (w * B + 3) & ~3; rgb = bytearray(w * h * 3)
+    top_down = h < 0; h = abs(h); B = bpp // 8; stride = (w * B + 3) & ~3
+    if not 0 < w <= MAX_SIDE or not 0 < h <= MAX_SIDE or w * h > MAX_PIXELS or off + stride * h > len(data): return None
+    rgb = bytearray(w * h * 3)
     for y in range(h):
         src = data[off + y * stride:off + y * stride + w * B]; dy = y if top_down else h - 1 - y
         row = rgb[dy * w * 3:(dy + 1) * w * 3]
@@ -1055,6 +1082,7 @@ def bmp_read(data):
 def ppm_read(data):
     m = re.match(rb"P6\s+(?:#[^\n]*\s+)*(\d+)\s+(\d+)\s+(\d+)\s", data)
     if not m or int(m.group(3)) != 255: return None
+    if len(data) - m.end() < int(m.group(1)) * int(m.group(2)) * 3: return None
     w, h = int(m.group(1)), int(m.group(2))
     return w, h, bytearray(data[m.end():m.end() + w * h * 3])
 
@@ -1064,31 +1092,40 @@ def load_image(path, work):
     for fn in (png_read if data.startswith(b"\x89PNG") else None, bmp_read if data.startswith(b"BM") else None,
                ppm_read if data.startswith(b"P6") else None):
         if fn:
-            r = fn(data)
+            try: r = good_image(fn(data))
+            except (struct.error, ValueError, IndexError, KeyError, MemoryError): r = None
             if r: return r
     os.makedirs(work, exist_ok=True); tmp = os.path.join(work, "decode")
     try:
         from PIL import Image                                         # optional, used if the computer has it
-        im = Image.open(path).convert("RGB"); return im.size[0], im.size[1], bytearray(im.tobytes())
+        im = Image.open(path)
+        if im.size[0] * im.size[1] <= MAX_PIXELS:
+            im = im.convert("RGB"); return im.size[0], im.size[1], bytearray(im.tobytes())
     except Exception:
         pass
     tries = []
-    if OS == "Darwin": tries.append((["sips", "-s", "format", "bmp", path, "--out", tmp + ".bmp"], tmp + ".bmp"))
+    # file names go to the converters as separate arguments (never as command text), and a name starting
+    # with "-" is made absolute so a tool can't read it as an option
+    path = os.path.abspath(path)
+    if OS == "Darwin": tries.append((["sips", "-s", "format", "bmp", path, "--out", tmp + ".bmp"], tmp + ".bmp", None))
     if OS == "Windows":
-        ps = ("Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Image]::FromFile($args[0]); "
-              "$i.Save($args[1],[System.Drawing.Imaging.ImageFormat]::Bmp); $i.Dispose()")
-        tries.append((["powershell", "-NoProfile", "-Command", ps, path, tmp + ".bmp"], tmp + ".bmp"))
+        # paths travel in environment variables: with -Command, extra arguments would become part of the script
+        ps = ("Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Image]::FromFile($env:UNBRICK_IMG_IN); "
+              "$i.Save($env:UNBRICK_IMG_OUT,[System.Drawing.Imaging.ImageFormat]::Bmp); $i.Dispose()")
+        tries.append((["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], tmp + ".bmp",
+                      {"UNBRICK_IMG_IN": path, "UNBRICK_IMG_OUT": tmp + ".bmp"}))
     for tool, args in (("djpeg", ["-outfile", tmp + ".ppm", path]), ("magick", [path, tmp + ".ppm"]),
-                       ("convert", [path, tmp + ".ppm"]), ("ffmpeg", ["-y", "-v", "quiet", "-i", path, "-frames:v", "1", tmp + ".ppm"])):
-        if shutil.which(tool): tries.append(([tool] + args, tmp + ".ppm"))
-    for cmd, out in tries:
-        run(cmd, timeout=300)
+                       ("convert", [path, tmp + ".ppm"]), ("ffmpeg", ["-y", "-v", "quiet", "-i", "file:" + path, "-frames:v", "1", tmp + ".ppm"])):
+        if shutil.which(tool) and not (tool == "convert" and OS == "Windows"):    # Windows' convert.exe converts disks, not pictures
+            tries.append(([tool] + args, tmp + ".ppm", None))
+    for cmd, out, env in tries:
+        run(cmd, timeout=300, env=env)
         try:
             with open(out, "rb") as f: d = f.read()
             os.remove(out)
-            r = bmp_read(d) or ppm_read(d)
+            r = good_image(bmp_read(d) or ppm_read(d))
             if r: return r
-        except OSError:
+        except (OSError, struct.error, ValueError, IndexError, MemoryError):
             continue
     return None
 
@@ -1423,7 +1460,9 @@ def homes():
         for L in "CDEFGHIJKLMNOPQRSTUVWXYZ":
             base = f"{L}:\\Users"
             if os.path.isdir(base):
-                for n in os.listdir(base):
+                try: names = os.listdir(base)
+                except OSError: continue
+                for n in names:
                     p = os.path.join(base, n)
                     if n not in ("Public", "Default", "Default User", "All Users") and os.path.isdir(os.path.join(p, "AppData")): out.append(p)
     else:
@@ -1432,7 +1471,8 @@ def homes():
             bases = ("/Users",) if OS == "Darwin" else ("/home",) + tuple(glob.glob("/mnt/*/home")) + tuple(glob.glob("/media/*/*/home"))
             for base in bases:
                 if os.path.isdir(base):
-                    out += [os.path.join(base, n) for n in os.listdir(base) if n not in ("Shared", "Guest") and not n.startswith(".")]
+                    try: out += [os.path.join(base, n) for n in os.listdir(base) if n not in ("Shared", "Guest") and not n.startswith(".")]
+                    except OSError: pass
             if os.path.isdir("/root"): out.append("/root")
         out.append(os.path.expanduser("~"))
     seen = set(); res = []
@@ -1506,6 +1546,8 @@ def mount_point_of(dev):
 def earlier_versions(s, folders):
     snaps = list_snapshots()
     if not snaps:
+        if not is_admin() and OS != "Darwin":     # listing snapshots needs admin rights on Windows and Linux
+            s.place("versions", "Earlier versions: none found, but checking fully needs admin rights: start Unbrick with Start Here"); return
         s.place("versions", "Earlier versions: none kept on this computer"); return
     s.place("versions", f"Earlier versions: {len(snaps)} found")
     roots = []   # (label, root of snapshot, base path it mirrors)
@@ -1922,7 +1964,7 @@ def browser_caches(s, hs):
                 nm = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(url).path)) or "page"
                 k = magic_kind(body[:65536])
                 if k is None and body[:2] == b"\x1f\x8b":
-                    try: body = zlib.decompress(body, 31); k = magic_kind(body[:65536])
+                    try: body = zlib.decompressobj(31).decompress(body, 200_000_000); k = magic_kind(body[:65536])
                     except zlib.error: pass
                 if k and not os.path.splitext(nm)[1]: nm += "." + k
                 sc, why = s.want.score(nm, e.stat().st_mtime, k)
@@ -2007,7 +2049,7 @@ def carve_memory(s, path, deadline):
             for sig, kind in SIGS:
                 if kind in ("jpg", "png") and not s.want.wants_pictures(): continue
                 i = buf.find(sig)
-                while 0 <= i < CH and files < 300:
+                while 0 <= i < CH and files < 300 and time.time() < deadline:
                     b = carve_one(f, pos + i, kind, total)
                     if b:
                         if kind in ("jpg", "png"):
@@ -2024,7 +2066,7 @@ def carve_memory(s, path, deadline):
                 for w in words:
                     for step, pat in ((1, w), (2, w.decode().encode("utf-16-le"))):
                         i = low.find(pat)
-                        while 0 <= i < CH and texts < 2000:
+                        while 0 <= i < CH and texts < 2000 and time.time() < deadline:
                             t = expand_text(buf, i, step).strip()
                             if len(t) >= 40:
                                 hsh = hashlib.sha1(t.encode("utf-8", "replace")).hexdigest()
@@ -2272,7 +2314,9 @@ def cmd_search(args):
             "Run Deep Recovery from the Unbrick stick (or save to another drive with --stick)."); return 1
     if not os.path.isdir(stick) or not os.access(stick, os.W_OK):
         say("The stick can't be written to. Check it isn't locked or full, then try again."); return 1
-    s = Session(stick, want, args)
+    try: s = Session(stick, want, args)
+    except OSError:
+        say("The stick's Recovered folder can't be written to. Check the stick isn't locked or full (or was set up by another user), then try again."); return 1
     desc = " ".join(x for x in [f'"{want.text}"' if want.text else "", f"type {want.typetext}" if want.types else "",
                                 f"dated around {want.whentext}" if want.when else ""] if x)
     say(f"Deep Recovery: looking for {desc}. Your computer is only read, never changed.")
@@ -2318,10 +2362,14 @@ def cmd_repair(args):
         except (ValueError, AssertionError):
             say("--region needs four numbers: X,Y,WIDTH,HEIGHT in pixels, for example 0,600,800,200."); return 2
     stick = find_stick(args.stick)
+    if not os.path.isdir(stick) or not os.access(stick, os.W_OK):
+        say("The stick can't be written to. Check it's plugged in and isn't locked or full, then try again."); return 1
     if drives_of(stick) & drives_of(src):
         say("The stick is on the same drive as this file, and saving here could overwrite what's left of it. "
             "Run it from the Unbrick stick (or save to another drive with --stick)."); return 1
-    s = Session(stick, Want(), argparse.Namespace(max_minutes=600, max_files=50)); out = s.out
+    try: s = Session(stick, Want(), argparse.Namespace(max_minutes=600, max_files=50)); out = s.out
+    except OSError:
+        say("The stick's Recovered folder can't be written to. Check the stick isn't locked or full (or was set up by another user), then try again."); return 1
     dest = os.path.join(out, SECT["repaired"]); work = os.path.join(out, "_work")
     say(f"Repairing {os.path.basename(src)} (the original is only read, never changed)...")
     made, notes, broken = [], [], None
@@ -2332,8 +2380,11 @@ def cmd_repair(args):
             s.found.append({"score": 1.0, "file": m, "source": "repair of " + os.path.basename(src), "original": src,
                             "why": "; ".join(notes), "section": "repaired", "size": os.path.getsize(m), "date": ""})
         if broken: say("  " + "; ".join(notes))
-        t_out, text = salvage_text(src, dest)
-        if t_out and (broken or broken is None):
+        if broken is False:                                 # healthy: nothing to salvage (the AI step may still want the text)
+            t_out, text = None, (doc_text(src, limit=200_000_000) if args.ai and kind_of(src) not in IMG else "")
+        else:
+            t_out, text = salvage_text(src, dest)
+        if t_out:
             s.found.append({"score": 1.0, "file": t_out, "source": "readable text of " + os.path.basename(src), "original": src,
                             "why": "the words that survived, without layout", "section": "repaired", "size": os.path.getsize(t_out), "date": ""})
             say(f"  Saved the readable text: {os.path.basename(t_out)}")
@@ -2354,10 +2405,15 @@ def cmd_repair(args):
                 say("  The AI step works on pictures and documents with readable text; nothing to fill here.")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        for d, _, _ in sorted(os.walk(out), key=lambda x: -len(x[0])):   # leave no empty folders behind
+            try: os.rmdir(d)
+            except OSError: pass
     if not s.found:
-        if broken is not False:
-            say("Couldn't repair this file. " + ("; ".join(n for n in notes if n) or "") + " Try Deep Recovery to look for another copy.")
-        return 1 if broken is not False else 0
+        if broken:                                  # the reason was printed just above
+            say("Couldn't repair this file. Try Deep Recovery to look for another copy of it.")
+        elif broken is None and not args.ai:
+            say("Unbrick can't repair this kind of file and found no readable text in it. Try Deep Recovery to look for another copy.")
+        return 1 if (broken is not False or args.ai) else 0
     write_report(s, [f"Repairing: {src}"] + ([f"Reference: {os.path.abspath(args.reference)}"] if args.reference else []))
     say(f"Saved on the stick in {out}  (read report.txt there). The original file was not changed.")
     return 0
