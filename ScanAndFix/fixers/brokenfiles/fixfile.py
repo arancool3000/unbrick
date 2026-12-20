@@ -11,6 +11,7 @@
 
 Options: --ref <good file>   a good video/photo from the same camera (needed for videos with no index)
          --out <folder>      save repaired copies here instead of next to the originals
+         --force             repair again even if an earlier run already made a repaired copy
          --json              one JSON object per file instead of sentences
          --limit-seconds N   (scan) stop looking after N seconds (default 300)
 
@@ -167,11 +168,64 @@ def _mp3_chain(h, anywhere=False):
 
 # ---------------------------------------------------------------- where results go
 
+UNDO_LOG = os.path.join(STICK, "Reports", "brokenfiles-undo.jsonl")
+NAME_MAX = 255            # bytes in one file name on every file system the stick meets
+
+
+def fit_name(stem, suffix, limit=NAME_MAX):
+    """stem + suffix, with the stem shortened so the whole name fits the file system's limit."""
+    while stem and len(os.fsencode(stem + suffix)) > limit:
+        stem = stem[:-1]
+    return stem.rstrip() + suffix if len(os.fsencode(stem + suffix)) <= limit else suffix[-limit:]
+
+
+def _log_rows(rows):
+    """Append rows to the undo log. JSON with escapes, so any file name (tabs, line breaks, bytes that aren't
+    UTF-8) is stored safely. Raises Plain when the stick can't hold the log: then nothing may be written."""
+    try:
+        os.makedirs(os.path.dirname(UNDO_LOG), exist_ok=True)
+        with open(UNDO_LOG, "a", encoding="ascii") as f:
+            if f.tell() > 0:
+                with open(UNDO_LOG, "rb") as g:
+                    g.seek(-1, 2)
+                    if g.read(1) != b"\n":
+                        f.write("\n")          # a line cut short by a power cut must not swallow this one
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except (OSError, ValueError) as e:
+        raise Plain("the undo list on the stick (Reports/brokenfiles-undo.jsonl) could not be written (%s), so "
+                    "nothing was written: every repaired copy must be listed there first so it can be taken away "
+                    "again" % ("the stick is full" if getattr(e, "errno", None) == 28 else
+                               "the stick is read-only or full"))
+
+
+def _read_log():
+    try:
+        with open(UNDO_LOG, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    rows = []
+    for l in lines:
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue          # a half-written line (power cut): skip it, keep the rest
+        if isinstance(r, dict) and isinstance(r.get("created"), str):
+            rows.append(r)
+    return rows
+
+
 class Run(object):
     def __init__(self, out_dir=None, as_json=False, ref=None):
         self.out_dir = out_dir; self.as_json = as_json; self.ref = ref
         self.id = time.strftime("%Y%m%d-%H%M%S")
         self.created = []
+        self.planned = []
+        self.on_stick = 0
+        self._earlier = None
         self.counts = {"checked": 0, "fine": 0, "repaired": 0, "partial": 0, "failed": 0, "hopeless": 0,
                        "skipped": 0, "damaged": 0}
 
@@ -182,7 +236,9 @@ class Run(object):
             stem, ext = os.path.basename(original), ""
         if not self.out_dir and not os.access(folder, os.W_OK):
             folder = os.path.join(STICK, "Recovered", "Repaired")
+            self.on_stick += 1
         made = []
+        run = self
 
         def name(new_ext=None):
             e = new_ext if new_ext is not None else (ext or DEFAULT_EXT.get(kind, ""))
@@ -192,9 +248,13 @@ class Run(object):
             n = 1
             while True:
                 tag = " (repaired)" if n == 1 else " (repaired %d)" % n
-                p = os.path.join(folder, stem + tag + e)
+                p = os.path.join(folder, fit_name(stem, tag + e, NAME_MAX - 6))   # room for ".part"/".qpdf"
                 if not os.path.exists(p) and not os.path.exists(p + ".part") and p not in made:
-                    made.append(p)
+                    # write-ahead: the name goes into the undo log BEFORE anything is written, so even a
+                    # power cut or a killed run leaves nothing that the undo can't find
+                    _log_rows([{"run": run.id, "created": os.path.abspath(p), "from": os.path.abspath(original),
+                                "planned": True}])
+                    made.append(p); run.planned.append(p)
                     return p
                 n += 1
         return name
@@ -206,14 +266,30 @@ class Run(object):
         if not outputs:
             return
         try:
-            d = os.path.join(STICK, "Reports")
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "brokenfiles-undo.jsonl"), "a", encoding="utf-8") as f:
-                for p in outputs:
-                    f.write(json.dumps({"run": self.id, "created": os.path.abspath(p),
-                                        "from": os.path.abspath(original)}) + "\n")
+            _log_rows([{"run": self.id, "created": os.path.abspath(p), "from": os.path.abspath(original)}
+                       for p in outputs])
+        except Plain:
+            pass              # the planned rows written before already cover these files
+
+    def earlier_copy(self, original):
+        """A repaired copy made from this original by an earlier run that is still there and newer than the
+        original (so running twice doesn't make a second copy). None if there is none."""
+        if self._earlier is None:
+            self._earlier = {}
+            for r in _read_log() or []:
+                if not r.get("planned") and isinstance(r.get("from"), str):
+                    self._earlier.setdefault(r["from"], []).append(r["created"])
+        try:
+            mt = os.path.getmtime(original)
         except OSError:
-            pass
+            return None
+        for p in self._earlier.get(os.path.abspath(original), []):
+            try:
+                if p not in self.created and os.path.exists(p) and os.path.getmtime(p) >= mt - 2:
+                    return p
+            except OSError:
+                pass
+        return None
 
 
 def say(msg=""):
@@ -224,13 +300,17 @@ def say(msg=""):
 
 
 def short(path):
-    """Paths in messages with the home folder shown as ~ (keeps user names out of reports)."""
+    """Paths in messages with the home folder shown as ~ (keeps user names out of reports). Line breaks, tabs
+    and other control characters in a name are shown as \\n, \\t ... so every message stays on one line."""
     home = os.path.expanduser("~")
     p = os.path.abspath(path)
     if home and home != "/" and p.startswith(home + os.sep):
-        return "~" + p[len(home):]
-    p = re.sub(r"^(/Users/|/home/|[A-Za-z]:\\Users\\)[^/\\]+", r"\1~", p)
-    return p
+        p = "~" + p[len(home):]
+    else:
+        p = re.sub(r"^(/Users/|/home/|[A-Za-z]:\\Users\\)[^/\\]+", r"\1~", p)
+    p = re.sub(r"[\x00-\x1f\x7f]", lambda m: {"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(m.group(), "\\x%02x" % ord(m.group())), p)
+    # bytes that aren't valid UTF-8 (possible on Linux) are shown as "?" instead of breaking the output
+    return p.encode("utf-8", "replace").decode("utf-8") if re.search("[\udc80-\udcff]", p) else p
 
 
 # ---------------------------------------------------------------- one file
@@ -301,21 +381,48 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
             o = Outcome("fine", "Looks fine: nothing to repair.")
             if not quiet_fine:
                 report(run, path, kind, o)
+            else:
+                run.counts["fine"] += 1
             return o
         if check_only:
             o = Outcome("damaged", "Damaged: " + "; ".join(problems) + ".")
             report(run, path, kind, o)
             return o
+        earlier = None if force else run.earlier_copy(path)
+        if earlier:
+            # running twice must not pile up copies (on a read-only disk they would fill the stick)
+            run.counts["skipped"] += 1
+            o = Outcome("skipped", "Already repaired by an earlier run: %s (run with --force to repair it again)."
+                        % short(earlier))
+            if not quiet_fine:
+                report(run, path, kind, o)
+            return o
         if not quiet_fine:
             say("Repairing %s (%s): %s..." % (name, KIND_NAMES.get(kind, kind), "; ".join(problems) or "checking"))
         fn = repairer(kind)
-        o = fn(path, run.name_for(path, kind), **_extra(kind, run, note))
+        before = len(run.planned)
+        try:
+            o = fn(path, run.name_for(path, kind), **_extra(kind, run, note))
+        finally:
+            _tidy_own(run.planned[before:])
     except Exception as e:
         debug_trace()
         o = Outcome("failed", "Could not repair it: " + plain_error(e) + ". The original was not changed.")
     run.log_created(path, [p for p in o.outputs if os.path.exists(p)])
     report(run, path, kind, o)
     return o
+
+
+def _tidy_own(paths):
+    """After a repair (finished, failed or interrupted): an EMPTY folder this run made for its results is
+    taken away again (it holds nothing, so nothing is lost), so a failed archive doesn't leave a "(repaired)"
+    folder behind that would stop the next scan from trying again."""
+    for p in paths:
+        try:
+            if os.path.isdir(p) and not os.listdir(p):
+                os.rmdir(p)
+        except OSError:
+            pass
 
 
 def _extra(kind, run, note):
@@ -452,74 +559,121 @@ def scan(run, places, seconds, check_only=False):
 
 # ---------------------------------------------------------------- undo / restore
 
+def _move_into(q, n, p):
+    """Move one of our files into quarantine folder q and record it there. Returns the new place."""
+    import shutil
+    os.makedirs(q, exist_ok=True)
+    dest = os.path.join(q, fit_name("", "%03d %s" % (n, os.path.basename(p))))
+    # record first (JSON: any file name is stored safely), then move; a record whose file never arrived is
+    # simply skipped by --restore
+    with open(os.path.join(q, "restore-log.jsonl"), "a", encoding="ascii") as f:
+        f.write(json.dumps({"moved_to": os.path.basename(dest), "from": p}) + "\n")
+        f.flush(); os.fsync(f.fileno())
+    shutil.move(p, dest)
+    return dest
+
+
 def undo(which):
-    log = os.path.join(STICK, "Reports", "brokenfiles-undo.jsonl")
-    try:
-        with open(log, encoding="utf-8") as f:
-            rows = [json.loads(l) for l in f if l.strip()]
-    except (OSError, ValueError):
+    rows = _read_log()
+    if rows is None:
         say("Nothing to undo: no repaired copies have been made from this stick.")
         return 0
     if not rows:
         say("Nothing to undo."); return 0
-    runs = sorted(set(r["run"] for r in rows))
-    pick = rows if which == "all" else [r for r in rows if r["run"] == runs[-1]]
+    runs = sorted(set(str(r.get("run")) for r in rows))
+    pick = rows if which == "all" else [r for r in rows if str(r.get("run")) == runs[-1]]
     q = os.path.join(STICK, "Quarantine", "brokenfiles-undo-" + time.strftime("%Y%m%d-%H%M%S"))
-    moved = 0; missing = 0
-    import shutil
+    n = 0
+    while os.path.exists(q if n == 0 else "%s-%d" % (q, n)):
+        n += 1
+    q = q if n == 0 else "%s-%d" % (q, n)
+    moved = 0; missing = 0; failed = []
+    # one entry per file; "planned" rows were written before the file was made (it may never have been)
+    paths = []; confirmed = set()
     for r in pick:
-        p = r["created"]
-        if not os.path.exists(p):
-            missing += 1; continue
-        try:
-            os.makedirs(q, exist_ok=True)
-            dest = os.path.join(q, "%03d %s" % (moved + 1, os.path.basename(p)))
-            shutil.move(p, dest)
-            with open(os.path.join(q, "restore-log.tsv"), "a", encoding="utf-8") as f:
-                f.write("%s\t%s\n" % (os.path.basename(dest), p))
-            moved += 1
-        except OSError as e:
-            say("Could not move %s: %s." % (short(p), plain_error(e)))
-    keep = [r for r in rows if r not in pick]
+        if r["created"] not in paths:
+            paths.append(r["created"])
+        if not r.get("planned"):
+            confirmed.add(r["created"])
+    for p in paths:
+        # the file itself, and what an interrupted run may have left half-written next to it
+        found = [x for x in (p, p + ".part", p + ".qpdf") if os.path.lexists(x)]
+        if not found and p in confirmed:
+            missing += 1
+        for x in found:
+            try:
+                _move_into(q, moved + 1, x)
+                moved += 1
+            except (OSError, ValueError) as e:
+                failed.append(x)
+                say("Could not move %s: %s." % (short(x), plain_error(e)))
+    keep = [r for r in rows if r not in pick or r["created"] in failed]
     try:
-        with open(log, "w", encoding="utf-8") as f:
+        with open(UNDO_LOG + ".new", "w", encoding="ascii") as f:
             for r in keep:
                 f.write(json.dumps(r) + "\n")
+        os.replace(UNDO_LOG + ".new", UNDO_LOG)
     except OSError:
-        pass
+        say("Note: the undo list could not be updated (is the stick full?); running --undo again is harmless.")
     if moved:
         say("Undone: moved %d repaired cop%s to %s (nothing was deleted; the originals were never changed)."
             % (moved, "y" if moved == 1 else "ies", short(q)))
-        say("To put them back: python3 fixfile.py --restore \"%s\"" % q)
+        say("To put them back: python3 \"%s\" --restore \"%s\"" % (os.path.join(HERE, "fixfile.py"), q))
     if missing:
         say("%d repaired cop%s had already been moved or removed by someone." % (missing, "y" if missing == 1 else "ies"))
-    if not moved and not missing:
+    if not moved and not missing and not failed:
         say("Nothing to undo.")
-    return 0
+    return 1 if failed else 0
+
+
+def _restore_rows(folder):
+    """[(name in the quarantine folder, original place)] from restore-log.jsonl (or the older .tsv)."""
+    rows = []
+    try:
+        with open(os.path.join(folder, "restore-log.jsonl"), encoding="utf-8", errors="replace") as f:
+            for l in f:
+                try:
+                    r = json.loads(l)
+                    rows.append((r["moved_to"], r["from"]))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(folder, "restore-log.tsv"), encoding="utf-8") as f:
+            rows += [tuple(l.rstrip("\n").split("\t", 1)) for l in f if "\t" in l]
+    except OSError:
+        pass
+    return rows
 
 
 def restore(folder):
     import shutil
-    log = os.path.join(folder, "restore-log.tsv")
-    try:
-        lines = [l.rstrip("\n").split("\t", 1) for l in open(log, encoding="utf-8") if "\t" in l]
-    except OSError:
-        say("That folder has no restore log (restore-log.tsv), so I don't know where its files came from.")
+    rows = _restore_rows(folder)
+    if not rows:
+        say("That folder has no restore log (restore-log.jsonl), so I don't know where its files came from.")
         return 1
-    n = 0
-    for name, dest in lines:
+    run = Run()
+    n = 0; left = 0
+    for name, dest in rows:
         src = os.path.join(folder, name)
-        if not os.path.exists(src):
+        if not os.path.lexists(src):
             continue
-        if os.path.exists(dest):
+        if os.path.lexists(dest):
+            left += 1
             say("Not put back (a file with that name is already there): %s" % short(dest)); continue
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
+            # back in the undo list first, so the restored copy can be taken away again with --undo
+            _log_rows([{"run": run.id, "created": dest, "from": "", "restored": True}])
             shutil.move(src, dest); n += 1
-        except OSError as e:
+        except (OSError, Plain) as e:
+            left += 1
             say("Could not put back %s: %s." % (short(dest), plain_error(e)))
     say("Put back %d file%s." % (n, "" if n == 1 else "s"))
-    return 0
+    if left:
+        say("%d file%s stayed in %s." % (left, "" if left == 1 else "s", short(folder)))
+    return 1 if left else 0
 
 
 # ---------------------------------------------------------------- command line
@@ -535,7 +689,11 @@ def summary(run):
             parts.append("%d %s" % (c[k], label))
     say("Summary: " + ", ".join(parts) + ".")
     if c["repaired"] or c["partial"]:
-        say("Repaired copies sit next to the originals as \"... (repaired)\". The originals were not changed.")
+        if run.on_stick:
+            say("Repaired copies sit next to the originals as \"... (repaired)\"; where the original's folder was "
+                "read-only they are on the stick in %s. The originals were not changed." % short(os.path.join(STICK, "Recovered", "Repaired")))
+        else:
+            say("Repaired copies sit next to the originals as \"... (repaired)\". The originals were not changed.")
         say("To take the repaired copies away again: python3 \"%s\" --undo" % os.path.join(HERE, "fixfile.py"))
     say(_marker(c))
 
@@ -619,7 +777,19 @@ def main(argv):
     return 1 if run.counts["failed"] else 0
 
 
+def _stop_on_signal(signum, frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    import signal
+    # a closed window or a "stop" from the app ends the run like Ctrl+C: half-written results are cleaned up
+    for _s in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, _s):
+            try:
+                signal.signal(getattr(signal, _s), _stop_on_signal)
+            except (ValueError, OSError):
+                pass
     try:
         sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt:

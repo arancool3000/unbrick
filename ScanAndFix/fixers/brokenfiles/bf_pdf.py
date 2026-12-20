@@ -358,9 +358,10 @@ def rebuild(d):
         facts["pages_rebuilt"] = True
         new_pages = max(objs) + 1 if objs else 1
         order = [] if facts.get("pages_from_contents") else list(reach or [])
+        in_order = set(order)            # a set: a list lookup here made big PDFs take hours
         for o in all_pages:
-            if o.num not in order:
-                order.append(o.num)
+            if o.num not in in_order:
+                order.append(o.num); in_order.add(o.num)
         inherit = b""
         for o in objs.values():
             if re.search(rb"/Type\s*/Pages(?![A-Za-z])", o.body):

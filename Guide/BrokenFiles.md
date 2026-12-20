@@ -16,9 +16,15 @@ stick's own Python).
 ## Safe by design
 - The original is **only read, never changed**. The result is written next to it as `<name> (repaired).<ext>`
   (or into `--out <folder>`, or onto the stick if the folder is read-only).
-- Every file it creates is listed in `Reports/brokenfiles-undo.jsonl` on the stick. `--undo` moves the last run's
-  copies (or `--undo all`) into `Quarantine/brokenfiles-undo-<time>/` with a `restore-log.tsv`; nothing is deleted.
-  `--restore <that folder>` puts them back.
+- Every file it creates is listed in `Reports/brokenfiles-undo.jsonl` on the stick **before** it is written, so
+  even a power cut or a killed run leaves nothing the undo can't find. If the stick is full or write-protected the
+  list can't be kept, and then nothing is written at all. `--undo` moves the last run's copies (or `--undo all`),
+  plus any half-written `.part` left by a killed run, into `Quarantine/brokenfiles-undo-<time>/` with a
+  `restore-log.jsonl`; nothing is deleted. `--restore <that folder>` puts them back (and `--undo` takes them away again).
+- Running it twice does nothing new: a file that already has a repaired copy from an earlier run is skipped
+  (`--force` repairs it again). This also holds for read-only disks, whose copies go to the stick.
+- Stopping it (Ctrl+C, closing the window) cleans up the half-written result; any file name works (tabs, line
+  breaks, emoji, very long names are shortened to fit).
 - The type is read from the file's contents, not its name, so a renamed or extension-less file still works.
 - It tells you in plain words how much was saved ("Saved the top 62% of the photo", "14 of 20 pages",
   "1,203 rows in 4 tables"). A file that is 0 bytes or all zeros is reported as not repairable, with a pointer
@@ -57,3 +63,6 @@ official project and is checked against a fingerprint:
 - Password-protected files are copied as they are; they can't be checked without the password.
 - The automatic scan skips text files and databases (odd encodings are often on purpose) and files over 2 GB
   except videos.
+- A user's own file whose name already ends in "(repaired)" is never checked by a folder scan (only when named directly).
+- Safety checks: `python3 ScanAndFix/fixers/brokenfiles/tests/adversarial.py` (run twice, undo/restore exactness,
+  odd names, read-only folder and stick, Ctrl+C / kill mid-repair, damaged undo log).

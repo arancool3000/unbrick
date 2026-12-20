@@ -86,11 +86,24 @@ def _full(b):
     return b[0], b[4:]
 
 
+MAX_SAMPLES = 50000000      # ~ 10 days of 60 fps video; more means the index itself is damaged
+
+
 def sample_table(stbl):
     """(sizes, offsets) of every sample, from stsz/stz2, stsc and stco/co64."""
+    try:
+        return _sample_table(stbl)
+    except (struct.error, KeyError, TypeError, IndexError, OverflowError):
+        # counts that point past the end of their own table: the index is too damaged to trust
+        raise Plain("the video's index is too badly damaged to use")
+
+
+def _sample_table(stbl):
     kids = dict(boxes(body(stbl)))
     if b"stsz" in kids:
         p = body(kids[b"stsz"]); const, n = struct.unpack(">II", p[4:12])
+        if n > MAX_SAMPLES:
+            raise Plain("the video's index is too badly damaged to use")
         sizes = [const] * n if const else list(struct.unpack(">%dI" % n, p[12:12 + 4 * n]))
     else:
         raise Plain("this video uses a sample-size table that isn't supported")
