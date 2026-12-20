@@ -18,6 +18,8 @@
 
 DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"; STICK="$(dirname "$DIR")"
 WAIT_SECS=${RS_WAIT_SECS:-600}; POLL=${RS_POLL_SECS:-3}
+case "$WAIT_SECS" in ''|*[!0-9]*) WAIT_SECS=600;; esac          # ignore junk settings
+case "$POLL" in ''|*[!0-9]*|0) POLL=3;; esac
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/revivemac.XXXXXX" 2>/dev/null) || { echo "Couldn't make a scratch folder. Free some disk space and try again."; exit 1; }
 CHILD=""
 cleanup() { [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null; rm -rf "$TMP" 2>/dev/null; }
@@ -27,13 +29,15 @@ trap 'echo; echo "  Stopped. If a revive or restore was running, put the broken 
 say()  { printf '%s\n' "$*"; }
 ask()  { # ask "question" -> answer in $REPLY ("" if there is no keyboard to ask)
   REPLY=""
-  if [ -z "$NOTTY" ] && { true </dev/tty; } 2>/dev/null; then read -r -p "$1" REPLY </dev/tty 2>/dev/null || REPLY=""
+  # the prompt is printed here, not with read -p: read -p writes to stderr, which is silenced
+  if [ -z "$NOTTY" ] && { true </dev/tty; } 2>/dev/null; then printf '%s' "$1"
+    read -r REPLY 2>/dev/null </dev/tty || { REPLY=""; NOTTY=1; echo; }   # Ctrl-D / closed keyboard: treat as no answer
   else NOTTY=1; say "$1(no keyboard available, skipping)"; fi
 }
 NOTTY=""; REPORT=""
 note() { # keep a short, scrubbed record in Reports/ (no device IDs, no names)
   [ -z "$REPORT" ] && { mkdir -p "$STICK/Reports" 2>/dev/null && REPORT="$STICK/Reports/revive-mac_$(date +%F_%H%M%S).txt" || REPORT=/dev/null; }
-  printf '%s  %s\n' "$(date +%H:%M:%S)" "$*" >>"$REPORT" 2>/dev/null
+  { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*" >>"$REPORT"; } 2>/dev/null   # read-only stick: stay quiet
 }
 
 # ---------- 0. this must be a Mac ----------
@@ -93,6 +97,7 @@ note "cfgutil found"
 
 # ---------- 2. which Mac is broken ----------
 FAMILY=${RS_FAMILY:-}
+case "$FAMILY" in 1|2|3|4|5) ;; *) FAMILY="";; esac   # a bad RS_FAMILY just means: ask
 while [ -z "$FAMILY" ]; do
   cat <<'EOF'
 
@@ -196,7 +201,11 @@ echo
 # ---------- 4. wait for a Mac in DFU ----------
 # cfgutil list prints one line per device, e.g. "Type: <model>  ECID: 0x...  ...". Phones and tablets are ignored.
 cfg_list() {
-  "$CFG" list >"$TMP/list" 2>&1; local rc=$?
+  # no keyboard for it (it must never sit waiting on a hidden question), and give up after ~30 s if it hangs
+  "$CFG" list </dev/null >"$TMP/list" 2>&1 &
+  local p=$! n=0 rc
+  while kill -0 "$p" 2>/dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+  kill "$p" 2>/dev/null; { wait "$p"; } 2>/dev/null; rc=$?
   grep -i 'ECID' "$TMP/list" 2>/dev/null \
     | grep -Eiv 'Type:[[:space:]]*(iPhone|iPad|iPod|AppleTV|Watch|AudioAccessory|RealityDevice|Vision)' >"$TMP/macs"
   NMACS=$(grep -c . "$TMP/macs" 2>/dev/null); NMACS=${NMACS:-0}
@@ -217,8 +226,9 @@ wait_for_dfu() {
     if [ "$NMACS" -gt 1 ]; then
       say "  More than one Apple device is in DFU or connected. Leave only the broken Mac plugged in; still looking..."
     elif [ "$NMACS" = 1 ]; then
-      ECID=$(sed -E 's/.*ECID:[[:space:]]*(0x[0-9A-Fa-f]+).*/\1/' "$TMP/macs" | head -1)
-      MTYPE=$(sed -nE 's/.*Type:[[:space:]]*([^[:space:]]+).*/\1/p' "$TMP/macs" | head -1)
+      ECID=$(sed -nE 's/.*ECID:[[:space:]]*(0x[0-9A-Fa-f]+).*/\1/p' "$TMP/macs" | head -1)
+      # model only, plain characters only (nothing odd from the device reaches the screen or the log)
+      MTYPE=$(sed -nE 's/.*Type:[[:space:]]*([A-Za-z0-9,._-]{1,40}).*/\1/p' "$TMP/macs" | head -1)
       case "$ECID" in 0x*) say "  Found it${MTYPE:+ ($MTYPE)}."; note "device found${MTYPE:+ type $MTYPE}"; return 0;; esac
     fi
     if [ $hinted = 0 ] && [ $waited -ge 90 ]; then
@@ -241,7 +251,7 @@ EOF
 # ---------- 5. run cfgutil with a progress line; never show its raw output ----------
 explain() { # one plain line from cfgutil's log
   local f="$TMP/run.log"
-  if   grep -Eiq 'network|internet|offline|could not connect|NSURLError|timed out.*server|server' "$f"; then
+  if   grep -Eiq 'network|internet|offline|could not connect|NSURLError|timed out|server.*(unreachable|unavailable|error|fail)|(cannot|could not|unable to) reach' "$f"; then
     say "  Couldn't reach Apple's servers. Check this Mac is online; turn off any VPN or firewall that blocks Apple (17.0.0.0/8), then try again."
   elif grep -Eiq 'space|disk full|no room' "$f"; then
     say "  This Mac is short of disk space. Free about 60 GB, then try again."
@@ -267,8 +277,11 @@ run_cfg() { # run_cfg revive|restore  -> returns cfgutil's exit code
   done
   wait "$CHILD"; local rc=$?; CHILD=""; echo
   # scrubbed copy for the report: no device IDs, serials or names
-  sed -E 's/0x[0-9A-Fa-f]{6,}/0x(id)/g; s/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}/(id)/g; s/[0-9A-Fa-f]{25,}/(id)/g; s/(Name|SerialNumber|serial)[:= ].*/\1: (hidden)/I' \
-    "$TMP/run.log" 2>/dev/null | tail -n 20 | sed 's/^/      cfgutil: /' >>"$REPORT" 2>/dev/null
+  # scrubbed copy for the report: no device IDs, serials, names, home folders or e-mail addresses
+  { LC_ALL=C sed -E 's/0x[0-9A-Fa-f]{6,}/0x(id)/g; s/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}/(id)/g; s/[0-9A-Fa-f]{25,}/(id)/g;
+      s#/Users/[^/[:space:]]+#/Users/(you)#g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/(email)/g;
+      s/(Name|SerialNumber|serial)[:= ].*/\1: (hidden)/I; s/[^[:print:]]//g' "$TMP/run.log" \
+      | tail -n 20 | sed 's/^/      cfgutil: /' >>"${REPORT:-/dev/null}"; } 2>/dev/null
   return $rc
 }
 
@@ -300,7 +313,8 @@ cat <<'EOF'
   After a restore an Apple silicon Mac asks for the Apple Account it was used with (Activation Lock);
   a T2 Mac starts macOS Recovery from the internet so you can install macOS.
 EOF
-[ -z "$NOTTY" ] && while read -r -s -t 1 -n 1000 _ </dev/tty 2>/dev/null; do :; done   # drop anything typed during the revive
+# drop anything typed during the revive, so it can't answer the ERASE question
+{ true </dev/tty; } 2>/dev/null && { while read -r -s -t 1 -n 1000 _ </dev/tty; do :; done; } 2>/dev/null
 ask "  To ERASE the broken Mac and restore it, type ERASE (anything else stops): "
 if [ "$REPLY" != ERASE ]; then
   say "  Nothing erased. Fix the problem above and run this again to retry revive (keeps files)."
@@ -309,10 +323,16 @@ fi
 note "restore confirmed"
 
 # the failed revive may have restarted it: make sure it's still (or again) in DFU
+CONFIRMED=$ECID   # ERASE was typed for this Mac only
 cfg_list
-if [ "$NMACS" != 1 ]; then
+if [ "$NMACS" = 1 ] && grep -q "ECID:[[:space:]]*$CONFIRMED\([^0-9A-Fa-f]\|$\)" "$TMP/macs" 2>/dev/null; then :
+else
   say "  The broken Mac left DFU mode. Do STEP 2 (the key sequence) again."
   wait_for_dfu; rc=$?; [ $rc -ne 0 ] && exit $rc
+  if [ "$ECID" != "$CONFIRMED" ]; then
+    say "  A different Mac is connected now, so nothing was erased. Run this again for that Mac."
+    note "different device after confirm; restore not done"; exit 4
+  fi
 fi
 echo
 say "  Restoring. This downloads macOS (over 10 GB) and can take 30-90 minutes."
