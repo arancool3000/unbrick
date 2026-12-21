@@ -126,7 +126,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py"}   # basenames
-TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car")
+TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "bambu")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -185,6 +185,12 @@ def tool_cmd(t, what, p):
         if OS != "Linux": raise Nope("Boot doctor repairs a computer that won't start: start that computer from the stick's rescue system and run it there.")
         return py("bootdoctor.py", "undo" if what == "undo" else "doctor", env=env)
     if t == "printer": return py("printerdoctor.py", *(["restore"] if what == "undo" else ["scan"]), env=env)
+    if t == "bambu":   # Bambu Lab printer over the network; the access code goes on stdin, never the command line or env
+        ip = clean_text(p.get("name"), 64)
+        if ip and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip): raise Nope("Type the printer's IP address like 192.168.1.50, or leave it empty to search.")
+        code = "".join(c for c in str(p.get("code") or "") if c.isalnum())[:32]
+        e = {**env, "BAMBU_IP": ip, "BAMBU_CONFIRMED": "1" if what == "fix" and p.get("confirm") == "yes" else "0"}
+        return py("bambudoctor.py", "scan", env=e, stdin=(code + "\n") if code else None)
     if t == "tinyos": return py("tinyos.py", *(["undo"] if what == "undo" else []), env=env)
     raise Nope("That button doesn't do anything on this computer.")
 
