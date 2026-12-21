@@ -33,6 +33,8 @@ On an older Intel Mac (macOS 10.15 Catalina or 11 Big Sur, e.g. a 2013 MacBook),
 
 Safe fixes run automatically. Anything risky asks first.
 
+**Printers:** "my printer won't print"? *Printer doctor (paper)* (`ScanAndFix/paperprinter.py`) checks each link in turn: the queue, whether the printer can be reached (including a printer that changed its IP address), what the printer reports (paper, jams, ink and toner levels) and the driver. It then fixes what it safely can. See [Guide/Printers-paper.md](Guide/Printers-paper.md).
+
 **Cars too:** plug a £10 ELM327 OBD-II adapter into the car and run *Car doctor* (`ScanAndFix/cardoctor.py`): check-engine codes in plain English, battery, live sensors and MOT readiness. See [Guide/Cars.md](Guide/Cars.md).
 
 ## It learns
