@@ -132,7 +132,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ("reinstall", "iosrestore", "secureboot", "chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver")
+TOOLS = ("reinstall", "iosrestore", "secureboot", "chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver", "audio", "bluetooth", "display", "startup", "browser", "battery")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -154,6 +154,16 @@ def tool_cmd(t, what, p):
     if t == "slowpc": return py("slowpc.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "diskspace": return py("diskspace.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "peripherals": return py("peripherals.py", *(["undo"] if what == "undo" else []), env=env)
+    if t == "audio": return py("audiodoctor.py", env=env)
+    if t == "bluetooth": return py("btdoctor.py", env=env)
+    if t == "display": return py("displaydoctor.py", env={**env, "MODE": "scan"})
+    if t == "browser": return py("browserreset.py", env={**env, "MODE": "scan"})
+    if t == "battery": return py("batterydoctor.py", env={**env, "MODE": "scan"})
+    if t == "startup":
+        if what == "undo": return py("startupcleaner.py", "undo", env=env)
+        n = clean_text(p.get("name"), 120)
+        if what == "fix" and not n: raise Nope("Type part of the start-up item's name to switch off, e.g. zoom. Press Check to see the list.")
+        return py("startupcleaner.py", env={**env, "STARTUP_NAME": n or ""})
     if t == "drivers": return py("drivers.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "backups":   # Check: are backups working; Fix: restore files whose name has the typed words (never overwrites); Undo: put restored copies in a trash folder
         w = clean_text(p.get("name"), 200)
