@@ -189,7 +189,7 @@ class Walker:
         # head: springs (slight overshoot = follow-through), drifting idle gaze, occasional glance at the cursor
         if self.look_hold > 0: self.look_hold -= 1
         elif self.mode == "walk":
-            self.hyaw_t = 62 + 14 * self.nz_look(); self.hup_t = 0.0
+            self.hyaw_t = 62.0; self.hup_t = 0.0   # steady head while walking: no popping between head angles
             if random.random() < 0.004:
                 if self.poi and random.random() < 0.7: self.gaze(*self.poi, ticks=random.randint(25, 50))
                 else: m = NSEvent.mouseLocation(); self.gaze(m.x, m.y, ticks=random.randint(20, 40))
@@ -198,7 +198,7 @@ class Walker:
         self.hyaw_v = self.hyaw_v * 0.68 + (self.hyaw_t - self.hyaw) * 0.07; self.hyaw += self.hyaw_v
         self.hup += (self.hup_t - self.hup) * 0.2
         self.hpop_t *= 0.9; self.hpop += (self.hpop_t - self.hpop) * 0.35
-        self.hlag += (self.lift - self.hlag) * 0.4          # head lags the body's bounce a little (overlapping action)
+        self.hlag += (self.lift - self.hlag) * 0.6          # head lags the body's bounce a little (overlapping action)
         # squash / stretch spring
         self.sxv = self.sxv * 0.6 + (self.sx_t - self.sx) * 0.3; self.sx += self.sxv
         self.syv = self.syv * 0.6 + (self.sy_t - self.sy) * 0.3; self.sy += self.syv
@@ -263,18 +263,18 @@ class Walker:
             dx, dy = tx - self.pos[0], ty - self.pos[1]; d = math.hypot(dx, dy)
             err = wrap(math.atan2(dy, dx) - self.heading)
             near = 1 - min(1.0, d / 140)
-            wander = 0.026 * (0.65 * self.nz_turn[0]() + 0.35 * self.nz_turn[1]()) * (1 - near)
+            wander = 0.014 * (0.65 * self.nz_turn[0]() + 0.35 * self.nz_turn[1]()) * (1 - near)
             seek = err * (0.03 + 0.22 * near + 0.02 * min(4, ticks / 300))
             want = clamp(seek + wander, -0.05 - 0.12 * near, 0.05 + 0.12 * near)
             self.turnrate += (want - self.turnrate) * 0.2                 # curvature changes smoothly, never jumps
             if abs(self.turnrate) < 0.0012: self.turnrate = math.copysign(0.0012, self.turnrate or 1)
             self.heading = wrap(self.heading + self.turnrate); turned += abs(self.turnrate)
             # pace: uneven (noise), eases in, eases out on arrival, slower in tight curves and when facing away
-            vt = base * (0.8 + 0.4 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) \
+            vt = base * (0.9 + 0.2 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) \
                  * clamp(math.sqrt(d / 90), 0.22, 1.0) * (1 - 0.45 * min(1.0, abs(self.turnrate) / 0.08)) \
                  * (0.45 if (d < 60 and abs(err) > 1.4) else 1.0)
-            self.v += (vt - self.v) * 0.09
-            step = self.v * (0.8 + 0.35 * math.cos(2 * math.pi * self.phase))   # surge on push-off, slower when gathered
+            self.v += (vt - self.v) * 0.05
+            step = self.v * (0.94 + 0.1 * math.cos(2 * math.pi * self.phase))   # surge on push-off, slower when gathered
             if d <= max(2.5, step * 1.2):
                 self.pos = [tx, ty]; self.mode = "idle"; self.lift = 0.0; self.v = 0.0
                 self.sy_t = 1.0; self.sy = 0.94; self.body = "idle_0"; self.live(); self.show(); return
@@ -282,9 +282,9 @@ class Walker:
             went += step
             # feet advance with distance; a new, slightly different hop height every bound
             old = self.phase; self.phase = (self.phase + step / (self.stride * getattr(self, 'sk', 1.0))) % 1.0
-            if self.phase < old: self.hopamp = random.uniform(0.65, 1.3); self.sk = random.uniform(0.93, 1.07)   # every bound a bit different
+            if self.phase < old: self.hopamp = random.uniform(0.9, 1.1); self.sk = random.uniform(0.97, 1.03)   # every bound a bit different
             self.body = f"walk_{int(self.phase * 16) % 16}"
-            self.lift = self.hopamp * (1.5 + 0.9 * self.v) * bump(self.phase, 0.03, 0.13)
+            self.lift = self.hopamp * (0.8 + 0.45 * self.v) * bump(self.phase, 0.03, 0.13)
             # facing follows the heading with hysteresis; the flip is the animated turn
             if math.cos(self.heading) * self.want_facing < -0.25: flip += 1
             else: flip = 0
@@ -434,17 +434,17 @@ class Walker:
         self.mode = "walk"; went = 0.0; self.v = max(self.v, 0.0)
         while True:
             d = abs(tx - self.pos[0])
-            vt = base * (0.8 + 0.4 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) * clamp(math.sqrt(d / 90), 0.22, 1.0)
-            self.v += (vt - self.v) * 0.09
-            step = self.v * (0.8 + 0.35 * math.cos(2 * math.pi * self.phase))
+            vt = base * (0.9 + 0.2 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) * clamp(math.sqrt(d / 90), 0.22, 1.0)
+            self.v += (vt - self.v) * 0.05
+            step = self.v * (0.94 + 0.1 * math.cos(2 * math.pi * self.phase))
             if d <= max(2.0, step * 1.2):
                 self.pos[0] = tx; self.mode = "idle"; self.lift = 0.0; self.v = 0.0; self.sy = 0.95
                 self.body = "idle_0"; self.live(); self.show(); return
             self.pos[0] += f * step; went += step
             old = self.phase; self.phase = (self.phase + step / (self.stride * getattr(self, 'sk', 1.0))) % 1.0
-            if self.phase < old: self.hopamp = random.uniform(0.65, 1.3); self.sk = random.uniform(0.93, 1.07)   # every bound a bit different
+            if self.phase < old: self.hopamp = random.uniform(0.9, 1.1); self.sk = random.uniform(0.97, 1.03)   # every bound a bit different
             self.body = f"walk_{int(self.phase * 16) % 16}"
-            self.lift = self.hopamp * (1.5 + 0.9 * self.v) * bump(self.phase, 0.03, 0.13)
+            self.lift = self.hopamp * (0.8 + 0.45 * self.v) * bump(self.phase, 0.03, 0.13)
             self.live(); self.show(); yield
 
     def climb_step(self, x, surface_y, effort=1.0):
@@ -566,13 +566,13 @@ class Walker:
         self.mode = "walk"
         while True:
             left = L - s
-            vt = base * (0.8 + 0.4 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) \
+            vt = base * (0.9 + 0.2 * (0.5 + 0.5 * self.nz_speed())) * (0.45 + 0.55 * min(1.0, went / 70)) \
                  * clamp(math.sqrt(left / 90), 0.25, 1.0)
             while i < len(pts) - 2 and cum[i + 1] < s: i += 1
             sl = (pts[i + 1][1] - pts[i][1]) / max(1e-6, abs(pts[i + 1][0] - pts[i][0]))
             vt *= clamp(1 - 0.6 * sl, 0.6, 1.25)           # slower uphill, a little faster downhill
-            self.v += (vt - self.v) * 0.09
-            step = self.v * (0.8 + 0.35 * math.cos(2 * math.pi * self.phase))
+            self.v += (vt - self.v) * 0.05
+            step = self.v * (0.94 + 0.1 * math.cos(2 * math.pi * self.phase))
             if left <= max(2.0, step * 1.2):
                 self.pos = list(pts[-1]); self.lift = 0.0; G.progress(self.pos); self.live(); self.show(); return
             s += step; went += step
@@ -580,9 +580,9 @@ class Walker:
             k = (s - cum[i]) / max(1e-6, cum[i + 1] - cum[i])
             self.pos = [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k]
             old = self.phase; self.phase = (self.phase + step / (self.stride * getattr(self, 'sk', 1.0))) % 1.0
-            if self.phase < old: self.hopamp = random.uniform(0.65, 1.3); self.sk = random.uniform(0.93, 1.07)   # every bound a bit different
+            if self.phase < old: self.hopamp = random.uniform(0.9, 1.1); self.sk = random.uniform(0.97, 1.03)   # every bound a bit different
             self.body = f"walk_{int(self.phase * 16) % 16}"
-            self.lift = self.hopamp * (1.5 + 0.9 * self.v) * bump(self.phase, 0.03, 0.13)
+            self.lift = self.hopamp * (0.8 + 0.45 * self.v) * bump(self.phase, 0.03, 0.13)
             G.progress(self.pos); self.live(); self.show(); yield
 
 
