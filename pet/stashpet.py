@@ -11,14 +11,13 @@ the exact copy; without it a system Wi-Fi symbol is used) for the app that runs 
 """
 import os, subprocess, sys, random
 import objc
-from AppKit import (NSApplication, NSApp, NSImageView, NSImage, NSWorkspace, NSMakeRect, NSApplicationActivationPolicyAccessory)
+from AppKit import (NSScreen, NSApplication, NSApp, NSImageView, NSImage, NSWorkspace, NSMakeRect, NSApplicationActivationPolicyAccessory)
 from Foundation import NSObject, NSTimer
 import Quartz
 from ApplicationServices import (AXUIElementCreateApplication, AXUIElementCopyAttributeValue, AXUIElementSetAttributeValue,
                                  AXIsProcessTrustedWithOptions, AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from petcore import Frames, Walker, overlay, screen, run_script
-from motion import Platforms
 
 FR = next((a for a in sys.argv[1:] if not a.startswith("--")), None)
 DEMO = "--demo" in sys.argv
@@ -83,51 +82,37 @@ class Pet(NSObject):
 
     @objc.python_method
     def scene(self, b, icon):
-        """He comes in along a ledge, a staircase fades in up to the menu bar, he waddles up it step by step, kicks the
-        icon off, then trots off along the top ledge. Platforms fade in just before he needs them and out after."""
-        st = self.stash; P = self.P = Platforms(); W = screen().size.width
-        g = st.ground(); foot = st.F.foot["idle_0.png"][0] * st.size
-        n = random.randint(7, 9); rise = random.uniform(30, 36); run = random.uniform(44, 54)
-        top = b[1] + g; floor = top - n * rise
-        stand = [b[0] - (n - 1 - i) * run for i in range(n)]            # where he stands on each step
-        x0 = stand[0] + foot - run / 2
-        steps = P.stairs(x0, floor, n, run, rise)
-        steps[-1]["x1"] = W + 40                                          # the top step runs on as a ledge, to walk off
-        ledge = P.ledge(-60, x0 + 4, floor)
-        def go(gen):
-            for _ in gen: P.tick(); yield
-        st.pos = [-st.size - 30, floor - g]; st.feel("curious"); P.show([ledge])
-        yield from go(st.walk_level(random.uniform(0.35, 0.55) * (stand[0] - run), floor))
-        yield from go(st.double_take(*icon))                               # ...wait. THAT icon?
+        """He comes in on a ground line, spots the icon (double take), a staircase appears and he scrambles up it, then
+        turns his back on the icon and buck-kicks it off. Always fully on screen until he walks off at the end."""
+        st = self.stash; scr = screen(); W = scr.size.width
+        vf = NSScreen.screens()[0].visibleFrame(); kick = [f"kick{i}" for i in range(8)]
+        # the kick stance: as close to b as the screen allows (kick frames may use the menu bar strip, nothing beyond)
+        kx, ky = st.clamp_pos(b[0], b[1], kick, scr)
+        sx, sy = st.clamp_pos(kx, ky)                    # where he can actually stand (fully below the menu bar)
+        start_y = max(vf.origin.y + 20, sy - random.uniform(260, 340))
+        st.pos = [-st.size * 1.2, start_y]; st.show(); st.feel("curious")
+        yield from st.walk_to(st.clamp_pos(sx - random.uniform(420, 560), start_y + random.uniform(-25, 25)), exit=True)
+        if st.trace is not None: st.trace.append("ENTERED")
+        yield from st.double_take(*icon)                    # ...wait. THAT icon?
         st.feel("suspicious", 40)
-        for _ in go(st.idle(random.randint(10, 18))): st.gaze(*icon, 20); yield
-        P.show(steps)                                                     # the staircase appears
-        for _ in go(st.take("determined", 14)): pass; yield
-        yield from go(st.walk_level(stand[0] - run, floor, random.uniform(3.2, 4.2)))
-        for i in range(n):
-            yield from go(st.climb_step(stand[i], steps[i]["y"]))
-            if i == n // 2 and random.random() < 0.6:                    # a breather halfway, a look up at the target
-                for _ in go(st.idle(random.randint(8, 14))): st.gaze(*icon, 12); yield
-        P.show([ledge], False)
-        st.feel("determined")
-        for _ in go(st.idle(8)): st.gaze(*icon, 10); yield
+        for _ in st.idle(random.randint(10, 18)): st.gaze(*icon, 20); yield
+        yield from st.take("determined", 14)
+        yield from st.walk_to((sx, sy))                     # a line, then stairs up to the menu bar
+        for _ in st.idle(8): st.gaze(*icon, 10); yield
         st.facing = 1
-        for _ in go(st.idle(4)): yield
+        for _ in st.idle(4): yield
         self.i = -1
         def contact(): self.i = 0
-        for _ in go(st.kick(contact)):
+        for _ in st.kick(contact, (kx - sx, ky - sy)):
             if self.i >= 0: self.fly(self.i); self.i += 1
             yield
         st.look = "u"
-        for _ in range(26): self.fly(self.i); self.i += 1; st.live(); st.show(); P.tick(); yield
-        yield from go(st.take("smug", 30))
-        yield from go(st.react("happy"))
-        if random.random() < 0.5: yield from go(st.take("sheepish", 20))
-        st.feel("happy"); P.show(steps[:-1], False)
-        yield from go(st.walk_level(W + 60, top, random.uniform(4.6, 5.8)))
-        st.win.orderOut_(None); P.show(steps, False)
-        for _ in range(25): P.tick(); yield
-        P.close()
+        for _ in range(26): self.fly(self.i); self.i += 1; st.live(); st.show(); yield
+        yield from st.take("smug", 30)
+        yield from st.react("happy")
+        if random.random() < 0.5: yield from st.take("sheepish", 20)
+        st.feel("happy")
+        yield from st.leave(1)
 
     @objc.python_method
     def finished(self):

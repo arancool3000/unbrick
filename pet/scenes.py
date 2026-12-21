@@ -205,14 +205,28 @@ class Popup:
     def __init__(self, x, y, msg):
         self.x, self.y, self.msg = x, y, msg; self.w, self.h = 320, 150; self.t = 0; self.alpha = 1.0
         self.dy = self.vy = self.vx = self.dx = self.ang = self.spin = 0.0; self.falling = False
-        self.pivot = random.choice((0, 1)); self.gone = False
-    def knock(self, vx=0.0, vy=0.0, spin=None):
+        self.pivot = random.choice((0, 1)); self.gone = False; self.dent = 0; self.burst = 0; self.hitp = (0, 0); self.hold = 0
+    def knock(self, vx=0.0, vy=0.0, spin=None, hit=None):
+        """A hit at screen point `hit`: linear velocity plus a spin from how far off-centre it landed (torque = r x F),
+        a dent at the contact point and a small impact burst."""
         self.falling = True; self.vx, self.vy = vx, vy
-        self.spin = spin if spin is not None else random.choice((-1, 1)) * random.uniform(1.5, 3.5)
+        if hit is not None:
+            cx, cy = self.x + self.dx + self.w / 2, self.y + self.dy + self.h / 2
+            rx, ry = hit[0] - cx, hit[1] - cy
+            self.spin = clampf((rx * vy - ry * vx) * 0.012, -7, 7) * -1
+            self.dent = 7; self.hitp = (hit[0] - (self.x + self.dx), hit[1] - (self.y + self.dy)); self.burst = 9
+        else:
+            self.spin = spin if spin is not None else random.choice((-1, 1)) * random.uniform(1.5, 3.5)
     def step(self):
         self.t += 1
+        if self.dent: self.dent -= 1
+        if self.burst: self.burst -= 1
+        if self.hold: self.hold -= 1; return          # hit-stop: the world freezes for a beat on impact
         if self.falling:
-            self.vy -= 1.1; self.dy += self.vy; self.dx += self.vx; self.vx *= .985
+            W = screen().size.width
+            x = self.x + self.dx
+            if (x < 0 and self.vx < 0) or (x + self.w > W and self.vx > 0): self.vx = -self.vx * 0.45; self.spin = -self.spin * 0.6
+            self.vy -= 1.1; self.dy += self.vy; self.dx += self.vx; self.vx *= .985; self.vy *= .995; self.spin *= .99
             self.ang = max(-80, min(80, self.ang + self.spin))
             if self.y + self.dy + self.h < -260: self.gone = True
     def paint(self):
@@ -221,7 +235,11 @@ class Popup:
         NSGraphicsContext.saveGraphicsState()
         tr = NSAffineTransform.transform()
         px, py = self.x + self.dx + (self.w if self.pivot else 0), self.y + self.dy + self.h
-        tr.translateXBy_yBy_(px, py); tr.rotateByDegrees_(self.ang); tr.scaleBy_(s); tr.translateXBy_yBy_(-(self.w if self.pivot else 0), -self.h); tr.concat()
+        tr.translateXBy_yBy_(px, py); tr.rotateByDegrees_(self.ang); tr.scaleBy_(s); tr.translateXBy_yBy_(-(self.w if self.pivot else 0), -self.h)
+        if self.dent:                         # squashed in at the contact point, springing back
+            k = self.dent / 7 * 0.07; hx, hy = self.hitp
+            tr.translateXBy_yBy_(hx, hy); tr.scaleXBy_yBy_(1 - k, 1 + k * 0.5); tr.translateXBy_yBy_(-hx, -hy)
+        tr.concat()
         sh = NSShadow.alloc().init(); sh.setShadowBlurRadius_(14); sh.setShadowOffset_((0, -6)); sh.setShadowColor_(NSColor.blackColor().colorWithAlphaComponent_(.45)); sh.set()
         rgb(250, 250, 245).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(0, 0, self.w, self.h), 6, 6).fill()
         NSShadow.alloc().init().set()
@@ -237,7 +255,16 @@ class Popup:
         text("CLEAN NOW", 34, 21, 13, NSColor.whiteColor(), bold=True, shadow=False)
         rgb(200, 200, 200).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(146, 14, 90, 30), 5, 5).fill()
         text("Call support", 154, 21, 12, rgb(40, 40, 40), shadow=False)
+        if self.burst:                        # impact burst: short rays from the contact point
+            hx, hy = self.hitp; k = 1 - self.burst / 9
+            NSColor.colorWithSRGBRed_green_blue_alpha_(1, 0.95, 0.6, 1 - k).set()
+            for a in range(8):
+                ang = a * math.pi / 4 + 0.3; r0, r1 = 8 + 26 * k, 18 + 40 * k
+                b = NSBezierPath.bezierPath(); b.setLineWidth_(3 * (1 - k) + 1)
+                b.moveToPoint_((hx + r0 * math.cos(ang), hy + r0 * math.sin(ang))); b.lineToPoint_((hx + r1 * math.cos(ang), hy + r1 * math.sin(ang))); b.stroke()
         NSGraphicsContext.restoreGraphicsState()
+
+def clampf(v, a, b): return a if v < a else b if v > b else v
 
 class Popups(Scene):
     def paint(self):
@@ -264,7 +291,10 @@ class Popups(Scene):
         for _ in st.walk_to(b, 1.6, idle_stops=False): self.tick_items(); yield
         st.facing = 1
         for _ in st.idle(4): self.tick_items(); yield
-        for _ in st.kick(lambda: first.knock(9.5, 6.5, -random.uniform(3, 5))): self.tick_items(); yield
+        def contact():
+            foot = (hit[0], hit[1])
+            first.knock(random.uniform(10, 13), random.uniform(6, 9), hit=foot); first.hold = 3
+        for _ in st.kick(contact): self.tick_items(); yield
         # a physical chain: a falling pop-up that has moved far enough has hit the one behind it, which gets its own
         # (weaker, slightly random) shove and tips; Stash watches each one go
         knocked = 1; looked = 0

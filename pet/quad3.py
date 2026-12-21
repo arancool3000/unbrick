@@ -61,13 +61,14 @@ HEAD = ["lidU1", "lidU-1", "lidL1", "lidL-1", "teeth", "head", "muzzle", "nose",
        [f"wh{a}{b}" for a in ("", "-") for b in ("10", "11", "12")]
 PAPER = [o for o in O if o.name.startswith("Cube")]
 TORSO = ["body", "belly", "thigh1", "thigh-1"]
-LIMBS = ["arm1", "arm-1", "hand1", "hand-1", "foot1", "foot-1"]
+LIMBS = ["arm1", "arm-1", "hand1", "hand-1", "foot1", "foot-1", "shin1"]
 TAIL = [f"tail{i}" for i in range(7)]
 BODY = TORSO + LIMBS + TAIL
 base = {o.name: (o.location.copy(), o.rotation_euler.copy(), o.scale.copy()) for o in O if o.type in ("MESH", "CURVE")}
 curve0 = {n: [(p.co.copy(), p.handle_left.copy(), p.handle_right.copy()) for p in O[n].data.splines[0].bezier_points]
           for n in ("smile",)}
 
+shin = O["arm1"].copy(); shin.name = "shin1"; sc.collection.objects.link(shin); shin.parent = None
 rig = empty("rig")
 P0 = Vector((0, 0.15, 0.55)); torso = empty("torso", P0)
 NECK0 = Vector((0, -0.1, 1.75)); headp = empty("headp", NECK0)
@@ -121,25 +122,28 @@ def reset():
 # ------------------------------------------------------------------ body poses
 def body_pose(p=None, yaw=85, idle=None, kick=None):
     """p: gait phase 0..1 (half-bound). idle: (breath, tailflick) for standing still. kick: 0..1 reared-up kick."""
-    rig.rotation_euler = (0, 0, math.radians(yaw)); rig.location = (0, 0, 0)
+    rig.rotation_euler = (0, 0, math.radians(yaw)); rig.location = (0, 0, 0); O["shin1"].hide_render = True
     if kick is not None:
-        rear = smooth(min(1, kick * 3 + 0.35))      # rear up first, then kick
-        k = max(0.0, kick)
-        a = math.radians(62) * (1 - rear) + math.radians(-6) * rear
-        torso.location = P0 + Vector((0, 0, 0.30 * (1 - rear) + 0.02 * k)); torso.rotation_euler = (a, 0, 0)
-        torso.scale = (1, 1, 1 + 0.04 * k)
-        M = torso_matrix()
-        for s, arm, hand in ((1, "arm1", "hand1"), (-1, "arm-1", "hand-1")):
-            sh = rig.matrix_world.inverted() @ (M @ Vector((0.30 * s, -0.36, 1.28)))
-            paw = sh + Vector((0.05 * s, -0.22, -0.30 + 0.06 * k))
-            place_limb(arm, hand, sh, paw)
-        kf = k
-        for s, foot in ((1, "foot1"), (-1, "foot-1")):
-            f = O[foot]; f.location = Vector((0.32 * s, -0.40, 0.12)); f.rotation_euler = (0, 0, 0)
-        f = O["foot1"]; f.location = Vector((0.30, -0.48 - 0.85 * kf, 0.12 + 0.95 * kf)); f.rotation_euler = (math.radians(-35) * kf, 0, 0)
-        O["thigh1"].location = base["thigh1"][0] + Vector((0, -0.30 * kf, 0.22 * kf))
-        root = rig.matrix_world.inverted() @ (M @ Vector((0, 0.5, 0.42)))
-        place_tail(root, 0.0, [(0.05 * math.sin(kf * 6 - k2), 0.02) for k2 in range(7)])
+        # buck kick (squirrel-style, stays low): front paws planted, rump up, one hind leg fires up and back;
+        # the tail sweeps forward low over the back as a counterweight, so the kicking foot is his highest point
+        k = max(0.0, kick); up = smooth(min(1.0, k * 2.2))
+        torso.location = P0 + Vector((0, 0, 0.22 + 0.30 * up)); torso.rotation_euler = (math.radians(62 + 22 * up), 0, 0)
+        torso.scale = (1, 1, 1 - 0.06 * up * (1 - k) + 0.05 * k)
+        M = rig.matrix_world.inverted() @ torso_matrix()
+        for s_, arm, hand in ((1, "arm1", "hand1"), (-1, "arm-1", "hand-1")):
+            place_limb(arm, hand, M @ Vector((0.29 * s_, -0.36, 1.30)), Vector((0.26 * s_, -1.05, 0.07)))
+        hip = M @ Vector((0.33, 0.25, 0.30))
+        O["foot-1"].location = Vector((-0.33, 0.05, 0.12)); O["foot-1"].rotation_euler = (math.radians(-20 * up), 0, 0)
+        f = O["foot1"]
+        f.location = Vector((0.33, 0.10 + 0.70 * k, 0.12 + 2.45 * k)); f.rotation_euler = (math.radians(70 * k), 0, 0)
+        O["thigh1"].location = base["thigh1"][0] + Vector((0, 0.25 * k, 0.55 * k))
+        bpy.context.view_layer.update()
+        hipw = rig.matrix_world.inverted() @ O["thigh1"].matrix_world.translation
+        sh = O["shin1"]; d = f.location - hipw; L = d.length; sh.hide_render = k < 0.05
+        sh.location = (hipw + f.location) / 2; sh.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+        sh.scale = (base["arm1"][2].x * 1.15, base["arm1"][2].y * 1.15, base["arm1"][2].z * L / 0.6)
+        root = M @ Vector((0, 0.52, 0.40))
+        place_tail(root, math.radians(-40 - 50 * up), [(math.radians(14) * up * (j > 2), 0.03 * math.sin(k * 5 + j)) for j in range(7)])
         return
     if idle is not None:
         br, fl = idle; p = 0.30
@@ -185,7 +189,7 @@ def body_pose(p=None, yaw=85, idle=None, kick=None):
 
 def neck_uv():
     bpy.context.view_layer.update()
-    v = world_to_camera_view(sc, cam, torso.matrix_world @ NECK0); return (round(v.x, 4), round(v.y, 4))
+    v = world_to_camera_view(sc, cam, torso.matrix_world @ (NECK0 - P0)); return (round(v.x, 4), round(v.y, 4))
 
 def foot_uv():
     bpy.context.view_layer.update(); f = O["foot1"]
@@ -256,8 +260,9 @@ if MODE in ("body", "test"):
     J = {}; d = os.path.join(OUT, "body"); os.makedirs(d, exist_ok=True)
     jobs = [(f"walk_{i}", dict(p=i / 16)) for i in range(16)] + \
            [(f"idle_{i}", dict(idle=(math.sin(i / 8 * 2 * math.pi), [0, .35, .9, 1, .6, .25, .08, 0][i]))) for i in range(8)] + \
-           [("turn60", dict(idle=(0, 0), yaw=60)), ("turn35", dict(idle=(0, 0), yaw=35))] + \
+           [(f"turn{y}", dict(idle=(0, 0), yaw=y)) for y in (72, 58, 44, 28)] + \
            [(f"kick{i}", dict(kick=k)) for i, k in enumerate((0.0, 0.12, 0.3, 0.55, 1.0, 0.95, 0.55, 0.2))]
+    if os.environ.get("BODYONLY"): jobs = [j for j in jobs if j[0].startswith(tuple(os.environ["BODYONLY"].split(",")))]
     if MODE == "test": jobs = [j for j in jobs if j[0] in (ONLY or "walk_0,walk_4,walk_8,walk_12,idle_3,kick4").split(",")]
     for name, kw in jobs:
         reset(); body_pose(**kw)
@@ -265,7 +270,7 @@ if MODE in ("body", "test"):
             headp.location = rig.matrix_world.inverted() @ (torso.matrix_world @ NECK0) - (NECK0 - HEADPOS) * 0
             bpy.context.view_layer.update()
         J[name] = {"neck": neck_uv(), "foot": foot_uv()}
-        render(os.path.join(d, name + ".png"))
+        if not os.environ.get("JSONONLY"): render(os.path.join(d, name + ".png"))
     json.dump(J, open(os.path.join(OUT, "body.json" if MODE == "body" else "test.json"), "w"), indent=1)
 if MODE == "head":
     show(HEAD + [o.name for o in PAPER])
