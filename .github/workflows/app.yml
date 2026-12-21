@@ -4,7 +4,9 @@ on:
     paths: ["ScanAndFix/**", "brand/**", "rescue/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
   workflow_dispatch:
 # A newer push replaces a build still running, so releases never finish out of order
-concurrency: { group: app-${{ github.ref }}, cancel-in-progress: true }
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     strategy:

@@ -4,7 +4,7 @@ import bpy, math, os
 OUT = os.path.join(os.path.dirname(bpy.data.filepath), "pet"); os.makedirs(OUT, exist_ok=True)
 sc = bpy.context.scene; O = bpy.data.objects
 sc.render.film_transparent = True
-sc.render.resolution_x = sc.render.resolution_y = 360; sc.render.resolution_percentage = 100
+sc.render.resolution_x = sc.render.resolution_y = 720; sc.render.resolution_percentage = 100   # 2x (was 360); displayed at a fixed point size
 sc.render.image_settings.file_format = "PNG"; sc.render.image_settings.color_mode = "RGBA"
 if sc.render.engine == "CYCLES": sc.cycles.samples = 48; sc.cycles.use_denoising = True
 if "Plane" in O: O["Plane"].hide_render = True
