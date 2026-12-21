@@ -951,8 +951,12 @@ def main():
             helper = subprocess.Popen(cmd, env=dict(os.environ, **env), creationflags=0x08000000)
         elif os.geteuid() == 0 or os.environ.get("UNBRICK_PREVIEW"):   # preview: no admin, countdown frozen
             helper = subprocess.Popen(cmd, env=dict(os.environ, **env))
+        elif OS == "Darwin" and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            # the Terminal launcher already asked for the password (sudo -v): use that, no second prompt
+            helper = subprocess.Popen(["sudo", "-n", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd,
+                                      stdout=open(portfile + ".log", "w"), stderr=subprocess.STDOUT)
         elif OS == "Darwin":  # the Mac's own password dialog; the helper keeps running in the background
-            line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + " ".join(shlex.quote(c) for c in cmd) + " >/dev/null 2>&1 &"
+            line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + " ".join(shlex.quote(c) for c in cmd) + f" >{shlex.quote(portfile + '.log')} 2>&1 &"
             script = f'do shell script {json.dumps(line)} with prompt "Unbrick needs your password to check and repair this Mac." with administrator privileges'
             if subprocess.run(["osascript", "-e", script], capture_output=True).returncode != 0: sys.exit(0)   # cancelled
             helper = None
@@ -960,9 +964,13 @@ def main():
             helper = subprocess.Popen(["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
         for _ in range(1200):   # up to 2 minutes: the person may still be typing their password
             if os.path.exists(portfile): break
+            if helper is not None and helper.poll() is not None: break   # the helper died: don't wait 2 minutes
             time.sleep(0.1)
-        else:
-            print("Unbrick couldn't start its repair helper (no admin rights were given). Open Unbrick again and enter your password when asked.")
+        if not os.path.exists(portfile):
+            why = ""
+            try: why = open(portfile + ".log", errors="replace").read().strip()[-1500:]
+            except OSError: pass
+            print("Unbrick couldn't start its repair helper." + (" Here's why:\n" + why if why else " Open Unbrick again and enter your password when asked."))
             sys.exit(1)
         port = open(portfile).read().strip()
         url = f"http://127.0.0.1:{port}/?t={TOKEN}" + ("&preview=1" if os.environ.get("UNBRICK_PREVIEW") else "")
