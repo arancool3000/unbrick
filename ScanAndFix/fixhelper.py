@@ -88,13 +88,15 @@ def load_tools():
             out.append({"id": tid, "title": name, "os": "Both", "kind": "Unbrick", "text": desc,
                         "bag": [stem(w) for w in toks(name) * 3 + toks(desc)]})
     except OSError: pass
-    try:
-        for t in json.load(open(os.path.join(here, "thirdparty.json")))["tools"]:
+    for fname, os_ in (("thirdparty.json", "Windows"), ("thirdparty-mac.json", "Mac"), ("thirdparty-linux.json", "Linux")):
+      try:
+        for t in json.load(open(os.path.join(here, fname)))["tools"]:
             body = t.get("what", "") + " " + " ".join(t.get("how", []))
-            out.append({"id": t["id"], "title": t["name"], "os": "Windows", "kind": "Third-party", "cat": t.get("cat", ""),
+            out.append({"id": t["id"], "title": t["name"], "os": os_, "kind": "Third-party", "cat": t.get("cat", ""),
                         "text": body, "how": t.get("how", []), "pe": t.get("pe"), "manual": t.get("manual"), "page": t.get("page"),
+                        "needs": t.get("needs"), "apt": t.get("apt"), "builtin": t.get("builtin"),
                         "bag": [stem(w) for w in toks(t["name"] + " " + t.get("cat", "")) * 3 + toks(body)]})
-    except (OSError, ValueError, KeyError): pass
+      except (OSError, ValueError, KeyError): pass
     return out
 
 
@@ -233,8 +235,10 @@ def main(argv):
             if d["kind"] == "Unbrick":
                 print(f"  * {d['title']}  (Unbrick: Start Unbrick > More > {d['title']})\n      {d['text'][:180]}")
             else:
-                where = "Windows boot menu: T" + ("" if d.get("pe") else ", or run inside Windows")
-                if d.get("manual"): where = f"download from {d.get('page')}"
+                if d["os"] == "Mac": where = "Mac, " + ("already on the Mac" if d.get("builtin") else f"Tool shop: thirdparty.py fetch {d['id']}")
+                elif d["os"] == "Linux": where = f"Linux: sudo apt install {d['apt']}" if d.get("apt") else "Linux"
+                else: where = "Windows boot menu: T" + ("" if d.get("pe") else ", or run inside Windows")
+                if d.get("manual") and not d.get("builtin") and not d.get("apt"): where = f"{d['os']}, download from {d.get('page')}"
                 print(f"  * {d['title']}  (third-party, {where})\n      {d['text'][:180]}")
                 for h in d.get("how", [])[:2]: print(f"      - {h}")
     if use_ai:

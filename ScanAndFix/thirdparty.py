@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Unbrick Tool shop: free third-party repair tools for Windows, Mac and Linux (thirdparty*.json).
+
+  python3 thirdparty.py list [words] [--os mac|windows|linux|all]   what each tool does, and whether it is on the stick
+  python3 thirdparty.py show <id|words>                             the beginner steps for one tool
+  python3 thirdparty.py fetch <id|words|all> [--os ...] [--to DIR]  download onto the stick (Tools/3rdparty/<id>)
+  python3 thirdparty.py run <id|words>                              open it (open on a Mac, start on Windows)
+
+Zips are unpacked; .dmg/.pkg/.exe are saved as they are (never mounted or installed). Tools marked manual have no free
+direct link: the page to get them from is printed instead. Linux tools come from apt: their commands are printed."""
+import hashlib, io, json, os, platform, re, subprocess, sys, tarfile, time, urllib.parse, urllib.request, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
+UA = {"User-Agent": "Mozilla/5.0 Unbrick"}
+CATALOGS = {"windows": "thirdparty.json", "mac": "thirdparty-mac.json", "linux": "thirdparty-linux.json"}
+OS_ALIAS = {"mac": "mac", "macos": "mac", "darwin": "mac", "osx": "mac", "win": "windows", "windows": "windows",
+            "linux": "linux", "pi": "linux", "all": "all"}
+
+
+def this_os():
+    s = platform.system()
+    return "mac" if s == "Darwin" else "windows" if s == "Windows" else "linux"
+
+
+def load(os_name="all"):
+    out = []
+    for o, f in CATALOGS.items():
+        if os_name not in ("all", o): continue
+        try:
+            for t in json.load(open(os.path.join(HERE, f), encoding="utf-8"))["tools"]:
+                out.append(dict(t, os=o))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def tool_dir(to, t):
+    return os.path.join(to, t["id"])
+
+
+def on_stick(to, t):
+    if t.get("builtin"): return "built in"
+    if t["os"] == "linux" and t.get("apt"): return "apt"
+    d = tool_dir(to, t)
+    if os.path.isdir(d) and any(not f.startswith(".") for _, _, fs in os.walk(d) for f in fs): return "on stick"
+    return "manual" if t.get("manual") else "not yet"
+
+
+def words(s):
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+def find(query, tools):
+    """Exact id, then name, then the best word match over name, category and description."""
+    q = query.strip().lower()
+    for t in tools:
+        if t["id"] == q: return [t]
+    hits = [t for t in tools if q and q in t["name"].lower()]
+    if hits: return hits
+    qw = set(words(q)) - {"i", "a", "the", "to", "my", "want", "it", "is", "of", "and", "on", "for", "mac", "windows", "linux"}
+    scored = []
+    for t in tools:
+        bag = words(t["name"] + " " + t["id"]) * 3 + words(t.get("cat", "") + " " + t.get("what", ""))
+        s = sum(bag.count(w) + sum(1 for b in bag if len(w) > 3 and b.startswith(w[:5])) * 0.5 for w in qw)
+        if s: scored.append((s, t))
+    scored.sort(key=lambda x: -x[0])
+    return [t for s, t in scored if s >= scored[0][0] * 0.6][:6] if scored else []
+
+
+def cmd_list(tools, to, query):
+    if query: tools = find(query, tools)
+    if not tools: print("No tool matches that. Try other words, or 'list' on its own for everything."); return 1
+    for o in ("windows", "mac", "linux"):
+        mine = [t for t in tools if t["os"] == o]
+        if not mine: continue
+        print(f"\n=== {o.capitalize()} ({len(mine)} tools) ===")
+        cats = {}
+        for t in mine: cats.setdefault(t.get("cat", "Other"), []).append(t)
+        for c in sorted(cats):
+            print(f"\n  {c}")
+            for t in cats[c]:
+                print(f"    {t['id']:<18} {t['name']}  [{on_stick(to, t)}]\n{'':23}{t.get('what', '')}")
+    print(f"\n{len(tools)} tools. 'show <id>' for steps, 'fetch <id>' to put one on the stick, 'run <id>' to open it.")
+    return 0
+
+
+def cmd_show(t, to):
+    print(f"{t['name']}  ({t['os'].capitalize()}, {t.get('cat', '')})  [{on_stick(to, t)}]\n\n{t.get('what', '')}\n")
+    for i, h in enumerate(t.get("how", []), 1): print(f"  {i}. {h}")
+    if t.get("needs"): print(f"\nNeeds: {t['needs']}")
+    if "pe" in t: print("Works from the Windows boot menu (T)." if t["pe"] else "Run it inside Windows.")
+    if t.get("apt"): print(f"Install: sudo apt install {t['apt']}")
+    if t.get("page"): print(f"Page: {t['page']}")
+    print(f"Folder on the stick: {tool_dir(to, t)}")
+    return 0
+
+
+def get(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=180) as r:
+        return r.read(), r.geturl()
+
+
+def fetch_one(t, to):
+    st = on_stick(to, t)
+    if st in ("on stick", "built in"): print(f"  have  {t['name']}"); return "ok"
+    if st == "apt": print(f"  apt   {t['name']}: sudo apt install {t['apt']}"); return "manual"
+    if t.get("manual") or not (t.get("url") or t.get("github")):
+        print(f"  page  {t['name']}: download it yourself from {t.get('page')}"); return "manual"
+    try:
+        url = t.get("url")
+        if t.get("github"):
+            rel = json.loads(get(f"https://api.github.com/repos/{t['github']}/releases/latest")[0])
+            url = next(x["browser_download_url"] for x in rel["assets"] if re.search(t["asset"], x["name"]))
+        data, final = get(url)
+        d = tool_dir(to, t); os.makedirs(d, exist_ok=True)
+        src = url if t.get("github") else final   # GitHub redirects to a signed, expiring URL: name and log the asset URL
+        name = t.get("save") or urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(src).path)) or t["id"]
+        name = os.path.basename(name)
+        if data[:2] == b"PK" and not name.lower().endswith((".exe", ".pkg", ".dmg")):
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for m in z.namelist():   # refuse paths that climb out of the folder
+                    if os.path.isabs(m) or ".." in m.replace("\\", "/").split("/"): raise ValueError(f"unsafe path in zip: {m}")
+                if sys.platform == "darwin":   # ditto keeps .app bundles' executable bits and symlinks; zipfile drops them
+                    p = os.path.join(d, ".download.zip"); open(p, "wb").write(data)
+                    subprocess.run(["ditto", "-x", "-k", p, d], check=True); os.remove(p)
+                else:
+                    z.extractall(d)
+        elif name.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
+            with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+                tf.extractall(d, filter="data") if hasattr(tarfile, "data_filter") else tf.extractall(d)
+        else:   # .dmg, .pkg, .exe, .iso: saved as is, never mounted or run
+            open(os.path.join(d, name), "wb").write(data)
+        with open(os.path.join(to, "fetched.txt"), "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}  {t['id']}  {src}  sha256={hashlib.sha256(data).hexdigest()}\n")
+        print(f"  got   {t['name']}  ({len(data) // 1024} KB) -> {d}"); return "ok"
+    except Exception as e:
+        print(f"  FAIL  {t['name']}: {e}"); return "bad"
+
+
+def find_run(t, to):
+    if os.path.isabs(t["run"]) and os.path.exists(t["run"]): return t["run"]
+    base = os.path.basename(t["run"].replace("\\", "/")).lower()
+    d = tool_dir(to, t)
+    for root, dirs, fs in os.walk(d):
+        for n in dirs + fs:
+            if n.lower() == base: return os.path.join(root, n)
+    for root, dirs, fs in os.walk(d):   # fall back to any app, disk image, package or exe
+        for n in dirs + fs:
+            if n.lower().endswith((".app", ".dmg", ".pkg", ".exe")): return os.path.join(root, n)
+    return None
+
+
+def cmd_run(t, to):
+    if t["os"] == "linux":
+        cmd = t["run"]; import shutil
+        if shutil.which(cmd) and this_os() == "linux":
+            print(f"Starting {cmd} (repair tools mostly need sudo: run 'sudo {cmd}' in a terminal if it says permission denied)")
+            subprocess.Popen([cmd]); return 0
+        print(f"{t['name']} is not installed here. In a Linux terminal:\n  sudo apt install {t['apt']}\n  {t['how'][1] if len(t['how']) > 1 else cmd}")
+        return 1
+    p = find_run(t, to)
+    if not p:
+        print(f"{t['name']} is not on the stick yet. Run: thirdparty.py fetch {t['id']}" + (f"\n(or get it from {t['page']})" if t.get("page") else ""))
+        return 1
+    me = this_os()
+    if me != t["os"]: print(f"{t['name']} is a {t['os'].capitalize()} tool; this computer runs {me}. It is at: {p}"); return 1
+    print(f"Opening {p}")
+    if t["os"] == "mac" and p.endswith(".dmg"): print("This is a disk image: macOS opens it, then drag the app into Applications.")
+    if me == "mac": subprocess.Popen(["open", p])
+    elif me == "windows": os.startfile(p)   # noqa: the 'start' equivalent
+    return 0
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0
+    to = a[a.index("--to") + 1] if "--to" in a else os.path.join(STICK, "Tools", "3rdparty")
+    os_name = OS_ALIAS.get(a[a.index("--os") + 1].lower(), "all") if "--os" in a else None
+    rest = [x for i, x in enumerate(a[1:], 1) if x not in ("--to", "--os") and a[i - 1] not in ("--to", "--os")]
+    cmd, query = a[0], " ".join(rest)
+    tools = load(os_name or ("all" if cmd in ("show", "run") or (cmd == "list" and query) else this_os()))
+    if cmd == "list": return cmd_list(tools, to, query)
+    if not query: print(f"Say which tool, e.g. thirdparty.py {cmd} etrecheck"); return 2
+    if cmd == "fetch" and query == "all":
+        os.makedirs(to, exist_ok=True); r = [fetch_one(t, to) for t in tools]
+        print(f"\n{r.count('ok')} ready, {r.count('bad')} failed, {r.count('manual')} to get by hand, in {to}")
+        return 1 if "bad" in r else 0
+    hits = find(query, tools)
+    if not hits: print(f"No tool matches '{query}'. Try 'list' to see them all."); return 1
+    if len(hits) > 1 and hits[0]["id"] != query.lower():
+        print(f"Best match for '{query}': {hits[0]['name']}  (also: {', '.join(h['id'] for h in hits[1:4])})\n")
+    t = hits[0]
+    if cmd == "show": return cmd_show(t, to)
+    if cmd == "fetch": os.makedirs(to, exist_ok=True); return 0 if fetch_one(t, to) != "bad" else 1
+    if cmd == "run": return cmd_run(t, to)
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
