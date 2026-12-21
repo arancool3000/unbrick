@@ -5,6 +5,8 @@
   python3 scenes.py unlock <names...> [--note <name>]   scrambled ".locked" names resolve letter by letter, then the icon
                                                         assembles; --note names are ransom notes: they glitch and get struck out
   python3 scenes.py popups <n>                          n fake scare pop-ups show up; Stash kicks the first, gravity takes the rest
+  python3 scenes.py intruder                           a break-in was stopped: storm and a laughing hacker entity up top;
+                                                        Stash whistles in, claps twice at the centre, the sun comes out
   options: --frames <folder>
 
 Purely visual: click-through windows that draw and go away. Nothing here touches a setting or a file.
@@ -271,7 +273,7 @@ class Popups(Scene):
 def main(argv):
     frames = None
     if "--frames" in argv: i = argv.index("--frames"); frames = argv[i + 1]; del argv[i:i + 2]
-    if not argv or argv[0] not in ("recover", "unlock", "popups"): print(__doc__); return 2
+    if not argv or argv[0] not in ("recover", "unlock", "popups", "intruder"): print(__doc__); return 2
     kind, rest = argv[0], argv[1:]
     app = NSApplication.sharedApplication(); app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     if kind == "recover":
@@ -285,6 +287,9 @@ def main(argv):
             else: names.append(a)
         if not names and not notes: print("unlock: give at least one name"); return 2
         g = Unlock(frames).run(names, [n for n in notes if n])
+    elif kind == "intruder":
+        from intruder import Intruder
+        g = Intruder(frames).run()
     else:
         try: n = int(rest[0]) if rest else 3
         except ValueError: n = 3

@@ -366,6 +366,8 @@ SCENES = os.path.join(STICK, "pet", "scenes.py")
 _UNLOCKED = re.compile(r"^unlocked '(.+?)'"); _NOTE = re.compile(r"^ransom note '(.+?)' removed")
 _POPS = re.compile(r"(\d+) (?:website|site)\(s\).*notifications", re.I); _QUAR = re.compile(r"locked in quarantine|quarantined", re.I)
 _RECOVERED = re.compile(r"^\s*([\d.]+)%\s+(.+)$")
+# a break-in stopped: the behaviour guards froze a program or locked the computer down, netguard cut one off the network
+_INTRUDER = re.compile(r"^(?:FIXED froze '|ALERT LOCKDOWN:|ALERT tripwire fired|FIXED .+ is cut off the network|Cut off the network \(\d+\))")
 
 def scenes_on():
     return OS == "Darwin" and os.path.isfile(SCENES) and load_settings().get("desktop_animations", True)
@@ -385,6 +387,8 @@ def scene_watch(job, line):
     s = line.strip(); j = JOBS.get(job)
     if j is None: return
     sc = j.setdefault("scenes", {"unlocked": [], "notes": [], "recovered": [], "pops": False})
+    if not sc.get("intruder") and _INTRUDER.match(s):        # plays at once, once per job
+        sc["intruder"] = True; threading.Thread(target=play_scene, args=("intruder",), daemon=True).start(); return
     if (m := _UNLOCKED.match(s)): sc["unlocked"].append(m.group(1)); return
     if (m := _NOTE.match(s)): sc["notes"].append(m.group(1)); return
     if (m := _RECOVERED.match(s)): sc["recovered"].append(m.group(2).strip())
