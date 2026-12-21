@@ -8,10 +8,12 @@ def get(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r: return r.read(), r.geturl()
 def main(a):
     to = a[a.index("--to") + 1] if "--to" in a else os.path.join(os.path.dirname(HERE), "Tools", "3rdparty")
-    tools = json.load(open(os.path.join(HERE, "thirdparty.json")))["tools"]; ok = bad = 0
+    tools = json.load(open(os.path.join(HERE, "thirdparty.json")))["tools"]; ok = bad = man = 0
     for t in tools:
         d = os.path.join(to, t["id"]); exe = os.path.basename(t["run"].replace("\\", "/"))
         if os.path.isdir(d) and any(exe in fs for _, _, fs in os.walk(d)): print(f"  have  {t['name']}"); ok += 1; continue
+        if t.get("manual") or t.get("page"):
+            print(f"  page  {t['name']}: download it yourself from {t.get('page')}"); man += 1; continue
         try:
             url = t.get("url")
             if t.get("github"):
@@ -28,6 +30,6 @@ def main(a):
             print(f"  got   {t['name']}  ({len(data)//1024} KB)"); ok += 1
         except Exception as e:
             print(f"  FAIL  {t['name']}: {e}"); bad += 1
-    print(f"\n{ok} ready, {bad} failed, in {to}"); return 1 if bad else 0
+    print(f"\n{ok} ready, {bad} failed, {man} to download by hand, in {to}"); return 1 if bad else 0
 import urllib.parse
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

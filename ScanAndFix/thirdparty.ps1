@@ -23,6 +23,7 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 function Online { try { $null = Invoke-WebRequest -UseBasicParsing -Uri 'https://www.msftconnecttest.com/connecttest.txt' -TimeoutSec 6; $true } catch { $false } }
 
 function Get-Tool($t) {
+  if ($t.manual -or $t.page) { throw "this one can't be fetched automatically; download it from $($t.page)" }
   $to = Join-Path $dir $t.id; New-Item -ItemType Directory -Force $to | Out-Null
   $url = $t.url
   if ($t.github) {
@@ -46,19 +47,19 @@ function Find-Exe($t) {
   if ($hit) { return $hit.FullName } else { return $null } }
 
 if ($Fetch -eq 'all') {
-  foreach ($t in $cat) { if (-not (Find-Exe $t)) { try { Get-Tool $t } catch { Say "$($t.name): $_" 'Yellow' } } }
+  foreach ($t in $cat) { if (-not $t.manual -and -not $t.page -and -not (Find-Exe $t)) { try { Get-Tool $t } catch { Say "$($t.name): $_" 'Yellow' } } }
   exit 0 }
 
 while ($true) {
   Clear-Host
   Write-Host "`n  UNBRICK  Third-party repair tools`n" -ForegroundColor Cyan
-  Say 'Free tools from their makers. [on stick] = ready, [fetch] = downloads first (needs internet).'
+  Say 'Free tools from their makers. [on stick] = ready, [fetch] = downloads first (needs internet), [web page] = get it from the maker's site yourself.'
   if ($inPE) { Say "Marked * = needs the PC's own Windows running; the rest work right here." 'DarkGray' }
   $i = 0; $last = ''
   foreach ($t in $cat) {
     $i++
     if ($t.cat -ne $last) { Write-Host "`n  $($t.cat)" -ForegroundColor Yellow; $last = $t.cat }
-    $st = if (Find-Exe $t) { '[on stick]' } else { '[fetch]' }
+    $st = if (Find-Exe $t) { '[on stick]' } elseif ($t.manual -or $t.page) { '[web page]' } else { '[fetch]' }
     $star = if ($inPE -and -not $t.pe) { '*' } else { ' ' }
     Write-Host ("  {0,2}{1} {2,-38} {3}" -f $i, $star, $t.name, $st) }
   Write-Host "`n   A  Fetch every tool onto the stick now`n   0  Back`n"
@@ -66,7 +67,7 @@ while ($true) {
   if ($c -eq '0' -or $c -eq '') { break }
   if ($c -eq 'A' -or $c -eq 'a') {
     if (-not (Online)) { Say 'No internet. Connect (Wi-Fi: netsh wlan connect name=...) or plug in a cable.' 'Red' }
-    else { foreach ($t in $cat) { if (-not (Find-Exe $t)) { try { Get-Tool $t } catch { Say "$($t.name): $_" 'Yellow' } } } }
+    else { foreach ($t in $cat) { if (-not $t.manual -and -not $t.page -and -not (Find-Exe $t)) { try { Get-Tool $t } catch { Say "$($t.name): $_" 'Yellow' } } } }
     Read-Host "`n  Press Enter" | Out-Null; continue }
   $n = 0; if (-not [int]::TryParse($c, [ref]$n) -or $n -lt 1 -or $n -gt $cat.Count) { continue }
   $t = $cat[$n - 1]
@@ -77,7 +78,11 @@ while ($true) {
   foreach ($s in $t.how) { Say " - $s" }
   if ($inPE -and -not $t.pe) { Write-Host ''; Say "Note: this one needs the PC's own Windows running. You can fetch it now and run it later from the stick." 'Yellow' }
   $exe = Find-Exe $t
-  if (-not $exe) {
+  if (-not $exe -and ($t.manual -or $t.page)) {
+    Write-Host ''; Say "Get it from its maker's page: $($t.page)" 'Cyan'
+    Say "Save it to $(Join-Path $dir $t.id) (unzip it there) and it shows as [on stick]." 'DarkGray'
+    if (-not $inPE) { $a = Read-Host "`n  Open that page now? (Y/N)"; if ($a -match '^[Yy]') { Start-Process $t.page } } }
+  elseif (-not $exe) {
     $a = Read-Host "`n  Not on the stick yet. Download it now? (Y/N)"
     if ($a -match '^[Yy]') {
       if (-not (Online)) { Say 'No internet here. Connect first, or fetch all tools on another computer (Start Unbrick > Third-party tools).' 'Red' }

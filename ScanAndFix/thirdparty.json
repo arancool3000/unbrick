@@ -1,5 +1,5 @@
 {
- "note": "Free, well-known Windows repair tools from their makers' own sites. Unbrick fetches them on demand (or ahead of time with thirdparty-fetch.py) into Tools/3rdparty/<id>. 'pe': works inside the Windows boot menu (Windows PE); false = needs the computer's own Windows running.",
+ "note": "Free, well-known Windows repair tools from their makers' own sites. Unbrick fetches them on demand (or ahead of time with thirdparty-fetch.py) into Tools/3rdparty/<id>. 'pe': works inside the Windows boot menu (Windows PE); false = needs the computer's own Windows running. Entries with 'page' and 'manual': true can't be fetched automatically (not free to redistribute, or no direct download): get them from that page and put them in Tools/3rdparty/<id>.",
  "tools": [
   {
    "id": "testdisk",
@@ -193,6 +193,832 @@
    "save": "rufus.exe",
    "run": "rufus.exe",
    "pe": false
+  },
+  {
+   "id": "nvda",
+   "name": "NVDA screen reader",
+   "cat": "Accessibility",
+   "what": "Reads the screen out loud, for people who can't see it well.",
+   "how": [
+    "Start it and it talks straight away.",
+    "Insert+Q quits it."
+   ],
+   "github": "nvaccess/nvda",
+   "asset": "^nvda_[0-9.]+\\.exe$",
+   "run": "nvda.exe",
+   "save": "nvda.exe",
+   "pe": true
+  },
+  {
+   "id": "notepadpp",
+   "name": "Notepad++",
+   "cat": "Files",
+   "what": "A better Notepad for opening text, log and config files.",
+   "how": [
+    "Open a file with File > Open, edit it, then File > Save."
+   ],
+   "github": "notepad-plus-plus/notepad-plus-plus",
+   "asset": "portable\\.x64\\.zip$",
+   "run": "notepad++.exe",
+   "pe": true
+  },
+  {
+   "id": "winmerge",
+   "name": "WinMerge",
+   "cat": "Files",
+   "what": "Compares two files or folders and shows what is different.",
+   "how": [
+    "File > Open, pick the two folders, then look at the coloured lines."
+   ],
+   "github": "WinMerge/winmerge",
+   "asset": "x64-exe\\.zip$",
+   "run": "WinMergeU.exe",
+   "pe": true
+  },
+  {
+   "id": "everything",
+   "name": "Everything",
+   "cat": "Files",
+   "what": "Finds any file on the computer by name, instantly.",
+   "how": [
+    "Type part of the file name; double-click a result to open it."
+   ],
+   "url": "https://www.voidtools.com/Everything.x64.zip",
+   "run": "everything.exe",
+   "pe": true
+  },
+  {
+   "id": "hxd",
+   "name": "HxD hex editor",
+   "cat": "Files",
+   "what": "Shows the raw bytes inside a file or disk (for experts).",
+   "how": [
+    "Run the portable setup once to unpack it, then open HxD.exe.",
+    "Open a file read-only unless you know exactly what to change."
+   ],
+   "url": "https://mh-nexus.de/downloads/HxDPortableSetup.zip",
+   "run": "HxDPortableSetup.exe",
+   "pe": true
+  },
+  {
+   "id": "treesize",
+   "name": "TreeSize Free",
+   "cat": "Files",
+   "what": "Shows which folders take up the disk space, biggest first.",
+   "how": [
+    "Pick drive C: and open the biggest folders to see what is filling it."
+   ],
+   "url": "https://downloads.jam-software.de/treesize_free/TreeSizeFree-Portable.zip",
+   "run": "TreeSizeFree.exe",
+   "pe": true
+  },
+  {
+   "id": "dmde",
+   "name": "DMDE",
+   "cat": "Get files back",
+   "what": "Finds lost partitions and files on a broken or formatted disk.",
+   "how": [
+    "Pick the disk, then let it search for partitions.",
+    "Copy found files to a DIFFERENT drive (the free version copies one folder at a time)."
+   ],
+   "url": "https://dmde.com/download/dmde-4-4-4-842-win64-gui.zip",
+   "run": "dmde.exe",
+   "pe": true
+  },
+  {
+   "id": "imageusb",
+   "name": "ImageUSB (PassMark)",
+   "cat": "Disks & partitions",
+   "what": "Copies a whole USB stick to an image file, or writes an image back to one or more sticks.",
+   "how": [
+    "Tick the stick, choose Create image or Write image, pick the file, Start."
+   ],
+   "url": "https://www.osforensics.com/downloads/imageusb.zip",
+   "run": "imageUSB.exe",
+   "pe": true
+  },
+  {
+   "id": "hdtune",
+   "name": "HD Tune (free)",
+   "cat": "Disks & partitions",
+   "what": "Checks a disk's health and speed.",
+   "how": [
+    "Pick the disk at the top; the Health tab shows problems, Error Scan finds bad spots."
+   ],
+   "url": "https://www.hdtune.com/files/hdtune_255.exe",
+   "run": "hdtune_255.exe",
+   "pe": false
+  },
+  {
+   "id": "hddllf",
+   "name": "HDD Low Level Format Tool",
+   "cat": "Disks & partitions",
+   "what": "Wipes a whole disk with zeros. EVERYTHING on it is erased.",
+   "how": [
+    "Only use it on a disk you want to wipe completely.",
+    "Pick the disk, LOW-LEVEL FORMAT tab, Format this device."
+   ],
+   "url": "https://hddguru.com/software/HDD-LLF-Low-Level-Format-Tool/HDDLLF.4.40.exe",
+   "run": "HDDLLF.4.40.exe",
+   "pe": false
+  },
+  {
+   "id": "hddscan",
+   "name": "HDDScan",
+   "cat": "Disks & partitions",
+   "what": "Tests a disk's surface for bad spots and reads its health (S.M.A.R.T.).",
+   "how": [
+    "Pick the disk, then SMART for health or Surface Tests > Read for a scan."
+   ],
+   "url": "https://hddscan.com/download/HDDScan.zip",
+   "run": "HDDScan.exe",
+   "pe": true
+  },
+  {
+   "id": "victoria",
+   "name": "Victoria",
+   "cat": "Disks & partitions",
+   "what": "Deep disk test: health, slow spots and bad sectors.",
+   "how": [
+    "Pick the disk on the right, S.M.A.R.T. tab > Get SMART; Tests tab > Scan (leave on 'Ignore')."
+   ],
+   "url": "https://hdd.by/Victoria/Victoria537.zip",
+   "run": "Victoria.exe",
+   "pe": true
+  },
+  {
+   "id": "imdisk",
+   "name": "ImDisk Virtual Disk Driver",
+   "cat": "Disks & partitions",
+   "what": "Opens disk images (ISO, IMG, VHD) as a drive letter, or makes a RAM disk.",
+   "how": [
+    "Install it, then Control Panel > ImDisk Virtual Disk Driver > Mount new."
+   ],
+   "url": "https://www.ltr-data.se/files/imdiskinst.exe",
+   "run": "imdiskinst.exe",
+   "pe": false
+  },
+  {
+   "id": "putty",
+   "name": "PuTTY",
+   "cat": "Internet",
+   "what": "Connects to routers, servers and other devices by SSH or Telnet.",
+   "how": [
+    "Type the address, pick SSH, Open, then log in."
+   ],
+   "url": "https://the.earth.li/~sgtatham/putty/latest/w64/putty.exe",
+   "run": "putty.exe",
+   "pe": true
+  },
+  {
+   "id": "wnetwatcher",
+   "name": "Wireless Network Watcher (NirSoft)",
+   "cat": "Internet",
+   "what": "Lists every device connected to your network.",
+   "how": [
+    "Start it and wait for the scan; unknown devices may be neighbours on your Wi-Fi."
+   ],
+   "url": "https://www.nirsoft.net/utils/wnetwatcher-x64.zip",
+   "run": "WNetWatcher.exe",
+   "pe": true
+  },
+  {
+   "id": "firefox",
+   "name": "Firefox ESR",
+   "cat": "Internet",
+   "what": "A web browser, for looking up fixes or downloading drivers.",
+   "how": [
+    "Run the installer on a working Windows, then open Firefox."
+   ],
+   "url": "https://download.mozilla.org/?product=firefox-esr-latest-ssl&os=win64&lang=en-US",
+   "run": "FirefoxESRSetup.exe",
+   "save": "FirefoxESRSetup.exe",
+   "pe": false
+  },
+  {
+   "id": "chrome",
+   "name": "Google Chrome",
+   "cat": "Internet",
+   "what": "A web browser (offline installer).",
+   "how": [
+    "Run the installer on a working Windows, then open Chrome."
+   ],
+   "url": "https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe",
+   "run": "ChromeStandaloneSetup64.exe",
+   "pe": false
+  },
+  {
+   "id": "freeoffice",
+   "name": "SoftMaker FreeOffice",
+   "cat": "Documents & media",
+   "what": "Free Word/Excel/PowerPoint-style programs to open documents.",
+   "how": [
+    "Install it on a working Windows, then open TextMaker, PlanMaker or Presentations."
+   ],
+   "url": "https://www.softmaker.net/down/freeoffice2024.msi",
+   "run": "freeoffice2024.msi",
+   "pe": false
+  },
+  {
+   "id": "sumatra",
+   "name": "SumatraPDF",
+   "cat": "Documents & media",
+   "what": "Opens PDF, eBook and comic files.",
+   "how": [
+    "File > Open and pick the file."
+   ],
+   "url": "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip",
+   "run": "SumatraPDF-3.6.1-64.exe",
+   "pe": true
+  },
+  {
+   "id": "mpchc",
+   "name": "MPC-HC media player",
+   "cat": "Documents & media",
+   "what": "Plays almost any video or music file.",
+   "how": [
+    "File > Open File, or drag a video onto the window."
+   ],
+   "github": "clsid2/mpc-hc",
+   "asset": "x64\\.zip$",
+   "run": "mpc-hc64.exe",
+   "pe": true
+  },
+  {
+   "id": "aeroadmin",
+   "name": "AeroAdmin",
+   "cat": "Remote help",
+   "what": "Lets a helper see and control this computer over the internet, no install.",
+   "how": [
+    "Start it and read your ID to the person helping you; click Accept when they connect."
+   ],
+   "url": "https://www.aeroadmin.com/AeroAdmin.exe",
+   "run": "AeroAdmin.exe",
+   "pe": false
+  },
+  {
+   "id": "anydesk",
+   "name": "AnyDesk",
+   "cat": "Remote help",
+   "what": "Lets a helper see and control this computer over the internet.",
+   "how": [
+    "Start it and give the helper the number shown under 'This desk'; Accept when they connect.",
+    "Only ever give it to someone you know: scammers use it too."
+   ],
+   "url": "https://download.anydesk.com/AnyDesk.exe",
+   "run": "AnyDesk.exe",
+   "pe": false
+  },
+  {
+   "id": "rustdesk",
+   "name": "RustDesk",
+   "cat": "Remote help",
+   "what": "Open-source remote help: a helper can see and control this computer.",
+   "how": [
+    "Start it and give the helper your ID and one-time password.",
+    "Only ever give it to someone you know."
+   ],
+   "github": "rustdesk/rustdesk",
+   "asset": "x86_64\\.exe$",
+   "run": "rustdesk.exe",
+   "save": "rustdesk.exe",
+   "pe": false
+  },
+  {
+   "id": "esetscan",
+   "name": "ESET Online Scanner",
+   "cat": "Viruses",
+   "what": "A free one-time virus scan from ESET.",
+   "how": [
+    "Start it, accept, choose Full scan and let it finish (needs internet)."
+   ],
+   "url": "https://download.eset.com/com/eset/tools/online_scanner/latest/esetonlinescanner.exe",
+   "run": "esetonlinescanner.exe",
+   "pe": false
+  },
+  {
+   "id": "stinger",
+   "name": "Trellix (McAfee) Stinger",
+   "cat": "Viruses",
+   "what": "Small scanner that removes common viruses.",
+   "how": [
+    "Start it, click Scan; it removes what it finds."
+   ],
+   "url": "https://downloadcenter.trellix.com/products/mcafee-avert/Stinger/stinger64.exe",
+   "run": "stinger64.exe",
+   "pe": true
+  },
+  {
+   "id": "veracrypt",
+   "name": "VeraCrypt (portable)",
+   "cat": "Files",
+   "what": "Opens or makes encrypted drives and containers.",
+   "how": [
+    "Run it once to unpack the portable version, then pick a container and Mount with its password."
+   ],
+   "github": "veracrypt/VeraCrypt",
+   "asset": "Portable.*\\.exe$",
+   "run": "VeraCryptPortable.exe",
+   "save": "VeraCryptPortable.exe",
+   "pe": true
+  },
+  {
+   "id": "heavyload",
+   "name": "HeavyLoad",
+   "cat": "Hardware checks",
+   "what": "Pushes the CPU, memory and disk to the limit to find a computer that crashes or overheats under load.",
+   "how": [
+    "Install it, press Start, run for 15-30 minutes and watch for crashes or freezes."
+   ],
+   "url": "https://downloads.jam-software.de/heavyload/HeavyLoad-x64-Setup.exe",
+   "run": "HeavyLoad-x64-Setup.exe",
+   "pe": false
+  },
+  {
+   "id": "dismpp",
+   "name": "Dism++",
+   "cat": "Slow / won't start / viruses",
+   "what": "Cleans up and repairs Windows: junk files, startup items, updates, drivers and the Windows image.",
+   "how": [
+    "Pick the Windows at the top, then Space Restore to clean or Toolkit for repairs."
+   ],
+   "github": "Chuyu-Team/Dism-Multi-language",
+   "asset": "\\.zip$",
+   "run": "Dism++x64.exe",
+   "pe": true
+  },
+  {
+   "id": "driverstore",
+   "name": "DriverStore Explorer",
+   "cat": "Slow / won't start / viruses",
+   "what": "Lists every driver stored in Windows and removes old or broken ones.",
+   "how": [
+    "Tick the old versions (or Select Old Drivers) and click Delete Driver."
+   ],
+   "github": "lostindark/DriverStoreExplorer",
+   "asset": "\\.zip$",
+   "run": "Rapr.exe",
+   "pe": false
+  },
+  {
+   "id": "procmon",
+   "name": "Process Monitor (Sysinternals)",
+   "cat": "Slow / won't start / viruses",
+   "what": "Records every file and registry action, to see why a program fails.",
+   "how": [
+    "Start it, reproduce the problem, then Filter on the program's name."
+   ],
+   "url": "https://download.sysinternals.com/files/ProcessMonitor.zip",
+   "run": "Procmon64.exe",
+   "pe": false
+  },
+  {
+   "id": "aomeibackupper",
+   "name": "AOMEI Backupper Standard",
+   "cat": "Backup & boot",
+   "what": "Backs up a whole disk or partition and restores or clones it.",
+   "how": [
+    "Download it yourself from https://www.ubackup.com/free-backup-software.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Backup > Disk Backup, pick the disk and a different drive to save to."
+   ],
+   "page": "https://www.ubackup.com/free-backup-software.html",
+   "manual": true,
+   "run": "Backupper.exe",
+   "pe": true
+  },
+  {
+   "id": "lazesoft",
+   "name": "Lazesoft Recovery Suite Home",
+   "cat": "Backup & boot",
+   "what": "Makes a disk image, clones disks and fixes Windows that won't start.",
+   "how": [
+    "Download it yourself from https://www.lazesoft.com/lazesoft-recovery-suite-free.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use Disk Image & Clone, or Windows Recovery for start-up problems."
+   ],
+   "page": "https://www.lazesoft.com/lazesoft-recovery-suite-free.html",
+   "manual": true,
+   "run": "LSMediaBuilder.exe",
+   "pe": false
+  },
+  {
+   "id": "macrium",
+   "name": "Macrium Reflect",
+   "cat": "Backup & boot",
+   "what": "Makes a full image of a disk, and clones disks.",
+   "how": [
+    "Download it yourself from https://www.macrium.com/reflectfree (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the disk and 'Image this disk'; save to another drive."
+   ],
+   "page": "https://www.macrium.com/reflectfree",
+   "manual": true,
+   "run": "Reflect.exe",
+   "pe": true
+  },
+  {
+   "id": "dixml",
+   "name": "DriveImage XML",
+   "cat": "Backup & boot",
+   "what": "Backs up and restores partitions as image files.",
+   "how": [
+    "Download it yourself from https://www.runtime.org/driveimage-xml.htm (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Backup, pick the partition, save to another drive."
+   ],
+   "page": "https://www.runtime.org/driveimage-xml.htm",
+   "manual": true,
+   "run": "dixml.exe",
+   "pe": true
+  },
+  {
+   "id": "bootice",
+   "name": "BOOTICE",
+   "cat": "Backup & boot",
+   "what": "Edits disk boot records and the Windows boot menu (BCD). For experts.",
+   "how": [
+    "Download it yourself from https://www.ipauly.com/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "BCD tab > Easy mode to fix the Windows boot entries."
+   ],
+   "page": "https://www.ipauly.com/",
+   "manual": true,
+   "run": "BOOTICEx64.exe",
+   "pe": true
+  },
+  {
+   "id": "easybcd",
+   "name": "EasyBCD",
+   "cat": "Backup & boot",
+   "what": "Edits and repairs the Windows boot menu.",
+   "how": [
+    "Download it yourself from https://neosmart.net/EasyBCD/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Edit Boot Menu to change entries; BCD Deployment to repair the boot files."
+   ],
+   "page": "https://neosmart.net/EasyBCD/",
+   "manual": true,
+   "run": "EasyBCD.exe",
+   "pe": false
+  },
+  {
+   "id": "winntsetup",
+   "name": "WinNTSetup",
+   "cat": "Before you reinstall",
+   "what": "Installs Windows from an ISO onto a disk, from the boot menu.",
+   "how": [
+    "Download it yourself from https://msfn.org/board/topic/149612-winntsetup/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the install.wim from the ISO, the boot drive and the install drive, then Setup."
+   ],
+   "page": "https://msfn.org/board/topic/149612-winntsetup/",
+   "manual": true,
+   "run": "WinNTSetup_x64.exe",
+   "pe": true
+  },
+  {
+   "id": "cdburnerxp",
+   "name": "CDBurnerXP",
+   "cat": "Files",
+   "what": "Burns CDs, DVDs and ISO files.",
+   "how": [
+    "Download it yourself from https://cdburnerxp.se/en/download (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick Data disc or Burn ISO image and follow the steps."
+   ],
+   "page": "https://cdburnerxp.se/en/download",
+   "manual": true,
+   "run": "cdbxpp.exe",
+   "pe": false
+  },
+  {
+   "id": "puranfile",
+   "name": "Puran File Recovery",
+   "cat": "Get files back",
+   "what": "Gets deleted files back.",
+   "how": [
+    "Download it yourself from https://www.puransoftware.com/File-Recovery.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the drive, Scan, tick the files and Recover them to a DIFFERENT drive."
+   ],
+   "page": "https://www.puransoftware.com/File-Recovery.html",
+   "manual": true,
+   "run": "PuranFileRecovery.exe",
+   "pe": true
+  },
+  {
+   "id": "purandata",
+   "name": "Puran Data Recovery",
+   "cat": "Get files back",
+   "what": "Copies what it can from a damaged CD, DVD or disk.",
+   "how": [
+    "Download it yourself from https://www.puransoftware.com/Data-Recovery.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the source folder and a different drive to copy to, then Start."
+   ],
+   "page": "https://www.puransoftware.com/Data-Recovery.html",
+   "manual": true,
+   "run": "PuranDataRecovery.exe",
+   "pe": true
+  },
+  {
+   "id": "reclaime",
+   "name": "ReclaiMe Free RAID Recovery",
+   "cat": "Get files back",
+   "what": "Works out the settings of a broken RAID so the data can be read again.",
+   "how": [
+    "Download it yourself from https://www.freeraidrecovery.com/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the RAID disks and Start; then save the result."
+   ],
+   "page": "https://www.freeraidrecovery.com/",
+   "manual": true,
+   "run": "ReclaiMeFreeRAIDRecovery.exe",
+   "pe": true
+  },
+  {
+   "id": "recuva",
+   "name": "Recuva",
+   "cat": "Get files back",
+   "what": "Gets deleted files back from disks, cards and sticks.",
+   "how": [
+    "Download it yourself from https://www.ccleaner.com/recuva/builds (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable version; pick the file type and drive, then Recover to a DIFFERENT drive."
+   ],
+   "page": "https://www.ccleaner.com/recuva/builds",
+   "manual": true,
+   "run": "recuva64.exe",
+   "pe": true
+  },
+  {
+   "id": "unstoppable",
+   "name": "Unstoppable Copier",
+   "cat": "Get files back",
+   "what": "Copies files off a scratched or failing disk, skipping the bad bits.",
+   "how": [
+    "Download it yourself from https://www.roadkil.net/program.php?ProgramID=29 (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the source and a different target folder, then Copy."
+   ],
+   "page": "https://www.roadkil.net/program.php?ProgramID=29",
+   "manual": true,
+   "run": "UnstopCpy.exe",
+   "pe": true
+  },
+  {
+   "id": "attribchanger",
+   "name": "Attribute Changer",
+   "cat": "Files",
+   "what": "Changes file dates and hidden/read-only marks.",
+   "how": [
+    "Download it yourself from https://www.petges.lu/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Right-click a file > Change Attributes."
+   ],
+   "page": "https://www.petges.lu/",
+   "manual": true,
+   "run": "ac.exe",
+   "pe": false
+  },
+  {
+   "id": "totalcmd",
+   "name": "Total Commander",
+   "cat": "Files",
+   "what": "Two-panel file manager for copying lots of files (shareware).",
+   "how": [
+    "Download it yourself from https://www.ghisler.com/download.htm (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Left panel = from, right panel = to; F5 copies."
+   ],
+   "page": "https://www.ghisler.com/download.htm",
+   "manual": true,
+   "run": "TOTALCMD64.EXE",
+   "pe": true
+  },
+  {
+   "id": "checkdiskgui",
+   "name": "CheckDisk GUI",
+   "cat": "Disks & partitions",
+   "what": "Checks and repairs a drive's file system with a window instead of chkdsk.",
+   "how": [
+    "Download it yourself from https://www.paehl.com/open_source/?CheckDisk (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the drive, tick Fix errors, Start."
+   ],
+   "page": "https://www.paehl.com/open_source/?CheckDisk",
+   "manual": true,
+   "run": "CheckDiskGUI.exe",
+   "pe": true
+  },
+  {
+   "id": "crystaldiskinfo",
+   "name": "CrystalDiskInfo",
+   "cat": "Disks & partitions",
+   "what": "Shows if a disk is healthy, failing, and how hot it is.",
+   "how": [
+    "Download it yourself from https://crystalmark.info/en/software/crystaldiskinfo/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable zip. Blue 'Good' is fine; yellow 'Caution' or red 'Bad' = back up now."
+   ],
+   "page": "https://crystalmark.info/en/software/crystaldiskinfo/",
+   "manual": true,
+   "run": "DiskInfo64.exe",
+   "pe": true
+  },
+  {
+   "id": "crystaldiskmark",
+   "name": "CrystalDiskMark",
+   "cat": "Disks & partitions",
+   "what": "Measures how fast a disk reads and writes.",
+   "how": [
+    "Download it yourself from https://crystalmark.info/en/software/crystaldiskmark/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable zip. Pick the drive, click All."
+   ],
+   "page": "https://crystalmark.info/en/software/crystaldiskmark/",
+   "manual": true,
+   "run": "DiskMark64.exe",
+   "pe": true
+  },
+  {
+   "id": "defraggler",
+   "name": "Defraggler",
+   "cat": "Disks & partitions",
+   "what": "Defragments hard disks (not needed on SSDs).",
+   "how": [
+    "Download it yourself from https://www.ccleaner.com/defraggler/builds (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable version; pick the drive and Defrag."
+   ],
+   "page": "https://www.ccleaner.com/defraggler/builds",
+   "manual": true,
+   "run": "Defraggler64.exe",
+   "pe": false
+  },
+  {
+   "id": "imdisktk",
+   "name": "ImDisk Toolkit (RAM disk)",
+   "cat": "Disks & partitions",
+   "what": "Makes a RAM disk: a super fast temporary drive in memory.",
+   "how": [
+    "Download it yourself from https://sourceforge.net/projects/imdisk-toolkit/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Install it, open RamDisk Configuration, choose a size and letter, OK."
+   ],
+   "page": "https://sourceforge.net/projects/imdisk-toolkit/",
+   "manual": true,
+   "run": "RamDiskUI.exe",
+   "pe": false
+  },
+  {
+   "id": "penetwork",
+   "name": "PENetwork",
+   "cat": "Internet",
+   "what": "Sets up Wi-Fi and network in the Windows boot menu.",
+   "how": [
+    "Download it yourself from https://www.penetworkmanager.de/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Pick the adapter, connect to Wi-Fi or set the IP address."
+   ],
+   "page": "https://www.penetworkmanager.de/",
+   "manual": true,
+   "run": "PENetwork.exe",
+   "pe": true
+  },
+  {
+   "id": "winscp",
+   "name": "WinSCP",
+   "cat": "Internet",
+   "what": "Copies files to and from another computer or server (SFTP/FTP).",
+   "how": [
+    "Download it yourself from https://winscp.net/eng/downloads.php (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable zip. Type the address, user and password, Login, then drag files across."
+   ],
+   "page": "https://winscp.net/eng/downloads.php",
+   "manual": true,
+   "run": "WinSCP.exe",
+   "pe": true
+  },
+  {
+   "id": "irfanview",
+   "name": "IrfanView",
+   "cat": "Documents & media",
+   "what": "Fast picture viewer; also converts and resizes images.",
+   "how": [
+    "Download it yourself from https://www.irfanview.com/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "File > Open; arrow keys go to the next picture."
+   ],
+   "page": "https://www.irfanview.com/",
+   "manual": true,
+   "run": "i_view64.exe",
+   "pe": true
+  },
+  {
+   "id": "aomeipa",
+   "name": "AOMEI Partition Assistant Standard",
+   "cat": "Disks & partitions",
+   "what": "Resizes, moves, merges and fixes partitions.",
+   "how": [
+    "Download it yourself from https://www.diskpart.com/free-partition-manager.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Right-click a partition for options, then Apply to carry them out."
+   ],
+   "page": "https://www.diskpart.com/free-partition-manager.html",
+   "manual": true,
+   "run": "PartAssist.exe",
+   "pe": true
+  },
+  {
+   "id": "diskgenius",
+   "name": "DiskGenius Free",
+   "cat": "Disks & partitions",
+   "what": "Manages partitions, recovers lost ones and backs them up.",
+   "how": [
+    "Download it yourself from https://www.diskgenius.com/download.php (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Right-click a disk or partition; Tools > Search Lost Partitions for missing ones."
+   ],
+   "page": "https://www.diskgenius.com/download.php",
+   "manual": true,
+   "run": "DiskGenius.exe",
+   "pe": true
+  },
+  {
+   "id": "macrorit",
+   "name": "Macrorit Partition Expert Free",
+   "cat": "Disks & partitions",
+   "what": "Resizes, moves and formats partitions.",
+   "how": [
+    "Download it yourself from https://macrorit.com/partition-magic-manager/free-edition.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Right-click a partition, pick the action, then Commit."
+   ],
+   "page": "https://macrorit.com/partition-magic-manager/free-edition.html",
+   "manual": true,
+   "run": "dm.exe",
+   "pe": true
+  },
+  {
+   "id": "regbackup",
+   "name": "Tweaking.com Registry Backup",
+   "cat": "Slow / won't start / viruses",
+   "what": "Backs up and restores the Windows registry.",
+   "how": [
+    "Download it yourself from https://www.tweaking.com/content/page/registry_backup.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Backup Now before changes; Restore to roll back."
+   ],
+   "page": "https://www.tweaking.com/content/page/registry_backup.html",
+   "manual": true,
+   "run": "Registry_Backup.exe",
+   "pe": false
+  },
+  {
+   "id": "regshot",
+   "name": "Regshot",
+   "cat": "Slow / won't start / viruses",
+   "what": "Takes two snapshots of the registry and shows what changed in between.",
+   "how": [
+    "Download it yourself from https://sourceforge.net/projects/regshot/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "1st shot, do the change, 2nd shot, Compare."
+   ],
+   "page": "https://sourceforge.net/projects/regshot/",
+   "manual": true,
+   "run": "Regshot-x64-Unicode.exe",
+   "pe": true
+  },
+  {
+   "id": "eraser",
+   "name": "Eraser",
+   "cat": "Files",
+   "what": "Securely wipes files so they can't be recovered.",
+   "how": [
+    "Download it yourself from https://eraser.heidi.ie/download/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Install it, right-click a file > Eraser > Erase. This can't be undone."
+   ],
+   "page": "https://eraser.heidi.ie/download/",
+   "manual": true,
+   "run": "Eraser.exe",
+   "pe": false
+  },
+  {
+   "id": "cpuz",
+   "name": "CPU-Z",
+   "cat": "Hardware checks",
+   "what": "Shows the processor, memory and motherboard details.",
+   "how": [
+    "Download it yourself from https://www.cpuid.com/softwares/cpu-z.html (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the zip (no install) version; the tabs show CPU, Mainboard and Memory."
+   ],
+   "page": "https://www.cpuid.com/softwares/cpu-z.html",
+   "manual": true,
+   "run": "cpuz_x64.exe",
+   "pe": true
+  },
+  {
+   "id": "gpuz",
+   "name": "GPU-Z",
+   "cat": "Hardware checks",
+   "what": "Shows the graphics card's details and temperature.",
+   "how": [
+    "Download it yourself from https://www.techpowerup.com/gpuz/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Start it, Sensors tab shows temperatures."
+   ],
+   "page": "https://www.techpowerup.com/gpuz/",
+   "manual": true,
+   "run": "GPU-Z.exe",
+   "pe": true
+  },
+  {
+   "id": "hwinfo",
+   "name": "HWiNFO",
+   "cat": "Hardware checks",
+   "what": "Full list of the computer's hardware plus live temperatures and fan speeds.",
+   "how": [
+    "Download it yourself from https://www.hwinfo.com/download/ (it isn't free to redistribute, so Unbrick can't fetch it).",
+    "Use the portable version; Sensors-only mode shows temperatures."
+   ],
+   "page": "https://www.hwinfo.com/download/",
+   "manual": true,
+   "run": "HWiNFO64.exe",
+   "pe": true
   }
  ]
 }
