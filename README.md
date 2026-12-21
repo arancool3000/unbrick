@@ -151,3 +151,6 @@ Downloaded by the builders (`build.sh`, `build.ps1`, `build-mac.sh`), not stored
 ## Licence
 
 MIT, for the scripts in this repository.
+
+## 3D printers (printer doctor)
+`ScanAndFix/printerdoctor.py` talks to a printer on its USB cable (M115/M503/M105/M119), saves its settings to `Printer/Backups/` first and explains faults; `selftest-files` writes a safe self-test print per printer family to `Printer/`; `prepare-firmware <model>` lays out official Creality firmware for the printer's updater. Guide: `Guide/Printers.md`. Tests: `python3 tests-printer/test_printer.py`.
