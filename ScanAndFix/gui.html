@@ -521,6 +521,7 @@ const MORE=[
  ['phonereviver','Phone reviver','Android that won\'t start or keeps crashing: finds the mode, reads why it restarts, backs up photos, then the official fixes gentlest first. iPhone: Update vs Restore. Never bypasses phone locks.',['Check','Fix','Undo']],
  ['disksurgeon','Disk surgeon','"The disk shows up empty" or "needs formatting": rebuilds a lost partition table and damaged ext4, FAT, exFAT and NTFS master records from their spare copies. Tested on a copy; writing needs a typed word.',['Check','Fix'],'nix','disk'],
  ['bootdoctor','Boot doctor','"It won\'t start": checks each start-up stage in order (start-up list, EFI partition, GRUB, kernel, disks, services; Raspberry Pi SD cards too), finds where it stops and fixes that step. Old files are saved first.',['Check','Fix','Undo'],'linux'],
+ ['printer','3D printer doctor','Plug the printer in by USB: saves its settings to the stick, then explains temperatures (unplugged sensor, MINTEMP, THERMAL RUNAWAY), stuck switches and errors. Fix also puts self-test prints on the stick; Undo puts the saved settings back.',['Check','Fix','Undo']],
  ['tinyos','Tiny rescue system','For a computer that will not start: checks the stick\'s own small rescue system (it starts in seconds) is complete, and adds it to the stick\'s start menu.',['Check','Fix','Undo']]];
 function drawMore(){ const box=q('#morelist'); box.innerHTML='';
   MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')||(os==='win'&&OS!=='Windows')) return;
