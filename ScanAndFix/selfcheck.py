@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Unbrick self-check: is this stick still exactly what was built, and is it up to date?
 
+  python3 selfcheck.py heal [--yes]        mend damaged/missing files from the spare store, another Unbrick drive
+                                           plugged in, or (with --yes, online) the latest signed release
+  python3 selfcheck.py spare               keep spare copies of the vital files on the drive (for offline mending)
   python3 selfcheck.py manifest            write MANIFEST.sha256 (fingerprints of the stick's own files)
   python3 selfcheck.py verify [--force]    compare the stick with MANIFEST.sha256
   python3 selfcheck.py guard [--force] -- COMMAND ...
@@ -628,8 +631,94 @@ def cmd_definitions(stick, args):
 # ---------------------------------------------------------------- command line
 
 ARGS = {}
-COMMANDS = {"manifest": cmd_manifest, "verify": cmd_verify, "guard": cmd_guard, "update": cmd_update, "definitions": cmd_definitions}
-USAGE = "Use: selfcheck.py manifest | verify [--force] | guard [--force] -- COMMAND | update [--yes] | definitions  (options: --stick PATH)"
+
+# ---------------------------------------------------------------- self-repair
+
+SPARE = ".unbrick-spare"
+SPARE_DIRS = ("ScanAndFix", "brand")        # small and vital: kept twice on the drive so it can mend itself offline
+SPARE_MAX = 20 << 20
+
+def spare_path(stick, h): return os.path.join(stick, SPARE, h[:2], h)
+
+def cmd_spare(stick, args):
+    """Keep a spare copy of every vital file (named by its fingerprint) so heal can fix the drive without internet."""
+    expected = read_manifest(stick)
+    if not expected: raise Stop(f"there's no {MANIFEST} to make spares from")
+    n = 0
+    for rel, h in expected.items():
+        if rel.split("/")[0] not in SPARE_DIRS: continue
+        src, dst = os.path.join(stick, rel), spare_path(stick, h)
+        if os.path.isfile(dst) or not os.path.isfile(src) or os.path.getsize(src) > SPARE_MAX: continue
+        try:
+            if sha256(src) != h: continue          # never keep a spare of a file that's already damaged
+            os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst + ".tmp"); os.replace(dst + ".tmp", dst); n += 1
+        except OSError: pass
+    say(f"  Spare copies ready ({n} new).")
+    return EXIT_OK
+
+def other_drives(stick):
+    """Other Unbrick drives plugged in (stick, memory card, its boot partition): places to borrow a good file from."""
+    roots = []
+    if platform.system() == "Windows":
+        roots = [f"{c}:\\" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"]
+    else:
+        for base in ("/Volumes", "/media", "/run/media", "/mnt"):
+            try:
+                for d in os.listdir(base):
+                    p = os.path.join(base, d); roots.append(p)
+                    if base in ("/media", "/run/media"): roots += [os.path.join(p, x) for x in os.listdir(p)] if os.path.isdir(p) else []
+            except OSError: pass
+    out = []
+    for r in roots:
+        for c in (os.path.join(r, "System files"), r):
+            if os.path.isfile(os.path.join(c, "ScanAndFix", "selfcheck.py")) and os.path.realpath(c) != os.path.realpath(stick):
+                out.append(c); break
+    return out
+
+def cmd_heal(stick, args):
+    """Find damaged or missing files and put back good copies: from the spare store, then any other Unbrick drive
+    plugged in, then (if online) the latest signed release. Every copy is checked against its fingerprint first."""
+    quiet = args.get("quiet")
+    expected = read_manifest(stick)
+    if not expected:
+        if not quiet: say(f"  Not checked: there's no {MANIFEST} here.")
+        return EXIT_CANT
+    altered, gone, _unexpected, unreadable = compare(stick, expected)
+    bad = altered + gone + unreadable
+    if not bad:
+        if not quiet: say(f"  All {len(expected)} files are healthy.")
+        cmd_spare(stick, args) if not os.path.isdir(os.path.join(stick, SPARE)) else None
+        return EXIT_OK
+    say(f"  {len(bad)} file(s) need mending.")
+    others = other_drives(stick); fixed, left = [], []
+    for rel in bad:
+        h = expected[rel]; dst = os.path.join(stick, rel)
+        cands = [spare_path(stick, h)] + [os.path.join(o, rel) for o in others] + [spare_path(o, h) for o in others]
+        for c in cands:
+            try:
+                if os.path.isfile(c) and sha256(c) == h:
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copyfile(c, dst + ".heal"); os.replace(dst + ".heal", dst)
+                    if sha256(dst) == h: fixed.append(rel); break
+            except OSError: continue
+        else: left.append(rel)
+    for r in fixed: say(f"    FIXED: {r}")
+    if left:
+        say(f"  {len(left)} file(s) had no good copy nearby.")
+        if args.get("yes"):
+            say("  Fetching genuine copies from the latest signed release...")
+            try: return cmd_update(stick, args)
+            except Stop as e: say(f"  Couldn't download them: {e}.")
+        else:
+            say("  Connect to the internet and run: selfcheck.py heal --yes  (or plug in another Unbrick drive).")
+        listing("still damaged", left)
+        if unreadable: say("  Some files couldn't even be read: this drive may be wearing out. Copy it to a new one (Card keeper).")
+        return EXIT_WARN
+    say("  Everything mended. The drive is as it was built.")
+    return EXIT_OK
+
+COMMANDS = {"heal": cmd_heal, "spare": cmd_spare, "manifest": cmd_manifest, "verify": cmd_verify, "guard": cmd_guard, "update": cmd_update, "definitions": cmd_definitions}
+USAGE = "Use: selfcheck.py heal [--yes] [--quiet] | spare | manifest | verify [--force] | guard [--force] -- COMMAND | update [--yes] | definitions  (options: --stick PATH)"
 
 
 def parse(argv):
@@ -645,6 +734,7 @@ def parse(argv):
         elif x == "--yes": a["yes"] = True
         elif x == "--no-definitions": a["no_definitions"] = True
         elif x == "--check": a["check"] = True
+        elif x == "--quiet": a["quiet"] = True
         elif x in ("-h", "--help", "help"): a["cmd"] = "help"
         elif x in COMMANDS and not a["cmd"]: a["cmd"] = x
         else: raise Stop(f"'{x}' isn't something selfcheck understands. {USAGE}")
