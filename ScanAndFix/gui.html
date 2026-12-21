@@ -498,6 +498,7 @@ function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const
 drawChips(); recUpdate(); migUpdate(); dtUpdate();
 // ---- More tools: every newer tool, one card each ----
 const MORE=[
+ ['chromebook','Chromebooks','Won\'t start or "ChromeOS is missing": finds your model in Google\'s official list (and until when it gets updates), downloads and checks its recovery image. Guide: Powerwash, broken Linux apps, ChromeOS Flex for old PCs.',['Check','Fix'],null,'chromebook'],
  ['lifesupport','Life support','For an old computer about to give up: finds what\'s killing it (heat, a dying disk, bad memory, a hogging program, upgrade nags) and buys it months: cooler running, fewer disk writes, nags off. All undoable.',['Check','Fix','Undo']],
  ['cardkeeper','Card keeper','Keeps a worn SD card from losing data: fingerprints every file, keeps repair data to rebuild damaged ones, rewrites the oldest data so it never fades, and checks everything weekly.',['Check','Fix','Undo'],'linux'],
  ['diskspace','Disk space doctor','"My disk is full": a plain ranked list of what fills it (photos, videos, apps, caches, installers, phone backups, snapshots, Docker, trash) plus exact duplicates. Fix empties app caches and sets old installers aside for review; never deletes your files.',['Check','Fix','Undo']],
@@ -545,7 +546,7 @@ function drawMore(){ const box=q('#morelist'); box.innerHTML='';
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
     let inp=null, code=null; if(field==='bambu'){ inp=el('input'); inp.placeholder='Printer IP (optional), e.g. 192.168.1.50'; inp.style.cssText='width:100%;margin:6px 0';
       code=el('input'); code.type='password'; code.autocomplete='off'; code.spellcheck=false; code.placeholder='Access code from the printer screen (Settings > WLAN)'; code.style.cssText='width:100%;margin:0 0 6px'; c.append(inp, code); }
-    else if(field){ inp=el('input'); inp.placeholder=field==='disk'?'Disk or disk image, e.g. /dev/sdb, disk4 or ~/disk.img':'Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
+    else if(field){ inp=el('input'); inp.placeholder=field==='disk'?'Disk or disk image, e.g. /dev/sdb, disk4 or ~/disk.img':field==='chromebook'?'Chromebook model or the code on its recovery screen':'Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
     btns.forEach((b,i)=>{ const x=el('button','pill'+(i===0?' dark':''),b); x.style.marginRight='6px';
       x.onclick=()=>{ const what={Check:'check',Fix:'fix',Undo:'undo','Put on Kindle':'undo'}[b]||'fix', ex={id,what,name:inp?inp.value:''};
         if(code){ ex.code=code.value; if(what==='fix'){ if(!confirm('Fix reads the printer status again, checks the printer\'s microSD card if it is plugged into this computer, and copies official Bambu firmware from Downloads onto it. Nothing moves or heats the printer. Go ahead?')) return; ex.confirm='yes'; } }
