@@ -126,7 +126,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ("cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups")
+TOOLS = ("cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -145,6 +145,7 @@ def tool_cmd(t, what, p):
         w = clean_text(p.get("name"), 200)
         if what == "fix" and not w: raise Nope("Type part of the file name to get back from the backup, e.g. wedding speech.")
         return py("backups.py", *(["undo"] if what == "undo" else ["restore", w] if what == "fix" else []), env=env)
+    if t == "phonebackups": return py("phonebackups.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "car": return py("cardoctor.py", env=env)
     if t == "paperprinter": return py("paperprinter.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "shield":
