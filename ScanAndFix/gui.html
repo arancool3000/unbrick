@@ -296,8 +296,8 @@ h1 .tag{margin-left:8px}
     <div class="page view hide" data-v="settings" data-t="Settings">
       <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
       <h2>When Unbrick opens</h2>
-      <div class="tool"><div class="h"><b>Offer a repair when Unbrick opens</b><button class="sw" id="swauto" role="switch" aria-checked="true" aria-label="Offer a repair when Unbrick opens" onclick="saveSetting('auto_repair',!SET.auto_repair)"><i></i></button></div>
-        <p>A 10-second countdown, then the automatic repair. Any key cancels. <a href="#" onclick="tstep=0;tour();return false">Run setup again</a></p></div>
+      <div class="tool"><div class="h"><b>Hands-free repair</b><button class="sw" id="swauto" role="switch" aria-checked="true" aria-label="Hands-free repair" onclick="saveSetting('auto_repair',!SET.auto_repair)"><i></i></button></div>
+        <p>For computers too broken to use: Unbrick counts down 10 seconds when it opens, then repairs on its own. Any key or click stops it. <a href="#" onclick="tstep=0;tour();return false">Run setup again</a></p></div>
       <div class="tool" data-need="live"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
       <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Desktop animations</b><button class="sw" id="swscenes" role="switch" aria-checked="true" aria-label="Desktop animations" onclick="saveSetting('desktop_animations',!SET.desktop_animations)"><i></i></button></div>
@@ -378,7 +378,7 @@ const TS={auto_repair:true,live:false,scenes:true,plug:false,run:null};
 function topts(key,opts){ return '<div class="topts">'+opts.map(([v,t,d])=>`<button class="topt${TS[key]===v?' on':''}" onclick="TS['${key}']=${JSON.stringify(v)};tour()"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
 function tsteps(){ const st=[
  ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
- ()=>`<div class="em">⚡</div><div class="k">When Unbrick opens</div><h2>Start repairing straight away?</h2><p>Handy when you're fixing lots of computers.</p>`+topts('auto_repair',[[true,'Offer a repair','A 10-second countdown, then an automatic repair. Any key cancels.'],[false,'Just open','Show the tools and let me choose.']]),
+ ()=>`<div class="em">⚡</div><div class="k">Hands-free repair</div><h2>Repair on its own if nobody can click?</h2><p>Some broken computers have a frozen mouse, no keyboard or a screen too glitchy to use. Then Unbrick counts down 10 seconds and repairs on its own. Touch any key or click to stop it.</p>`+topts('auto_repair',[[true,'Keep it on (recommended)','Works even when the computer can\'t be used.'],[false,'Turn it off','Unbrick waits for you every time.']]),
  ()=>`<div class="em">🛡️</div><div class="k">Live protection</div><h2>Keep watching after the repair?</h2><p>While Unbrick is open, it spots malware by what it does and fixes damage as it happens.</p>`+topts('live',[[true,'Yes, watch','Starts right after the automatic repair.'],[false,'Not now','You can turn it on in Settings any time.']])];
  if(!CAN.live) st.pop();
  if(CAN.scenes) st.push(()=>`<div class="em">🐿️</div><div class="k">Meet Stash</div><h2>Let Stash run around the screen?</h2><p>Unbrick's squirrel plays little animations on the desktop while it works. Purely for fun: it never gets in the way of clicks.</p>`+topts('scenes',[[true,'Yes, bring Stash','Animations on.'],[false,'Keep it serious','No animations.']]));
