@@ -1,0 +1,27 @@
+# Blue screen (BSOD) on Windows
+
+keywords: blue screen bsod stop code crash sad face your pc ran into a problem critical process died irql memory management whea kernel
+os: Windows
+tool: explain (Explain what went wrong), drivers, hardware
+
+## Symptoms
+- 'Your PC ran into a problem and needs to restart'
+- A stop code such as CRITICAL_PROCESS_DIED or IRQL_NOT_LESS_OR_EQUAL
+
+## Quick checks
+- Write down the stop code and any file name shown (often a .sys driver).
+- Did it start after a new device, driver or update?
+
+## Fixes (safest first)
+1. Unplug new hardware and undo recent driver installs (Device Manager > device > Properties > Driver > Roll Back Driver).
+2. Update Windows and drivers: Settings > Windows Update > Advanced options > Optional updates.
+3. Check memory: search 'Windows Memory Diagnostic' > Restart now and check for problems.
+4. Repair system files: open Terminal (Admin) and run sfc /scannow, then DISM /Online /Cleanup-Image /RestoreHealth.
+5. If it can't boot at all, use the 'Windows won't start' guide.
+
+## Unbrick tool
+Run: explain (Explain what went wrong), drivers, hardware
+
+## When to stop and get a pro
+- Blue screens mention WHEA or hardware errors repeatedly, or the memory test finds errors: likely failing RAM, disk or overheating.
+- Always back up important files before bigger fixes.
