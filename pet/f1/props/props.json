@@ -1,0 +1,52 @@
+{
+ "band_orange": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "band_red": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "band_green": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "chicken": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "spring": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "sock": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "nut": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "sandwich": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "screwdriver": {
+  "frames": 8,
+  "fps": 24,
+  "loop": true
+ },
+ "smoke": {
+  "frames": 4,
+  "fps": 1,
+  "loop": false
+ }
+}
