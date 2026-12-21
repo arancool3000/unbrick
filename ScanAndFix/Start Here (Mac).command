@@ -16,5 +16,7 @@ if ! command -v python3 >/dev/null || { [ "$(command -v python3)" = /usr/bin/pyt
   done
   exec bash ./menu.sh
 fi
+# Unbrick's own window (with its logo in the Dock) needs pywebview; fetch it quietly for next time if it's missing
+python3 -c "import webview" 2>/dev/null || (python3 -m pip install --user -q pywebview >/dev/null 2>&1 &)
 echo "Repair Stick needs your password once, for disk checks and repairs."
 sudo -v && python3 gui.py

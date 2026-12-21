@@ -983,6 +983,14 @@ def main():
                 def close(self): bye(); win.destroy()
             win = webview.create_window("Unbrick", url, js_api=Api(), width=1180, height=780, min_size=(760, 520), background_color="#FFFFFF")
             win.events.closed += bye
+            if OS == "Darwin":   # the Dock and menu bar say Unbrick with its logo, not Python
+                try:
+                    from AppKit import NSApplication, NSImage, NSBundle
+                    info = NSBundle.mainBundle().infoDictionary()
+                    if info is not None: info["CFBundleName"] = "Unbrick"
+                    icns = next((f for f in (os.path.join(STICK, "brand", "Unbrick.icns"), os.path.join(HERE, "..", "brand", "Unbrick.icns")) if os.path.isfile(f)), None)
+                    if icns: NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(icns))
+                except Exception: pass
             webview.start()
         except Exception:
             # No system web engine for Python (common on Linux and Raspberry Pi OS): an app window from the
