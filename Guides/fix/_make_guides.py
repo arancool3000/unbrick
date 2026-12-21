@@ -216,6 +216,12 @@ g("files-deleted","Deleted or lost files","Both","deleted files lost files recov
  ["Restore from the Recycle Bin / Bin.","Windows: Restore previous versions / File History.","Mac: Time Machine.","Use Unbrick's recovery tools and save recovered files to a different drive."],
  "deeprecover (Deep recover), brokenfiles","Very important files on a failing drive: "+PRO_DATA)
 
+g("no-internet-after-reinstall","No internet after reinstalling Windows (no network driver)","Windows","no internet after reinstall fresh install no wifi driver no ethernet driver network adapter missing no network adapters other devices ethernet controller network controller code 28 can't get online to download drivers",
+ ["Fresh Windows shows no Wi-Fi networks at all","Device Manager has 'Network controller' or 'Ethernet controller' under Other devices with a yellow mark","Settings > Network shows no Wi-Fi or Ethernet section"],
+ ["Device Manager (right-click Start): look under Network adapters and Other devices.","Is Wi-Fi switched off in the BIOS or by a key with an aerial symbol?"],
+ ["Run Unbrick 'No internet after reinstall' and press Fix: it names the chip (e.g. Intel AX201) and installs the matching driver from the stick, no internet needed.","Plan B, Android phone: plug in by USB, then Settings > Network & internet > Hotspot & tethering > USB tethering. Windows has the driver built in.","Plan B, iPhone: Personal Hotspot over USB needs Apple's driver; use an Android phone or a USB Ethernet adapter if it doesn't appear.","Once online, run 'Missing drivers' or Settings > Windows Update > Advanced options > Optional updates for the rest.","Before first boot (or if Windows won't log in): start from the stick, Windows boot menu, press N to add the network drivers to the installed Windows.","No match on the stick: on another computer get the driver from the PC maker's support page, copy the folder to the stick's Tools/netdrivers, press Fix again."],
+ "netdrivers (No internet after reinstall), then drivers (Missing drivers)","The adapter doesn't appear in Device Manager at all, even under Other devices: it may be switched off in the BIOS or faulty.")
+
 for slug,title,os_,kw,sym,checks,fixes,tool,pro in G:
     L=[f"# {title}","",f"keywords: {kw}",f"os: {os_}",f"tool: {tool}","","## Symptoms"]+[f"- {s}" for s in sym]
     L+=["","## Quick checks"]+[f"- {s}" for s in checks]

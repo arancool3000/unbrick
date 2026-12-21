@@ -6,6 +6,12 @@ function FindWindows {
   foreach ($d in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -ne 'X:\' })) {
     if (Test-Path "$($d.Root)Windows\System32\config\SYSTEM") { return $d.Root.TrimEnd('\') } }
   return $null }
+function NetDriversDir {
+  foreach ($d in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -ne 'X:\' })) {
+    foreach ($s in "$($d.Root)System files", $d.Root.TrimEnd('\')) {
+      if (Test-Path "$s\Tools\netdrivers\index.json") { return "$s\Tools\netdrivers" } } }
+  if (Test-Path 'X:\Unbrick\Tools\netdrivers') { return 'X:\Unbrick\Tools\netdrivers' }
+  return $null }
 while ($true) {
   Clear-Host
   $w = FindWindows
@@ -19,6 +25,7 @@ while ($true) {
   4  Undo a half-installed update
   5  Remove the most recent update
   6  Start in Safe Mode next time / switch it off
+  N  Add Wi-Fi and Ethernet drivers to Windows (for 'no internet after reinstall')
   7  Full Unbrick scan (viruses, start-up items, drivers)
   T  Third-party tools (file recovery, crash readers, virus scanners...)
   8  Command prompt
@@ -36,6 +43,15 @@ while ($true) {
     '6' { $a = Read-Host '  Type ON or OFF'; if ($a -eq 'ON') { bcdedit /set '{default}' safeboot minimal } elseif ($a -eq 'OFF') { bcdedit /deletevalue '{default}' safeboot } }
     '7' { & "X:\Unbrick\ScanAndFix\windows-scan-fix.ps1" -Mode auto }
     { $_ -in 'T','t' } { & "X:\Unbrick\ScanAndFix\thirdparty.ps1" }
+    { $_ -in 'N','n' } { $nd = NetDriversDir
+            if (-not $w) { Say 'No Windows found.' }
+            elseif (-not $nd) { Say 'The network driver pack is not on this stick. Prepare it on any computer: python3 netdrivers-fetch.py' }
+            else {
+              # unpack any package the fetcher had to leave as .cab, then add the whole pack: Windows picks the matching one at start-up
+              Get-ChildItem $nd -Recurse -Filter *.cab | ForEach-Object { if (-not (Get-ChildItem $_.DirectoryName -Filter *.inf)) { expand -F:* $_.FullName $_.DirectoryName | Out-Null } }
+              Say "Adding the network drivers from $nd to $w ..."
+              Dism /Image:"$w\" /Add-Driver /Driver:"$nd" /Recurse
+              Say 'Done. Start Windows normally: Wi-Fi or Ethernet should work on first start. If not, use phone USB tethering.' } }
     '8' { cmd }
     '9' { wpeutil reboot }
   }
