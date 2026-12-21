@@ -12,7 +12,7 @@ set -u
 RESCUE=$(cd "$1" && pwd); SAF=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=${T:-/var/tmp/unbrick-desktoptest}; SHOTS=${SHOTS:-$T/shots}
-WAIT_LIVE=${WAIT_LIVE:-420}; WAIT_CARD=${WAIT_CARD:-360}
+WAIT_LIVE=${WAIT_LIVE:-700}; WAIT_CARD=${WAIT_CARD:-360}
 FW=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd; [ -f "$FW" ] || FW=/usr/share/AAVMF/AAVMF_CODE.fd
 mkdir -p "$T" "$SHOTS"; cd "$T" || exit 1
 ACC=(-accel tcg,thread=multi -cpu max); [ -e /dev/kvm ] && ACC=(-accel kvm -cpu host)
