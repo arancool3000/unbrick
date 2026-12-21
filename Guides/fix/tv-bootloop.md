@@ -1,0 +1,27 @@
+# TV stuck, boot-looping or needs firmware from USB
+
+keywords: tv boot loop bootloop stuck logo samsung lg sony philips tcl hisense firmware usb update smart tv won't start restarting
+os: Both
+tool: tvrescue
+
+## Symptoms
+- The TV restarts over and over or stays on the logo
+- Apps or the menu crash after an update
+- The maker asks you to update the firmware from USB
+
+## Quick checks
+- Unplug the TV from the wall for 60 seconds (not just standby), then switch it on.
+- Find the exact model on the sticker on the back (region letters matter).
+- Note any blinking LED pattern; makers use it as an error code.
+
+## Fixes (safest first)
+1. If the menu still opens: update over the internet from the TV's Settings > Support/System > Software update.
+2. Otherwise run TV firmware rescue: type brand and model; it opens the maker's own firmware page and says which file to pick.
+3. Download that file, press Prepare: Samsung gets its T-xxxx folder at the top level, LG an LG_DTV folder with the .epk, Philips autorun.upg at the top level, on a FAT32 stick.
+4. Plug the stick into the TV while it is on and accept the update. Don't unplug until it restarts.
+
+## Unbrick tool
+Run: tvrescue (TV firmware rescue)
+
+## Get a professional
+If the TV can't reach its menu at all, makers don't document a self-service USB method (Philips only on some models): contact the maker. TCL and Hisense mostly supply firmware only through support.
