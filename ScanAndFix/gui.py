@@ -132,7 +132,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ('reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop')
+TOOLS = ('reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'touchboard', 'formatter', 'projector', 'meetingroom')
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -155,6 +155,18 @@ def tool_cmd(t, what, p):
     if t == "diskspace": return py("diskspace.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "peripherals": return py("peripherals.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "audio": return py("audiodoctor.py", env=env)
+    if t == "touchboard":   # Check / Fix the touch link; Android = the panel's built-in Android over adb (IP optional; typing "reboot" or "clear com.app" is the yes for that action)
+        w = clean_text(p.get("name"), 120).split()
+        if what == "undo": return py("touchboard.py", "android", *[x for x in w if re.fullmatch(r"[\w.:]+", x)], env={**env, "MODE": "auto" if ("reboot" in w or "clear" in w) else "scan"})
+        return py("touchboard.py", env={**env, "MODE": "auto" if what == "fix" else "scan"})
+    if t == "formatter":   # Check lists removable disks; Plan is ALWAYS a dry run. Real formatting needs --apply and a typed name+size in a terminal.
+        w = clean_text(p.get("name"), 120).split()
+        if what == "check" or not w: return py("formatter.py", "list", env=env)
+        if len(w) < 2 or not re.fullmatch(r"(/dev/)?[a-z]+\d*", w[0]) or not re.fullmatch(r"[a-z0-9]+", w[1].lower()):
+            raise Nope("Type the disk and what to do, e.g.  disk4 exfat  or  disk4 camera MYCARD. Press Check for the list.")
+        return py("formatter.py", "plan", w[0], w[1].lower(), *[x for x in w[2:3] if re.fullmatch(r"[A-Za-z0-9_-]{1,11}", x)], env=env)
+    if t == "projector": return py("projector.py", env={**env, "MODE": "auto" if what == "fix" else "scan"})
+    if t == "meetingroom": return py("meetingroom.py", env={**env, "MODE": "auto" if what == "fix" else "scan"})
     if t == "bluetooth": return py("btdoctor.py", env=env)
     if t == "display": return py("displaydoctor.py", env={**env, "MODE": "scan"})
     if t == "browser": return py("browserreset.py", env={**env, "MODE": "scan"})
