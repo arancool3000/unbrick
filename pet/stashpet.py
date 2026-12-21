@@ -25,6 +25,8 @@ FR = next((a for a in sys.argv[1:] if not a.startswith("--")), os.path.join(HERE
 DEMO = "--demo" in sys.argv
 img = lambda n: NSImage.alloc().initWithContentsOfFile_(os.path.join(FR, n + ".png"))
 WALK = [img(f"walk{i}") for i in range(8)]; KICK = [img(f"kick{i}") for i in range(8)]
+import json
+FOOT = json.load(open(os.path.join(FR, "foot.json")))   # foot tip per frame, 0..1 of the frame, origin bottom-left
 
 def ax(el, attr):
     err, v = AXUIElementCopyAttributeValue(el, attr, None); return v if err == 0 else None
@@ -84,38 +86,46 @@ class Pet(NSObject):
         self.icon = NSMakeRect(x, H - y - h, w, h); self.wifiWin = overlay(self.icon, copy)
         self.dev = wifi_device()
         subprocess.Popen(["networksetup", "-setairportpower", self.dev, "off"])
-        size = 170
+        size = 190; self.size = size
         self.view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, size, size)); self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
-        self.a = (min(self.icon.origin.x + 60, scr.size.width - size), 40)
-        self.b = (self.icon.origin.x + w / 2 - size * 0.62, self.icon.origin.y - size * 0.80)
+        u, v = FOOT["kick4.png"]                       # where his foot is at the top of the kick
+        cx, cy = self.icon.origin.x + w / 2, self.icon.origin.y + h / 2
+        self.b = (cx - u * size, cy - v * size)        # stand so the foot lands exactly on the icon
+        self.a = (max(0, self.b[0] - 520), 30)         # start lower-left: he walks up and to the right, facing his way
         self.win = overlay(NSMakeRect(self.a[0], self.a[1], size, size), self.view)
-        self.n = 0; self.phase = "walk"
+        self.stride = size * 0.42                      # pixels covered by one full step cycle (8 frames)
+        self.pos = list(self.a); self.dist = 0.0; self.n = 0; self.phase = "walk"
         self.t = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1 / 30, self, "tick:", None, True)
+
+    @objc.python_method
+    def step_towards(self, target, speed):
+        dx, dy = target[0] - self.pos[0], target[1] - self.pos[1]; d = math.hypot(dx, dy)
+        if d <= speed: self.pos = list(target); self.dist += d; return True
+        self.pos[0] += dx / d * speed; self.pos[1] += dy / d * speed; self.dist += speed
+        self.view.setImage_(WALK[int(self.dist / (self.stride / 8)) % 8])   # feet move exactly as far as he travels
+        self.win.setFrameOrigin_(tuple(self.pos)); return False
 
     def tick_(self, _):
         self.n += 1
         if self.phase == "walk":
-            k = min(1, self.n / 100)
-            self.view.setImage_(WALK[(self.n // 3) % 8])
-            self.win.setFrameOrigin_((self.a[0] + (self.b[0] - self.a[0]) * k, self.a[1] + (self.b[1] - self.a[1]) * k))
-            if k >= 1: self.phase, self.n = "kick", 0
+            if self.step_towards(self.b, 5.5): self.phase, self.n = "kick", 0
         elif self.phase == "kick":
             i = self.n // 2
             if i < 8: self.view.setImage_(KICK[i])
-            if i >= 4: self.fly(self.n - 8)
-            if self.n > 60: self.phase, self.n = "leave", 0
-        elif self.phase == "leave":
-            self.win.setAlphaValue_(max(0, 1 - self.n / 20))
-            if self.n >= 20:
+            if self.n >= 8: self.fly(self.n - 8)        # contact on kick frame 4
+            if self.n > 40:
+                self.phase, self.n = "exit", 0; scr = NSScreen.screens()[0].frame(); self.out = (scr.size.width + 40, self.pos[1] - 60)
+        elif self.phase == "exit":
+            if self.step_towards(self.out, 6.5):
                 self.t.invalidate(); self.win.orderOut_(None)
-                if DEMO: NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(5, self, "done:", None, False)
+                if DEMO: NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(4, self, "done:", None, False)
                 else: NSApp.terminate_(None)
 
     @objc.python_method
     def fly(self, i):          # the copy spins up and away
         if i < 0 or i > 30: (self.wifiWin.orderOut_(None) if i > 30 else None); return
         o = self.wifiWin.frame().origin
-        self.wifiWin.setFrameOrigin_((o.x + 13, o.y + 8 - i * 0.9))
+        self.wifiWin.setFrameOrigin_((o.x + 16, o.y + 10 - i * 1.1))
         self.wifiWin.contentView().layer().setAffineTransform_(Quartz.CGAffineTransformMakeRotation(i * 0.35))
         self.wifiWin.setAlphaValue_(max(0, 1 - i / 30))
 
