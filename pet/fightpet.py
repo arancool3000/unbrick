@@ -49,12 +49,21 @@ class Actor:
         self.win = overlay(NSMakeRect(-1000, -1000, SIZE, SIZE), self.view)
         self.ghost = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, SIZE, SIZE))   # last frame of the previous set, dissolving
         self.ghost.setImageScaling_(NSImageScaleProportionallyUpOrDown); self.ghost.setWantsLayer_(True); self.ghost.setAlphaValue_(0); self.view.addSubview_(self.ghost)
+        self.wetness = 0.0
         self.gx, self.gy = gx, gy; self.set = None; self.i = 0; self.dy = 0.0; self.rot = 0.0; self.fade = 0
     def play(self, name):
         if self.set is not None and self.set["name"] == name and self.set["loop"]: return   # already looping it: no restart
         if self.set is not None and self.view.image() is not None:
             self.ghost.setImage_(self.view.image()); self.fade = 6        # dissolve the old pose into the new one
         self.set, self.i = SETS[name], 0
+    def soak(self, amount):
+        self.wetness = min(1.0, self.wetness + amount); w = self.wetness
+        try:
+            self.view.setLayerUsesCoreImageFilters_(True)
+            f = CIFilter.filterWithName_("CIColorControls"); f.setDefaults()
+            f.setValue_forKey_(-0.07 * w, "inputBrightness"); f.setValue_forKey_(1.0 + 0.25 * w, "inputContrast"); f.setValue_forKey_(1.0 + 0.15 * w, "inputSaturation")
+            self.view.setContentFilters_([f])
+        except Exception: pass
     def frame_anchor(self, key):
         a = self.set["anchors"][min(self.i, self.set["frames"] - 1)][key]; o = self.win.frame().origin
         return (o.x + a[0] * SIZE, o.y + a[1] * SIZE)
@@ -87,7 +96,8 @@ def rgba(r, g, b, a): return NSColor.colorWithCalibratedRed_green_blue_alpha_(r,
 class FX(NSView):
     def initWithFrame_(self, fr):
         self = objc.super(FX, self).initWithFrame_(fr)
-        self.blobs, self.drops, self.splats = [], [], []
+        self.blobs, self.drops, self.splats, self.wet = [], [], [], []
+        self.splat_spot = None; self.splat_floor = -1e9
         self.line = dict(x0=0, x1=0, y=-100, a=0.0, target=0.0); return self
 
     def isFlipped(self): return False
@@ -106,6 +116,18 @@ class FX(NSView):
             self.drops.append([x, y, math.cos(a) * s + dirx, math.sin(a) * s + 2.5, random.uniform(1.4, 4.2), 1.0, oil])
 
     @objc.python_method
+    def soak(self, x0, x1, ytop, yfeet):
+        """the wolf gets wet: a few small drips slide down his plates and fall off; now and then a fizz of sparks."""
+        for _ in range(random.randint(4, 6)):
+            self.wet.append([random.uniform(x0, x1), random.uniform(yfeet + (ytop - yfeet) * 0.35, ytop), -random.uniform(0.2, 0.8),
+                             random.uniform(1.6, 2.8), 1.0, yfeet])
+        if random.random() < 0.6:
+            cx, cy = (x0 + x1) / 2, (ytop + yfeet) / 2
+            for _ in range(random.randint(4, 8)):
+                a = random.uniform(0, 2 * math.pi); sp = random.uniform(2, 6)
+                self.drops.append([cx + random.uniform(-10, 10), cy + random.uniform(-10, 20), math.cos(a) * sp, math.sin(a) * sp + 2, random.uniform(0.8, 1.6), 0.8, "spark"])
+
+    @objc.python_method
     def splat_at(self, x, y, r=None):
         self.splats.append(Splat(self, x, y, r or random.uniform(46, 66)))
 
@@ -118,9 +140,13 @@ class FX(NSView):
                 self.drops.append([b["x"] - b["vx"] * 0.6, b["y"] - b["vy"] * 0.6, b["vx"] * 0.3 + random.uniform(-1.5, 1.5),
                                    b["vy"] * 0.3 + random.uniform(-1, 1.5), random.uniform(1.2, 2.6), 0.9, b["oil"]])
             if b["t"] >= b["T"]:
-                self.blobs.remove(b); self.burst(b["x"], b["y"], 26 if not b["oil"] else 16, b["oil"], 1.0, -b["vx"] * 0.15)
-                if b["splat"]: self.splat_at(b["x"] + random.uniform(-30, 30), b["y"] + random.uniform(-10, 40))
+                self.blobs.remove(b); self.burst(b["x"], b["y"], 10 if not b["oil"] else 8, b["oil"], 0.7, -b["vx"] * 0.5)
+                if b["splat"] and self.splat_spot:      # a stray drop hits the screen glass, well clear of both fighters
+                    x, y = self.splat_spot(); self.splat_at(x, y, random.uniform(30, 42)); self.splats[-1].floor = self.splat_floor
                 if b["cb"]: b["cb"]()
+        for w in list(self.wet):        # water running down the wolf's plates, then dripping off his feet
+            w[1] += w[2]; w[2] = max(-6.0, w[2] - 0.04 - (0.35 if w[1] < w[5] else 0)); w[0] += math.sin(w[1] * 0.08) * 0.15; w[4] -= 0.008
+            if w[4] <= 0 or w[1] < w[5] - 60: self.wet.remove(w)
         for d in list(self.drops):
             d[0] += d[2]; d[1] += d[3]; d[3] -= 0.5; d[5] -= 0.035
             if d[5] <= 0: self.drops.remove(d)
@@ -147,13 +173,17 @@ class FX(NSView):
                 rgba(0.55, 0.85, 1.0, 0.75 * e).setFill(); NSBezierPath.fillRect_(NSMakeRect(x, L["y"] - 1.5, w + 0.5, 3))
                 rgba(1, 1, 1, 0.8 * e).setFill(); NSBezierPath.fillRect_(NSMakeRect(x, L["y"] + 0.5, w + 0.5, 1))
         for sp in self.splats: sp.draw()
+        for x, y, vy, r, life, floor in self.wet:
+            a = min(1.0, life * 2); rgba(0.55, 0.8, 1.0, 0.55 * a).setFill(); oval(x, y, r * 0.8, r * (1 + min(0.8, -vy * 0.2))).fill()
+            rgba(1, 1, 1, 0.8 * a).setFill(); oval(x - r * 0.25, y + r * 0.3, r * 0.25, r * 0.25).fill()
         # spray droplets
         for x, y, vx, vy, r, life, oil in self.drops:
-            if oil: rgba(0.12, 0.16, 0.08, 0.8 * life).setFill()
+            if oil == "spark": rgba(1.0, 0.85, 0.3, 0.95 * life).setFill()
+            elif oil: rgba(0.12, 0.16, 0.08, 0.8 * life).setFill()
             else: rgba(0.55, 0.78, 1.0, 0.75 * life).setFill()
             ang = math.atan2(vy, vx); sp = min(2.2, 1 + math.hypot(vx, vy) / 10)
             oval(x, y, r * sp, r, ang).fill()
-            if not oil: rgba(1, 1, 1, 0.8 * life).setFill(); oval(x - r * 0.3, y + r * 0.3, r * 0.3, r * 0.3).fill()
+            if oil is False: rgba(1, 1, 1, 0.8 * life).setFill(); oval(x - r * 0.3, y + r * 0.3, r * 0.3, r * 0.3).fill()
         # flying blobs: stretched along travel, wobbling, ~5 % bigger by the end (comes closer), orbiting droplets
         for b in self.blobs:
             k = b["t"] / b["T"]; sc = 1 + 0.05 * k; ang = math.atan2(b["vy"], b["vx"]); wob = math.sin(b["t"] * 0.9 + b["wob"])
@@ -224,6 +254,7 @@ class Splat:
             else:
                 r["v"] += random.uniform(1.2, 3.0) * (r["w"] / 7)          # jerk forward ...
                 r["stick"] = random.randint(5, 25) if r["w"] < 9 else random.randint(1, 6)   # ... then cling again
+            if r["y"] <= getattr(self, "floor", -1e9): r["v"] = 0; r["stick"] = 999
             r["y"] -= r["v"]; r["v"] *= 0.82; r["x"] += math.sin(r["y"] * 0.05 + r["wig"]) * 0.2
             r["w"] = max(2.5, r["w"] - 0.005 * r["v"])
             if abs(r["y"] - r["trail"][-1][1]) > 4: r["trail"].append([r["x"], r["y"]])
@@ -317,6 +348,8 @@ class Fight(NSObject):
         self.sx, self.rx, self.gy = cx - self.W / 8, cx + self.W / 8, gy          # 1/4 screen width apart, centred
         self.fx = FX.alloc().initWithFrame_(NSMakeRect(0, 0, scr.size.width, scr.size.height))
         self.fxwin = overlay(scr, self.fx, lift=4)
+        self.fx.splat_spot = lambda: (self.W / 2 + random.uniform(-self.W / 14, self.W / 14), gy + SIZE * 1.05 + random.uniform(10, 70))
+        self.fx.splat_floor = gy + SIZE * 0.95
         self.fx.line.update(x0=scr.origin.x, x1=self.rx + SIZE * 0.42, y=gy - 3, target=1.0)   # fades in under the wolf
         self.robot = Actor(self.rx, gy); self.robot.play("r_intro")
         self.stash = Actor(scr.origin.x - SIZE * 0.6, gy); self.stash.win.orderOut_(None)
@@ -338,15 +371,20 @@ class Fight(NSObject):
         for _ in range(16): S.step(); R.step(); yield
         # 4. water fight
         hits = {"n": 0}
-        def hit(): hits["n"] += 1; R.play("r_hit")
+        def body():
+            o = R.win.frame().origin; g = R.set["anchors"][min(R.i, R.set["frames"] - 1)]["ground"]
+            return o.x + SIZE * 0.36, o.x + SIZE * 0.6, o.y + SIZE * 0.72, o.y + g[1] * SIZE
+        def wet(): R.soak(0.3); fx.soak(*body())
+        def hit(): hits["n"] += 1; R.play("r_hit"); wet()
+        def front(): c = R.frame_anchor("chest"); return (c[0] - SIZE * 0.07, c[1])
         def stash_volley(shots, splat_every=0, final=False):
             S.play("s_shoot")
             for k in range(shots):
                 for j in range(8):
                     if j == 1:
                         last = final and k == shots - 1
-                        fx.shoot(S.frame_anchor("nozzle"), R.frame_anchor("chest"), frames=17 - k % 3,
-                                 on_hit=(lambda: R.play("r_defeat")) if last else hit, splat=bool(splat_every and k % splat_every == 0) or last)
+                        fx.shoot(S.frame_anchor("nozzle"), front(), frames=17 - k % 3,
+                                 on_hit=(lambda: (R.play("r_defeat"), wet())) if last else hit, splat=bool(splat_every and k % splat_every == 0) or last)
                     S.step(); self.loop(R); yield
             S.play("s_aim")
         def robot_volley(shots):
