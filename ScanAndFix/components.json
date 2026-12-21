@@ -24,8 +24,12 @@
       "priority": 2,
       "systems": "windows",
       "files": [
-        { "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick.exe", "save_as": "Unbrick.exe",
-          "size": 12865581, "sha256": "3e8c3772658f17c6a3d15189433abc6d02d6936b36fc8289cfc5796495a6173d" }
+        {
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick.exe",
+          "save_as": "Unbrick.exe",
+          "size": 12865581,
+          "sha256": "3e8c3772658f17c6a3d15189433abc6d02d6936b36fc8289cfc5796495a6173d"
+        }
       ]
     },
     {
@@ -35,8 +39,12 @@
       "priority": 2,
       "systems": "mac",
       "files": [
-        { "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-Mac.zip", "save_as": "Unbrick-Mac.zip",
-          "size": 10689754, "sha256": "5ac925f946357bd9f1786db2f7e1564fc1600f4d4cd13da2159382917faf0d19" }
+        {
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-Mac.zip",
+          "save_as": "Unbrick-Mac.zip",
+          "size": 10689754,
+          "sha256": "5ac925f946357bd9f1786db2f7e1564fc1600f4d4cd13da2159382917faf0d19"
+        }
       ]
     },
     {
@@ -46,8 +54,12 @@
       "priority": 2,
       "systems": "mac",
       "files": [
-        { "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-mac-intel.zip", "save_as": "Unbrick-Mac-Intel.zip",
-          "size": 13655058, "sha256": "fdd35feebf6b746a2d53896a5278dc763f8da7efd5bae1321def7bf02bdb909f" }
+        {
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-mac-intel.zip",
+          "save_as": "Unbrick-Mac-Intel.zip",
+          "size": 13655058,
+          "sha256": "fdd35feebf6b746a2d53896a5278dc763f8da7efd5bae1321def7bf02bdb909f"
+        }
       ]
     },
     {
@@ -57,8 +69,12 @@
       "priority": 3,
       "systems": "windows",
       "files": [
-        { "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe", "save_as": "Tools/Windows/7zr.exe",
-          "size": 600064, "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc" }
+        {
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+          "save_as": "Tools/Windows/7zr.exe",
+          "size": 600064,
+          "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc"
+        }
       ]
     },
     {
@@ -68,9 +84,14 @@
       "priority": 3,
       "systems": "windows",
       "files": [
-        { "url": "https://glenn.delahoy.com/downloads/sdio/SDIO_2.0.10.898.zip", "size": 11757018,
+        {
+          "url": "https://glenn.delahoy.com/downloads/sdio/SDIO_2.0.10.898.zip",
+          "size": 11757018,
           "sha256": "a1b8a52c453be538457b9d3b74deefc5eda22943e8b19c62a610e60ac8cef6b1",
-          "unpack": "zip", "into": "Tools/Drivers/SDIO", "unpacked_size": 31206886 }
+          "unpack": "zip",
+          "into": "Tools/Drivers/SDIO",
+          "unpacked_size": 31206886
+        }
       ]
     },
     {
@@ -80,10 +101,15 @@
       "priority": 3,
       "systems": "windows",
       "files": [
-        { "url": "https://www.cgsecurity.org/testdisk-7.2.win64.zip", "size": 27354549,
+        {
+          "url": "https://www.cgsecurity.org/testdisk-7.2.win64.zip",
+          "size": 27354549,
           "sha256": "e97e203ce77b6b1a3a37d01beccf069dc6c4632b579ffbb82ae739cdda229f38",
-          "unpack": "zip", "into": "Tools/Windows/testdisk", "unpacked_size": 79872965,
-          "check": "Tools/Windows/testdisk/testdisk-7.2/photorec_win.exe" }
+          "unpack": "zip",
+          "into": "Tools/Windows/testdisk",
+          "unpacked_size": 79872965,
+          "check": "Tools/Windows/testdisk/testdisk-7.2/photorec_win.exe"
+        }
       ]
     },
     {
@@ -93,9 +119,15 @@
       "priority": 4,
       "systems": "windows",
       "files": [
-        { "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-win.zip", "size": 8186951,
+        {
+          "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-win.zip",
+          "size": 8186951,
           "sha256": "03970b47fa3fa4115287c1ed1a47226bbee4d7af467abf42b31ddcdbac02722a",
-          "unpack": "zip", "strip": 1, "into": "Tools/Windows/platform-tools", "unpacked_size": 17888132 }
+          "unpack": "zip",
+          "strip": 1,
+          "into": "Tools/Windows/platform-tools",
+          "unpacked_size": 17888132
+        }
       ]
     },
     {
@@ -105,9 +137,15 @@
       "priority": 4,
       "systems": "mac",
       "files": [
-        { "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip", "size": 16602139,
+        {
+          "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-darwin.zip",
+          "size": 16602139,
           "sha256": "afc79bd65189cd57bbd55ee86cecbf5ceac7df986eb44c089fe20b2797112045",
-          "unpack": "zip", "strip": 1, "into": "Tools/Mac/platform-tools", "unpacked_size": 40292550 }
+          "unpack": "zip",
+          "strip": 1,
+          "into": "Tools/Mac/platform-tools",
+          "unpacked_size": 40292550
+        }
       ]
     },
     {
@@ -117,40 +155,15 @@
       "priority": 4,
       "systems": "linux",
       "files": [
-        { "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-linux.zip", "size": 9562182,
+        {
+          "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-linux.zip",
+          "size": 9562182,
           "sha256": "dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8",
-          "unpack": "zip", "strip": 1, "into": "Tools/Linux/platform-tools", "unpacked_size": 22924533 }
-      ]
-    },
-    {
-      "id": "ai-runner",
-      "name": "Offline AI helper program (llama.cpp)",
-      "needed_for": "the AI helper when there's no internet",
-      "priority": 5,
-      "systems": "any",
-      "min_stick_gb": 8,
-      "files": [
-        { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-win-cpu-x64.zip", "save_as": "Tools/AI/llama-b13535-bin-win-cpu-x64.zip",
-          "size": 27731391, "sha256": "ac4ea7fea2306d0063ca5bd2a6e41615a78e2af4aee3b7349882c44abf9a0e20" },
-        { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-macos-arm64.tar.gz", "save_as": "Tools/AI/llama-b13535-bin-macos-arm64.tar.gz",
-          "size": 17869817, "sha256": "53acf21c041b4a1e0d2bbb3a3827d5d63fc78461d83bb07b0fca27091400d90e" },
-        { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-ubuntu-x64.tar.gz", "save_as": "Tools/AI/llama-b13535-bin-ubuntu-x64.tar.gz",
-          "size": 24802788, "sha256": "5a384c6f730c443dabb51a7792561c84958e075add065d72eeafc92ae90563bf" },
-        { "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13535/llama-b13535-bin-ubuntu-arm64.tar.gz", "save_as": "Tools/AI/llama-b13535-bin-ubuntu-arm64.tar.gz",
-          "size": 20208821, "sha256": "b49ecac6ba85ff37ff429515f7e3aa1c72ed2a24afafac9a7d794100b6120578" }
-      ]
-    },
-    {
-      "id": "ai-model",
-      "name": "Offline AI helper model (Qwen 2.5, 1.5B)",
-      "needed_for": "the AI helper when there's no internet",
-      "priority": 5,
-      "systems": "any",
-      "min_stick_gb": 8,
-      "files": [
-        { "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-          "save_as": "Tools/AI/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-          "size": 1117320736, "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e" }
+          "unpack": "zip",
+          "strip": 1,
+          "into": "Tools/Linux/platform-tools",
+          "unpacked_size": 22924533
+        }
       ]
     },
     {
@@ -160,10 +173,15 @@
       "priority": 6,
       "systems": "windows",
       "files": [
-        { "url": "https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip", "size": 10927990,
+        {
+          "url": "https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip",
+          "size": 10927990,
           "sha256": "1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890",
-          "unpack": "zip", "into": "Tools/Windows/python", "unpacked_size": 21203018,
-          "check": "Tools/Windows/python/python.exe" }
+          "unpack": "zip",
+          "into": "Tools/Windows/python",
+          "unpacked_size": 21203018,
+          "check": "Tools/Windows/python/python.exe"
+        }
       ]
     },
     {
@@ -174,22 +192,12 @@
       "systems": "any",
       "min_stick_gb": 16,
       "files": [
-        { "url": "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-18/2026-12-18-raspios-trixie-arm64-lite.img.xz",
+        {
+          "url": "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-18/2026-12-18-raspios-trixie-arm64-lite.img.xz",
           "save_as": "Tools/Pi/raspios_lite_arm64.img.xz",
-          "size": 557418100, "sha256": "f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf" }
-      ]
-    },
-    {
-      "id": "ai-model-large",
-      "name": "Stronger offline AI model (Qwen 2.5, 3B)",
-      "needed_for": "better offline AI answers",
-      "priority": 8,
-      "systems": "any",
-      "min_stick_gb": 32,
-      "files": [
-        { "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
-          "save_as": "Tools/AI/qwen2.5-3b-instruct-q4_k_m.gguf",
-          "size": 2104932768, "sha256": "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d" }
+          "size": 557418100,
+          "sha256": "f825dceb1d0e3429b920a51cd21fb41a20d806e1f4c13290830c320729cc9ccf"
+        }
       ]
     }
   ]

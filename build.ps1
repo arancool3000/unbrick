@@ -571,11 +571,8 @@ function Copy-Payload([string] $M, [int] $Tier) {
     Expand-Zip (Join-Path $DL 'python-3.13.11-embed-amd64.zip') (Join-Path $T 'Windows/python')
     Expand-Zip (Join-Path $DL 'SDIO_Update.zip') (Join-Path $T 'Drivers/SDIO')
     Copy-Big (Join-Path $DL 'raspios_lite_arm64.img.xz') (Join-Path $T 'Pi')
-    foreach ($b in 'win-cpu-x64.zip', 'ubuntu-x64.tar.gz', 'ubuntu-arm64.tar.gz', 'macos-arm64.tar.gz') { Copy-Big (Join-Path $DL "llama-b13535-bin-$b") (Join-Path $T 'AI') }
     $script:Step = 'copying the offline AI'
     Say "  Copying the offline AI"
-    Copy-Big (Join-Path $DL 'qwen2.5-1.5b-instruct-q4_k_m.gguf') (Join-Path $T 'AI')
-    if ($Tier -ge 32) { Copy-Big (Join-Path $DL 'qwen2.5-3b-instruct-q4_k_m.gguf') (Join-Path $T 'AI') }
     $script:Step = 'copying Unbrick itself'
     Say "  Copying Unbrick itself"
     foreach ($rel in Get-RepoFiles) { Copy-RepoFile $rel $M }

@@ -6,8 +6,7 @@
 #   sudo GPT=1 ./build.sh 16 /dev/sdX   GPT partition style (try it if an old Mac's Option-key menu shows no "EFI Boot")
 #
 #  16 GB  (~8 GB used)  covers almost everything: both rescue systems, RAM test, disk imaging,
-#                       antivirus, phone tools, Pi reflash image, and a small offline AI.
-#  32 GB  (~11 GB + your Windows image)  adds a stronger offline AI and room for a Windows 11 image
+# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
 #                       (offline DISM repair and reinstall) plus essential driver packs.
 #  64 GB  adds room for the full offline driver library and iPhone firmware.
 set -euo pipefail
@@ -40,11 +39,10 @@ get https://downloads.raspberrypi.com/raspios_lite_arm64_latest raspios_lite_arm
 get https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip                  # runs the GUI on Windows
 get https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.zip                          # Windows driver installer
 for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do
-  get https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin-$b; done   # offline AI runner
-get https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf  # offline AI (1.1 GB)
+# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
 # ---- 32 GB and up ----
 if [ "$SIZE" -ge 32 ]; then
-  get https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf     # stronger offline AI (2.1 GB)
+# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
 fi
 # the Mac virus scanner in Tools/Mac/clamav needs macOS 14.8+; older Intel Macs (10.15, 11) get ClamAV built from source
 # for them by .github/workflows/clamav-legacy.yml, checked and unpacked into Tools/Mac/clamav-legacy (copied onto the stick)
@@ -89,8 +87,7 @@ unzip -q -o "$DL/platform-tools-latest-windows.zip" -d "$T/Windows/"; unzip -q -
 unzip -q -o "$DL/python-3.13.11-embed-amd64.zip" -d "$T/Windows/python"
 unzip -q -o "$DL/SDIO_Update.zip" -d "$T/Drivers/SDIO"
 cp "$DL/raspios_lite_arm64.img.xz" "$T/Pi/"
-for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do cp "$DL/llama-$LLAMA-bin-$b" "$T/AI/"; done
-cp "$DL"/qwen2.5-*.gguf "$T/AI/"
+# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
 rsync -a --exclude downloads --exclude .git --exclude build.sh --exclude "tests-*" --exclude .github --exclude "*.example" --exclude /ventoy ./ "$MNT/"
 # hands-free repair: boot menu (8 s, SystemRescue by default) and the script SystemRescue starts by itself
 bash ventoy/install-handsfree.sh "$MNT" "systemrescue-$SYSRESC-amd64.iso" || echo "hands-free repair: not set up; the stick still works by hand"
