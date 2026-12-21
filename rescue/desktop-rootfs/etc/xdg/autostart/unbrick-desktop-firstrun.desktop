@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Unbrick desktop set-up
+Exec=/usr/local/bin/unbrick-desktop-firstrun
+OnlyShowIn=XFCE;
+NoDisplay=true

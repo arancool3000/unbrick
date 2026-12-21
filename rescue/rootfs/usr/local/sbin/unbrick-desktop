@@ -1,0 +1,20 @@
+#!/bin/bash
+# Switch between Unbrick's repair screen and the "Use this computer anyway" desktop (both on the stick).
+#   unbrick-desktop on [--no-reboot]    start the desktop from now on (the stick's start menu picks it by itself)
+#   unbrick-desktop off [--no-reboot]   back to the repair screen
+#   unbrick-desktop status              prints: available / missing, and on / off
+M=${UNBRICK_MEDIUM:-/run/live/medium}
+case $(uname -m) in aarch64) LIVE=live-arm64;; *) LIVE=live;; esac
+F=$M/unbrick/start-desktop.txt
+have() { [ -s "$M/unbrick/$LIVE/desktop.squashfs" ]; }
+rw() { mount -o remount,rw "$M" 2>/dev/null; touch "$M/unbrick/.w" 2>/dev/null && rm -f "$M/unbrick/.w"; }
+case ${1:-status} in
+  status) have && echo available || echo missing; [ -e "$F" ] && echo on || echo off;;
+  on)  have || { echo "This Unbrick stick does not have the desktop yet. Download Unbrick again and copy all its files onto the stick."; exit 2; }
+       rw || { echo "The stick can't be written to (is its lock switch on?)."; exit 1; }
+       echo "Chosen on $(date): start the simple desktop. Delete this file to go back to Unbrick's repair screen." > "$F"; sync
+       echo "The computer restarts into the simple desktop. Leave the stick plugged in.";;
+  off) rw; rm -f "$F"; sync; echo "The computer restarts into Unbrick's repair screen.";;
+  *) echo "usage: unbrick-desktop on|off|status [--no-reboot]"; exit 1;;
+esac
+if [ "$1" != status ] && [ "${2:-}" != --no-reboot ]; then sleep 3; systemctl reboot; fi

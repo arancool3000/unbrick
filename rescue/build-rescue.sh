@@ -62,7 +62,7 @@ mmdebstrap --mode=root --variant=minbase --architectures="$ARCH" --components="$
   --dpkgopt='path-exclude=/usr/share/locale/*' \
   --dpkgopt='path-include=/usr/share/locale/locale.alias' \
   --customize-hook="tar -C '$HERE/rootfs' --owner=root --group=root -cf - . | tar -C \"\$1\" -xf -" \
-  --customize-hook='chmod 755 "$1/usr/local/sbin/unbrick-start"' \
+  --customize-hook='chmod 755 "$1"/usr/local/sbin/unbrick-*' \
   --customize-hook='chroot "$1" systemctl enable unbrick.service' \
   --customize-hook='chroot "$1" systemctl mask clamav-freshclam.service apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer' \
   --customize-hook='chroot "$1" passwd -l root >/dev/null' \
@@ -111,4 +111,8 @@ cp "$ROOT/usr/share/unbrick-packages.txt" "$OUT/unbrick/$LIVE/packages.txt"
 # FAT32 cannot hold a file of 4 GB or more
 big=$(find "$OUT" -type f -size +4194303k)
 [ -z "$big" ] || { echo "Too big for a FAT32 stick: $big"; exit 1; }
+# the optional "Use this computer anyway" desktop layer (desktop.squashfs); DESKTOP=0 leaves it out
+if [ "${DESKTOP:-1}" = 1 ]; then WORK="$WORK" "$HERE/build-desktop.sh" "$ARCH" "$OUT"
+else echo "filesystem.squashfs" > "$OUT/unbrick/$LIVE/filesystem.module"; fi
+big=$(find "$OUT" -type f -size +4194303k); [ -z "$big" ] || { echo "Too big for a FAT32 stick: $big"; exit 1; }
 echo "Rescue system ($ARCH) ready in $OUT: $(du -sh "$OUT/unbrick/$LIVE" | cut -f1) for the system, $(du -sh "$OUT/EFI" | cut -f1) for start-up."

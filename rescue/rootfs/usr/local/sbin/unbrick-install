@@ -1,0 +1,204 @@
+#!/bin/bash
+# Install the "Use this computer anyway" desktop (Debian 13 + Xfce, from the Unbrick stick) onto a disk, so the
+# computer starts it without the Unbrick stick:
+#   (a) the computer's own disk: ERASES it; only after typing ERASE, and never if diskguard grades it failing;
+#   (b) a memory card or a second USB stick (16 GB or more), which then stays plugged in.
+# The Unbrick stick itself is never offered. Secure Boot stays on: shim (signed by Microsoft) + Debian's GRUB.
+#
+#   unbrick-install                         asks which disk, step by step
+#   unbrick-install --target /dev/sdX [--yes-erase] [--card]   (for tests: --yes-erase skips the typed ERASE)
+# UNBRICK_MEDIUM=DIR uses another copy of the stick's files (default /run/live/medium).
+set -u
+export LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+M=${UNBRICK_MEDIUM:-/run/live/medium}
+case $(uname -m) in aarch64) LIVE=live-arm64; GT=arm64-efi; EFIA=aa64;; *) LIVE=live; GT=x86_64-efi; EFIA=x64;; esac
+L=$M/unbrick/$LIVE
+RUN=/run/unbrick; mkdir -p "$RUN"; WHY=$RUN/install-why.txt
+W=/run/unbrick-install; T=$W/target
+MIN_GB=16
+TARGET=""; YES=0; FORCE_CARD=0
+while [ $# -gt 0 ]; do case $1 in
+  --target) TARGET=$2; shift;; --yes-erase) YES=1;; --card) FORCE_CARD=1;;
+  *) echo "unknown option $1"; exit 1;; esac; shift; done
+
+say() { printf '%s\n' "$*"; }
+die() { say ""; say "  $*"; say ""; [ -t 0 ] && { printf '  Press Enter to close. '; read -r _; }; cleanup; exit 1; }
+cleanup() {
+  local m; for m in $(findmnt -rn -o TARGET 2>/dev/null | grep "^$W" | sort -r); do umount "$m" 2>/dev/null || umount -l "$m"; done
+}
+trap cleanup EXIT
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+for f in filesystem.squashfs desktop.squashfs vmlinuz; do
+  [ -s "$L/$f" ] || die "This Unbrick stick does not have the desktop ($L/$f is missing). Download Unbrick again."
+done
+
+# the Unbrick stick: never offered
+STICKDEV=""
+src=$(findmnt -no SOURCE --target "$M" 2>/dev/null); [ -b "$src" ] && STICKDEV=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+is_card() {   # memory card, USB stick or other removable disk
+  local n=${1#/dev/}; [ "$FORCE_CARD" = 1 ] && return 0
+  [ "$(cat /sys/block/$n/removable 2>/dev/null)" = 1 ] && return 0
+  case $n in mmcblk*) return 0;; esac
+  [ "$(lsblk -dno TRAN "/dev/$n" 2>/dev/null)" = usb ] && return 0
+  return 1
+}
+gb() { echo $(( $(lsblk -dbno SIZE "$1") / 1000000000 )); }
+
+clear 2>/dev/null
+cat <<'EOF'
+
+  INSTALL THE SIMPLE DESKTOP
+  --------------------------
+  This copies the desktop you can use from the Unbrick stick onto a disk, so the computer starts it by itself:
+    - onto this computer's own disk (everything on that disk is ERASED), or
+    - onto a memory card or a second USB stick of 16 GB or more, if this computer's disk is broken.
+      (Then the card or stick stays plugged in. It is slower than a built-in disk, but it works.)
+
+EOF
+
+if [ -z "$TARGET" ]; then
+  mapfile -t DISKS < <(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}' | grep -vE '/dev/(loop|zram|sr|ram)')
+  OPTS=(); n=0
+  for d in "${DISKS[@]}"; do
+    [ "${d#/dev/}" = "$STICKDEV" ] && continue
+    n=$((n+1)); OPTS[$n]=$d
+    kind="this computer's own disk"; is_card "$d" && kind="memory card / USB stick"
+    model=$(lsblk -dno MODEL "$d" 2>/dev/null | xargs)
+    note=""; [ "$(gb "$d")" -lt $MIN_GB ] && note="  (too small: needs $MIN_GB GB)"
+    printf '  %d  %-14s %4s GB  %-24s %s%s\n' "$n" "${d#/dev/}" "$(gb "$d")" "$kind" "${model:-}" "$note"
+  done
+  if [ $n = 0 ]; then
+    die "No disk to install onto was found. Plug in a memory card (with a card reader if needed) or a second USB stick of $MIN_GB GB or more, then start this again. (The Unbrick stick itself is never used.)"
+  fi
+  say ""; printf '  Type the number of the disk (or Enter to stop): '; read -r c
+  [ -n "${c:-}" ] && [ -n "${OPTS[$c]:-}" ] 2>/dev/null || die "Nothing was changed."
+  TARGET=${OPTS[$c]}
+fi
+[ -b "$TARGET" ] || die "$TARGET is not a disk."
+N=${TARGET#/dev/}
+[ "$N" = "$STICKDEV" ] && die "That is the Unbrick stick itself. Choose another disk."
+[ "$(gb "$TARGET")" -ge $MIN_GB ] || die "That disk is too small ($(gb "$TARGET") GB). The desktop needs $MIN_GB GB or more."
+
+if is_card "$TARGET"; then KIND=card; else KIND=internal; fi
+if [ $KIND = internal ]; then
+  say "  Checking the health of this computer's disk first (a minute)..."
+  DG=""; for d in "$M/ScanAndFix" "$M/System files/ScanAndFix"; do [ -f "$d/diskguard.py" ] && DG=$d/diskguard.py; done
+  rc=0; out=""
+  if [ -n "$DG" ]; then out=$(timeout 300 python3 "$DG" check --disk "$N" 2>&1); rc=$?
+  elif command -v smartctl >/dev/null && smartctl -H "$TARGET" 2>/dev/null | grep -q FAILED; then rc=3; out="The disk's own health check (SMART) says FAILED."; fi
+  if [ $rc = 3 ]; then
+    { echo "The desktop was NOT installed onto this computer's own disk ($N), because the disk is failing:"
+      echo "$out" | grep -vE '^\s*$' | sed 's/^/  /' | head -12
+      echo "A system on a failing disk would crash and lose your files. Use a memory card or a second USB stick"
+      echo "of $MIN_GB GB or more instead: plug it in and choose it here."; } > "$WHY"
+    say ""; sed 's/^/  /' "$WHY"; die "Nothing was changed."
+  fi
+  say "  Disk health: fine to use."
+fi
+
+say ""
+say "  You chose: $N, $(gb "$TARGET") GB, $(lsblk -dno MODEL "$TARGET" | xargs) ($([ $KIND = card ] && echo "memory card / USB stick" || echo "THIS COMPUTER'S OWN DISK"))"
+lsblk -no NAME,SIZE,FSTYPE,LABEL "$TARGET" | sed 's/^/    /'
+say ""
+if [ $KIND = internal ]; then
+  say "  WARNING: this ERASES EVERYTHING on this computer's own disk: Windows or macOS, programs and files."
+  say "  Copy anything you still need first (Unbrick's \"Grab my files\" can save files onto a stick)."
+else
+  say "  This ERASES everything on that memory card / USB stick."
+fi
+if [ $YES != 1 ]; then
+  printf '  To go ahead, type ERASE in capital letters and press Enter: '; read -r a
+  [ "$a" = ERASE ] || die "Nothing was changed."
+fi
+
+step() { say ""; say "  == $*"; }
+step "1/5 Making the disk ready"
+for p in $(lsblk -lnpo NAME "$TARGET" | tail -n +2); do umount "$p" 2>/dev/null; done
+wipefs -aq "$TARGET" || die "The disk could not be erased (it may be locked or read-only)."
+printf 'label: gpt\nsize=512MiB, type=U, name="EFI"\ntype=L, name="unbrick-desktop"\n' | sfdisk -q "$TARGET" || die "The disk could not be divided up."
+partprobe "$TARGET" 2>/dev/null; udevadm settle; sleep 1
+mapfile -t P < <(lsblk -lnpo NAME "$TARGET" | tail -n +2)
+[ ${#P[@]} -ge 2 ] || die "The new parts of the disk did not appear."
+mkfs.vfat -F 32 -n UNBRICK-EFI "${P[0]}" >/dev/null || die "Formatting failed."
+mkfs.ext4 -q -F -L unbrick-desktop "${P[1]}" || die "Formatting failed."
+
+step "2/5 Copying the system (5 to 20 minutes; a slow card takes longer)"
+mkdir -p "$W/base" "$W/desk" "$W/all" "$T"
+mount -o loop,ro "$L/filesystem.squashfs" "$W/base" && mount -o loop,ro "$L/desktop.squashfs" "$W/desk" \
+  && mount -t overlay overlay -o "ro,lowerdir=$W/desk:$W/base" "$W/all" || die "The system on the stick could not be opened."
+mount "${P[1]}" "$T" || die "The new disk could not be opened."
+rsync -aHAX --info=progress2 --no-inc-recursive "$W/all/" "$T/" || die "Copying failed (the disk may be faulty)."
+mkdir -p "$T"/{boot/efi,proc,sys,dev,run,tmp,home}; chmod 1777 "$T/tmp"
+mount "${P[0]}" "$T/boot/efi"
+
+step "3/5 Settings for this disk"
+KV=$(ls "$T/lib/modules" | sort -V | tail -1)
+cp "$L/vmlinuz" "$T/boot/vmlinuz-$KV"
+RU=$(blkid -s UUID -o value "${P[1]}"); EU=$(blkid -s UUID -o value "${P[0]}")
+cat > "$T/etc/fstab" <<EOF2
+# made by Unbrick's installer
+UUID=$RU  /          ext4  errors=remount-ro,noatime  0 1
+UUID=$EU  /boot/efi  vfat  umask=0077                 0 1
+EOF2
+echo unbrick-desktop > "$T/etc/hostname"
+printf '127.0.0.1\tlocalhost\n127.0.1.1\tunbrick-desktop\n::1\tlocalhost ip6-localhost ip6-loopback\n' > "$T/etc/hosts"
+rm -f "$T/etc/machine-id"; : > "$T/etc/machine-id"
+rm -f "$T"/usr/share/applications/unbrick-install.desktop "$T"/usr/share/applications/unbrick-back.desktop
+cat > "$T/etc/default/grub" <<'EOF2'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=2
+GRUB_DISTRIBUTOR="Unbrick desktop (Debian)"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet"
+GRUB_CMDLINE_LINUX=""
+GRUB_DISABLE_OS_PROBER=true
+EOF2
+for d in proc sys dev run; do mount --rbind /$d "$T/$d"; mount --make-rslave "$T/$d"; done
+# no longer a live system: drop the live start-up, build a normal start-up memory disk
+chroot "$T" sh -c 'systemctl disable unbrick-desktop-home.service; dpkg --purge live-boot live-boot-initramfs-tools' >/dev/null 2>&1
+chroot "$T" systemd-machine-id-setup >/dev/null 2>&1
+chroot "$T" update-initramfs -c -k "$KV" >/dev/null 2>&1 || die "The start-up memory disk could not be made."
+
+step "4/5 Start-up files (Secure Boot friendly: shim signed by Microsoft, GRUB and kernel signed by Debian)"
+NV=--no-nvram; [ $KIND = internal ] && [ -d /sys/firmware/efi ] && NV=""
+# --removable: EFI/BOOT/BOOT*.EFI, which any computer starts without remembering anything (a card moves around)
+chroot "$T" grub-install --target=$GT --efi-directory=/boot/efi --uefi-secure-boot --removable $NV >/dev/null 2>&1 \
+  || die "The start-up files could not be installed."
+if [ $KIND = internal ] && [ -d /sys/firmware/efi ]; then   # also a named entry in the computer's start-up list
+  chroot "$T" grub-install --target=$GT --efi-directory=/boot/efi --uefi-secure-boot --bootloader-id=debian >/dev/null 2>&1
+fi
+# Debian's signed GRUB reads EFI/debian/grub.cfg: point it at the system's own menu
+mkdir -p "$T/boot/efi/EFI/debian" "$T/boot/efi/EFI/BOOT"
+printf 'search.fs_uuid %s root\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n' "$RU" | tee "$T/boot/efi/EFI/debian/grub.cfg" > "$T/boot/efi/EFI/BOOT/grub.cfg"
+[ -s "$T/boot/efi/EFI/BOOT/BOOT${EFIA^^}.EFI" ] || die "The start-up file is missing after installing."
+chroot "$T" update-grub >/dev/null 2>&1 || die "The start menu could not be written."
+grep -q "vmlinuz-$KV" "$T/boot/grub/grub.cfg" || die "The start menu does not list the system."
+
+step "5/5 Finishing"
+sync; cleanup
+say ""
+say "  DONE. The simple desktop is installed on $N."
+if [ $KIND = card ]; then cat <<'EOF'
+
+  HOW TO USE IT
+  1. Keep the memory card / USB stick plugged into this computer. It IS the computer's disk now.
+     (Take the Unbrick stick out.)
+  2. Switch the computer on and open its start-up menu by pressing this key straight away, repeatedly:
+        Dell F12        HP F9 (or Esc, then F9)     Lenovo F12 (ThinkPad: F12; IdeaPad: Fn+F12 or the Novo button)
+        Acer F12        ASUS F8 or Esc               MSI F11      Toshiba/Dynabook F12     Samsung F2 or Esc
+        Microsoft Surface: hold Volume Down while pressing power      Intel Mac: hold Option (Alt) at the chime
+     Then choose the card or stick (it may be called "UEFI: USB ..." or "SD card").
+  3. To always start from it, open the BIOS/UEFI settings (often F2 or Del) and put it first under "Boot order".
+     The computer must be set to UEFI (not "Legacy/CSM"). Secure Boot can stay on.
+  It is slower than a built-in disk, especially on first start and when opening programs. That's normal.
+EOF
+else cat <<'EOF'
+
+  HOW TO USE IT
+  Take the Unbrick stick out and restart: the computer starts the desktop by itself.
+  If it doesn't, open the start-up menu (Dell/Lenovo/Acer F12, HP F9, ASUS F8, Intel Mac: hold Option) and
+  choose "debian" or the disk.
+EOF
+fi
+say ""
+[ -t 0 ] && [ $YES != 1 ] && { printf '  Press Enter to close. '; read -r _; }
+exit 0

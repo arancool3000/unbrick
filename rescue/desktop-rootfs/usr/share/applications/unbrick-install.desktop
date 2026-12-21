@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install onto this computer or a memory card
+Comment=Copy this desktop onto a disk so the computer starts it without the Unbrick stick
+Exec=xfce4-terminal --maximize --hide-menubar --font="Monospace 14" -x sudo /usr/local/sbin/unbrick-install
+Icon=drive-harddisk
+Categories=System;

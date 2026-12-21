@@ -1,0 +1,2 @@
+# The Unbrick desktop has one person and no password (like a phone): it may install and repair.
+unbrick ALL=(ALL) NOPASSWD: ALL

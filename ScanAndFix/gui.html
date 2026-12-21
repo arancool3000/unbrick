@@ -118,6 +118,7 @@ h1 .tag{margin-left:8px}
  <symbol id="i-browse" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2"/><path d="M3.5 7.5v10a2 2 0 0 0 2 2h5"/><circle cx="16.5" cy="16" r="3"/><path d="m18.7 18.2 2 2"/></symbol>
  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9a13 13 0 0 1 18 0M6 12.5a8.5 8.5 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 19.5h.01"/></symbol>
+ <symbol id="i-desktop" viewBox="0 0 24 24"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></symbol>
  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4.5h-4.5"/></symbol>
  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
@@ -155,6 +156,7 @@ h1 .tag{margin-left:8px}
     <div class="spacer"></div>
     <button class="rb" data-v="settings" data-tip="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
     <button class="rb rescue-only" data-tip="Connect to Wi-Fi" onclick="wifiOpen()"><svg class="i"><use href="#i-wifi"/></svg></button>
+    <button class="rb rescue-only" data-tip="Use this computer anyway (simple desktop)" onclick="desktopOpen()"><svg class="i"><use href="#i-desktop"/></svg></button>
     <button class="rb rescue-only" data-tip="Restart" onclick="power('reboot')"><svg class="i"><use href="#i-restart"/></svg></button>
     <button class="rb rescue-only" data-tip="Switch off" onclick="power('poweroff')"><svg class="i"><use href="#i-power"/></svg></button>
     <button class="rb not-rescue" data-tip="Close Unbrick" onclick="quit()"><svg class="i"><use href="#i-x"/></svg></button>
@@ -323,6 +325,12 @@ async function wifiConnect(){ if(!wifiPick) return; q('#wificon').disabled=true;
   const r=await api('/wifi',{ssid:wifiPick.ssid,password:v('wifipass')}); q('#wificon').disabled=false;
   q('#wifip').textContent=(r&&(r.error||r.text))||LOST; if(r&&r.ok){ q('#wifipass').value=''; setTimeout(()=>q('#wifi').classList.add('hide'),1500); } }
 q('#wifipass').addEventListener('keydown',e=>{ e.stopPropagation(); if(e.key==='Enter') wifiConnect(); });
+async function desktopOpen(){ const r=await api('/desktop'); if(!r||r.error){ alert((r&&r.error)||LOST); return; }
+  if(!r.available){ alert('This stick does not have the simple desktop yet. Download Unbrick again and copy all its files onto the stick.'); return; }
+  if(running&&!confirm('A repair is still running. Stop it and switch to the desktop?')) return;
+  if(!confirm('Use this computer anyway\n\nIf this computer\'s own system can\'t be repaired, it can still be used: the stick has a simple desktop with a web browser, files, documents and Wi-Fi. Nothing on the computer is changed, and files you save there are kept on this stick.\n\nOn the desktop, "Install onto this computer or a memory card" can put it on the computer\'s own disk (this erases it) or, if that disk is broken, on a memory card or second USB stick of 16 GB or more.'+(r.why?'\n\n'+r.why:'')+'\n\nRestart into the desktop now?')) return;
+  const x=await api('/desktop',{}); if(x&&x.error){ alert(x.error); return; }
+  document.body.innerHTML='<p style="padding:40px;color:#888">Restarting into the simple desktop. Leave the stick plugged in.</p>'; }
 async function power(what){ if(running&&!confirm('A repair is still running. '+(what==='reboot'?'Restart':'Switch off')+' anyway?')) return;
   if(!running&&!confirm(what==='reboot'?'Restart the computer now? Take the stick out first if you want it to start normally.':'Switch the computer off now?')) return;
   await api('/power',{what}); document.body.innerHTML='<p style="padding:40px;color:#888">'+(what==='reboot'?'Restarting...':'Switching off...')+'</p>'; }

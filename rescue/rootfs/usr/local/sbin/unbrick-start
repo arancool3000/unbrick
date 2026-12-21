@@ -132,11 +132,25 @@ EOF
   (cd "$STICK" 2>/dev/null || cd /; PS1='unbrick# ' bash --norc -i 2>&1)
 }
 
+desktop_switch() {   # "Use this computer anyway": restart into the desktop layer on the stick
+  cat <<'EOF2'
+
+  USE THIS COMPUTER ANYWAY
+  If this computer's own system can't be repaired, it can still be used: the stick has a simple desktop
+  (web browser, files, documents, Wi-Fi). Your files on the computer are not changed. Files you save in the
+  desktop are kept on this stick. The computer restarts into it, and keeps starting it until you choose
+  "Back to Unbrick repair" on the desktop.
+
+EOF2
+  ask "  Press Y to restart into the desktop, any other key to go back. "
+  case $KEY in y|Y) unbrick-desktop on || pause;; esac
+}
+
 menu_plain() {   # used only if whiptail is missing
   clear
   printf '\n  UNBRICK\n\n%s\n\n' "$1"
   printf '  1  Repair this computer\n  2  Check only (change nothing)\n  3  Connect to Wi-Fi\n  4  Read the last report\n'
-  printf '  5  Recover deleted files\n  w  Windows Recover\n  d  Copy or Restore a Whole Disk\n  m  Quick memory check\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
+  printf '  5  Recover deleted files\n  w  Windows Recover\n  d  Copy or Restore a Whole Disk\n  u  Use this computer anyway (simple desktop)\n  i  Install the desktop onto this computer or a memory card\n  m  Quick memory check\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
   printf '  Type a number and press Enter: '; read -r CHOICE
 }
 
@@ -148,7 +162,7 @@ main_menu() {
   Reports are saved $([ "$WRITABLE" = yes ] && echo "on the stick, in the Reports folder" || echo "in memory only (the stick is read-only)")"
     CHOICE=""
     if command -v whiptail >/dev/null; then
-      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 22 74 11 \
+      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 24 78 13 \
         1 "Repair this computer" \
         2 "Check only (change nothing)" \
         3 "Connect to Wi-Fi" \
@@ -156,6 +170,8 @@ main_menu() {
         5 "Recover deleted files" \
         w "Windows Recover (start-up, updates, drivers, Safe Mode)" \
         d "Copy or Restore a Whole Disk" \
+        u "Use this computer anyway (simple desktop)" \
+        i "Install the desktop onto this computer or a memory card" \
         m "Quick memory check (10 minutes)" \
         6 "Command line (for experts)" \
         7 "Restart" \
@@ -169,6 +185,8 @@ main_menu() {
       5) recover_files;;
       w|W) clear; STICK="$STICK" bash "$STICK/ScanAndFix/winrecover.sh";;
       d|D) clear; STICK="$STICK" bash "$STICK/ScanAndFix/diskcopy.sh";;
+      u|U) clear; desktop_switch;;
+      i|I) clear; unbrick-install;;
       m|M) clear; echo; echo "  Testing memory for about 10 minutes. Any error means a memory stick is faulty."; echo
            mb=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) / 1024 * 7 / 10 ))
            if timeout 600 memtester "${mb}M" 1 2>&1 | grep -E --line-buffered "FAILURE|Done|Loop"; then :; fi
