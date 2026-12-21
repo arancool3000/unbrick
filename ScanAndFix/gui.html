@@ -278,6 +278,8 @@ h1 .tag{margin-left:8px}
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
       <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Desktop animations</b><button class="sw" id="swscenes" role="switch" aria-checked="true" aria-label="Desktop animations" onclick="saveSetting('desktop_animations',!SET.desktop_animations)"><i></i></button></div>
         <p>Stash also plays the good moments on your real desktop: recovered files rebuilding, unlocked names unscrambling, fake pop-ups falling away. Only pictures; nothing is changed.</p></div>
+      <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Test the animations</b></div>
+        <p>Play any of Stash's desktop scenes now, without anything having to go wrong first.</p><div id="scenetests" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div></div>
       <h2>This stick</h2>
       <div class="tool" data-need="selfcheck"><div class="h"><b>Check the stick</b><button class="pill" onclick="go('selfcheck',{what:'verify'})">Verify</button><button class="pill" onclick="go('selfcheck',{what:'update'})">Update</button></div>
         <p>Verify makes sure the stick's own tools are complete and undamaged. Update brings them up to date.</p></div>
@@ -526,7 +528,10 @@ function expertUnlock(){ if(!v('denc')){ startFeed('decrypt',{}); say('Fill in t
 let SET={live_at_startup:false,server_mode:false,desktop_animations:true}, CAN={}, pendingLive=false;
 function setSw(id,on){ const s=q('#'+id); if(s) s.setAttribute('aria-checked',on?'true':'false'); }
 function drawSettings(){ setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); setSw('swscenes',SET.desktop_animations); }
-async function loadSettings(){ const r=await api('/settings'); if(r&&r.settings){ SET=r.settings; CAN=r.can||{}; } drawSettings(); applyCan(); return r; }
+async function loadSceneTests(){ const box=q('#scenetests'); if(!box) return; const r=await api('/scene-test',{list:1}); box.innerHTML='';
+  ((r&&r.scenes)||[]).forEach(([k,label])=>{ const b=el('button','pill',label); b.onclick=async()=>{ const x=await api('/scene-test',{name:k}); q('#setnote').textContent=(x&&x.error)||('Playing: '+label); }; box.append(b); });
+  if(!box.children.length) box.append(el('p','note','No animations on this stick yet.')); }
+async function loadSettings(){ loadSceneTests(); const r=await api('/settings'); if(r&&r.settings){ SET=r.settings; CAN=r.can||{}; } drawSettings(); applyCan(); return r; }
 async function saveSetting(k,val){ const r=await api('/settings',{[k]:val});
   if(r&&r.settings){ SET=r.settings; drawSettings(); q('#setnote').textContent='Saved on the stick.'; return true; }
   drawSettings(); q('#setnote').textContent=(r&&r.error)||'Couldn\'t save that setting. Try again.'; return false; }

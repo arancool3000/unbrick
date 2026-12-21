@@ -379,6 +379,22 @@ def play_scene(kind, *args):
     try: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError: pass
 
+
+# ---- scene tester: play any desktop scene on demand (Settings > Test the animations) ----
+PET = os.path.join(STICK, "pet")
+def scene_tests():
+    """name -> (label, command) for every scene that exists on this stick."""
+    sample = [os.path.join(STICK, "README.md"), os.path.join(STICK, "brand", "unbrick-icon-1024.png"), os.path.join(STICK, "Guide", "Old-Mac.md")]
+    t = {"popups": ("Fake pop-ups knocked away", [SCENES, "popups", "4"]),
+         "recover": ("Files recovered", [SCENES, "recover"] + [f for f in sample if os.path.isfile(f)]),
+         "unlock": ("Locked files unlocked", [SCENES, "unlock", "Holiday photo.jpg", "Tax return 2026.pdf", "--note", "HOW_TO_DECRYPT.txt"]),
+         "wifi": ("Wi-Fi kicked off (Wi-Fi goes off for ~10 s)", [os.path.join(PET, "stashpet.py"), os.path.join(PET, "frames"), "--demo"]),
+         "intruder": ("Break-in sent away (storm and clap)", [SCENES, "intruder"]),
+         "fight": ("Water fight with the robot wolf", [os.path.join(PET, "fightpet.py")]),
+         "f1": ("Fast again (F1 car)", [os.path.join(PET, "f1scene.py")])}
+    have = lambda c: os.path.isfile(c[0]) and (c[0] != SCENES or c[1] in open(SCENES, encoding="utf-8", errors="ignore").read())
+    return {k: v for k, v in t.items() if have(v[1])}
+
 def scene_watch(job, line):
     """Note the lines the page's animations react to; pop-ups play at once, the rest when the job ends."""
     if OS != "Darwin": return
@@ -742,6 +758,15 @@ class H(http.server.BaseHTTPRequestHandler):
             self.js({})
         elif u.path == "/settings":
             self.js({"settings": save_settings(p), "can": capabilities()})
+        elif u.path == "/scene-test":
+            tests = scene_tests() if OS == "Darwin" else {}
+            if p.get("list"): self.js({"scenes": [[k, v[0]] for k, v in tests.items()]}); return
+            t = tests.get(str(p.get("name") or ""))
+            if not t: self.js({"error": "That animation isn't on this stick yet."}); return
+            cmd = [PY] + t[1]; uid = os.environ.get("UNBRICK_UID")
+            if os.geteuid() == 0 and uid: cmd = ["launchctl", "asuser", uid, "sudo", "-u", "#" + uid] + cmd
+            try: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True); self.js({"ok": True})
+            except OSError: self.js({"error": "Couldn't start that animation."})
         elif u.path == "/keep":
             # put recovered files on the person's Desktop (the helper runs as admin, so it is told whose Desktop)
             home = user_home()
