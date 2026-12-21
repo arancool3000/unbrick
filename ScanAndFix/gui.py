@@ -641,7 +641,7 @@ def browse(path):
 
 # ---- settings, kept on the stick so they travel with it ----
 SETTINGS = os.path.join(STICK, "settings.json")
-DEFAULTS = {"live_at_startup": False, "server_mode": False, "desktop_animations": True}
+DEFAULTS = {"live_at_startup": False, "server_mode": False, "desktop_animations": True, "toured": False}
 
 def _read_settings_file():
     try:

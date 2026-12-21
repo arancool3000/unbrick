@@ -97,6 +97,7 @@ h1 .tag{margin-left:8px}
 .overlay .n{font-size:clamp(120px,22vw,260px);font-weight:600;letter-spacing:-.06em;line-height:.9;font-variant-numeric:tabular-nums;margin-left:-.05em}
 .overlay .h{font-size:20px;font-weight:600;margin:16px 0 4px}
 .overlay p{color:var(--ink2);margin:0 0 22px;max-width:50ch}
+.tdots{display:flex;gap:6px;margin-bottom:28px}.tdots i{width:22px;height:4px;border-radius:2px;background:var(--line)}.tdots i.on{background:var(--ink)}
 .overlay .row{display:flex;gap:8px}.overlay .pill{padding:9px 18px;font-size:14px}
 .overlay .line{height:2px;background:var(--line);max-width:420px;margin-bottom:22px}.overlay .line i{display:block;height:100%;background:var(--ink);width:100%;transition:width 1s linear}
 @media (max-width:820px){.app{grid-template-columns:52px 1fr;grid-template-rows:44px auto 1fr}.feed{grid-column:2;border-right:0;border-bottom:1px solid var(--line);max-height:45vh}.bar.left{display:none}.detail{grid-column:2;padding:20px 16px}.step .body{margin-left:0}}
@@ -124,12 +125,20 @@ h1 .tag{margin-left:8px}
  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
 </svg>
 
-<section class="overlay" id="count">
+<section class="overlay hide" id="count">
   <div class="n" id="secs">10</div>
   <div class="h">Automatic repair starts in <span id="secs2">10</span> s</div>
   <p id="countp">Disk check, system files, services, network, virus scan. Risky steps still ask first.</p>
   <div class="line"><i id="arc"></i></div>
   <div class="row"><button class="pill dark" onclick="stopCount();go('auto')">Start now</button><button class="pill" onclick="choose()">Let me choose</button></div>
+</section>
+
+<section class="overlay hide" id="tour">
+  <div class="tdots" id="tdots"></div>
+  <div class="n" id="tbig" style="font-size:clamp(64px,10vw,120px)"></div>
+  <div class="h" id="th"></div>
+  <p id="tp"></p>
+  <div class="row" id="trow"></div>
 </section>
 
 <section class="overlay hide" id="wifi">
@@ -345,10 +354,28 @@ function show(n){document.querySelectorAll('.rb[data-v]').forEach(b=>b.classList
   if(['recover','drives','server'].includes(n)) renderDrives(false);
   if(n==='protect') loadFolders();
   if(n==='settings') loadSettings();}
-let left=10, timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.width=left*10+'%'; if(left<=0){stopCount();go('auto');}},1000);
+let left=10, timer=null;
+function startCount(){ q('#count').classList.remove('hide');
+  timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.width=left*10+'%'; if(left<=0){stopCount();go('auto');}},1000);
+  document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true}); }
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
-document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true});
+// First time on this stick: a short tour instead of the countdown. Nothing runs until the person chooses.
+const TOUR=[
+ ['Hi','Welcome to Unbrick','Your repair kit for computers that won\'t start, are slow, keep crashing or have lost files. This quick tour takes under a minute.'],
+ ['1','Repair','One button checks the disk, system files, services and network, and scans for viruses. Safe fixes happen on their own; anything risky asks you first, and removed files are kept in quarantine so you can undo.'],
+ ['2','Tools','Down the left: recover deleted files, fix drives, printers, Wi-Fi, touch boards, TVs, consoles and more. The Tool shop has over 100 trusted free tools, each with what it does and how to run it.'],
+ ['3','Ask for a fix','Not sure where to start? Type the problem in plain words, like "laptop won\'t connect to Wi-Fi", and Unbrick finds the right guide and tool.'],
+ ['4','When a computer won\'t start','Start the computer from this stick and Unbrick\'s own rescue system opens with the same tools, even if Windows or macOS is broken.'],
+ ['Go','You\'re set','From next time, Unbrick offers an automatic repair as soon as it opens, which you can always cancel. What now?']];
+let tstep=0;
+function tour(){ q('#tour').classList.remove('hide'); const [big,h,p]=TOUR[tstep], last=tstep===TOUR.length-1;
+  q('#tbig').textContent=big; q('#th').textContent=h; q('#tp').textContent=p;
+  q('#tdots').innerHTML=TOUR.map((_,i)=>'<i class="'+(i<=tstep?'on':'')+'"></i>').join('');
+  const row=q('#trow'); row.innerHTML=''; const b=(t,dark,f)=>{ const x=el('button','pill'+(dark?' dark':''),t); x.onclick=f; row.append(x); };
+  if(last){ b('Repair this computer',1,()=>endTour('auto')); b('Just check it, change nothing',0,()=>endTour('scan')); b('Look around first',0,()=>endTour()); }
+  else { b(tstep?'Next':'Start the tour',1,()=>{tstep++;tour();}); if(tstep) b('Back',0,()=>{tstep--;tour();}); b('Skip',0,()=>endTour()); } }
+function endTour(run){ q('#tour').classList.add('hide'); saveSetting('toured',true); if(run) go(run); }
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
   activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
   drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick'};
@@ -744,5 +771,6 @@ setTimeout(async()=>{ const r=await api('/update-check'); if(r&&r.available){
   const b=el('div','ev'); b.innerHTML=`<span class="ok">A newer Unbrick (${esc(r.available)}) is ready.</span> `;
   const x=el('button','pill dark','Update the stick'); x.onclick=()=>go('selfcheck',{what:'update'}); b.append(x); q('#feed').prepend(b);
   voice("There's a newer version of me. One click and I'm upgraded."); } }, 4000);
-loadSettings().then(()=>{ if(SET.live_at_startup && CAN.live && !PREVIEW){ pendingLive=true; q('#countp').textContent+=' Then Live protection starts.'; } });
+loadSettings().then(()=>{ if(SET.live_at_startup && CAN.live && !PREVIEW){ pendingLive=true; q('#countp').textContent+=' Then Live protection starts.'; }
+  if(SET.toured===false) tour(); else startCount(); });
 </script></body></html>
