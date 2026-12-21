@@ -229,6 +229,10 @@ def build(action, p):
         if OS == "Windows": raise Nope("Recovering from Windows itself isn't ready yet. Restart the PC from the stick and use PhotoRec in Hiren's BootCD PE.")
         d = check_drive(p.get("drive"), "recover")
         return sh("recover.sh", env={"RS_DEV": d["dev"], "RS_QUERY": clean_text(p.get("query")), "RS_TYPES": check_types(p.get("types"))})
+    if action == "live" and OS == "Windows":
+        # Windows: switch on self-repair (SFC/DISM on a schedule and after crashes), then watch behaviour
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                f"& '{need('selfheal-windows.ps1')}' install; & '{need('behaviour-windows.ps1')}' -Stick '{STICK}'"], None, None
     if action == "live":
         # Live protection = the repair watcher (Linux) plus the behaviour guard that catches new malware by what it does
         if OS == "Windows": return ps("behaviour-windows.ps1", "-Stick", STICK)

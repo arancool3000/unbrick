@@ -1,0 +1,53 @@
+# Unbrick self-repair for Windows: Windows checks and repairs its own system files by itself, so damage is fixed
+# before it turns into crashes. Uses only Windows' own tools: SFC (System File Checker) and DISM (repairs the store
+# SFC repairs from).
+#   selfheal-windows.ps1 install     run a check every day when the PC is idle, and after any crash or sudden shutdown
+#   selfheal-windows.ps1 run         check now; repair only if something is damaged (what the schedule runs)
+#   selfheal-windows.ps1 status      last result
+#   selfheal-windows.ps1 uninstall   stop the schedule
+param([string]$Action = 'status')
+$ErrorActionPreference = 'SilentlyContinue'
+$Dir = Join-Path $env:ProgramData 'UnbrickSelfHeal'; $Log = Join-Path $Dir 'selfheal.log'; $Task = 'Unbrick self-repair'
+function Say($t) { Write-Host "  $t" }
+function Note($t) { New-Item -ItemType Directory -Force $Dir | Out-Null; Add-Content $Log ((Get-Date -Format s) + " $t") }
+function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators') }
+
+function RunCheck {
+  Say 'Checking Windows system files (SFC, look-only)...'
+  $v = & sfc.exe /verifyonly 2>&1 | Out-String
+  $v = $v -replace "`0", ''
+  if ($v -match 'did not find any integrity violations') { Say 'All system files are intact.'; Note 'ok'; return 0 }
+  Say 'Damaged system files found. Repairing the repair store first (DISM), then the files (SFC)...'
+  Note 'damage found: repairing'
+  & DISM.exe /Online /Cleanup-Image /RestoreHealth | Out-Null
+  $r = & sfc.exe /scannow 2>&1 | Out-String; $r = $r -replace "`0", ''
+  if ($r -match 'successfully repaired|did not find any integrity violations') {
+    Say "$(Get-Date -Format HH:mm:ss) FIXED Windows repaired its damaged system files (details: C:\Windows\Logs\CBS\CBS.log)."; Note 'repaired'; return 0 }
+  Say 'WARNING: some system files could not be repaired from here. Run Unbrick > Repair, or Windows Recover from the stick.'
+  Note 'NOT fully repaired'; return 1
+}
+
+function Install {
+  New-Item -ItemType Directory -Force $Dir | Out-Null
+  $me = Join-Path $Dir 'selfheal-windows.ps1'; Copy-Item $PSCommandPath $me -Force
+  $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" run"
+  $daily = New-ScheduledTaskTrigger -Daily -At 3am
+  # also after a crash or sudden power loss: Kernel-Power 41, BugCheck 1001
+  $cls = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+  $ev = New-CimInstance -CimClass $cls -ClientOnly; $ev.Enabled = $true; $ev.Delay = 'PT10M'
+  $ev.Subscription = '<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[(EventID=41 or EventID=1001)]]</Select></Query></QueryList>'
+  $set = New-ScheduledTaskSettingsSet -RunOnlyIfIdle -IdleDuration (New-TimeSpan -Minutes 10) -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 3)
+  Register-ScheduledTask -TaskName $Task -Action $act -Trigger @($daily, $ev) -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+  Note 'installed'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair is on: Windows checks its system files daily when idle, and after any crash."
+}
+
+if ($Action -ne 'status' -and -not (IsAdmin)) { Say 'Self-repair needs administrator rights. Open Unbrick as administrator.'; exit 1 }
+try {
+  switch ($Action) {
+    'install'   { Install }
+    'run'       { exit (RunCheck) }
+    'uninstall' { Unregister-ScheduledTask -TaskName $Task -Confirm:$false; Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair schedule removed." }
+    default     { $t = Get-ScheduledTask -TaskName $Task; Say ("Self-repair: " + $(if ($t) { 'on' } else { 'off' }))
+                  if (Test-Path $Log) { Say ('Last result: ' + (Get-Content $Log -Tail 1)) } }
+  }
+} catch { Say 'Self-repair hit something unexpected; nothing more was changed.'; Note $_.Exception.Message; exit 1 }
