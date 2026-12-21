@@ -88,7 +88,7 @@ cp "$MM"   "$OUT/EFI/BOOT/mm$EFI.efi"
 cp "$HERE/grub.cfg" "$OUT/EFI/debian/grub.cfg"
 cp "$HERE/stick/unbrick/unbrick-stick.txt" "$OUT/unbrick/"
 # memory test (MemTest86+, GPLv2; PC only). It is not signed for Secure Boot: the menu says so.
-MT=$(ls "$X"/boot/memtest86+x64.efi "$X"/boot/memtest86+*.efi 2>/dev/null | head -1)
+MT=$(ls "$X"/boot/memtest86+x64.efi "$X"/boot/memtest86+*.efi 2>/dev/null | head -1 || true)   # none on arm64
 if [ -n "$MT" ]; then mkdir -p "$OUT/EFI/unbrick"; cp "$MT" "$OUT/EFI/unbrick/memtest.efi"; fi
 
 echo "== 3/4 Kernel and start-up memory disk"
