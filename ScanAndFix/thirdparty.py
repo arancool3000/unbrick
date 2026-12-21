@@ -11,7 +11,19 @@ direct link: the page to get them from is printed instead. Linux tools come from
 import hashlib, io, json, os, platform, re, subprocess, sys, tarfile, time, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
+def _find_stick():
+    """Same rule as gui.py: UNBRICK_STICK, else the folder holding ScanAndFix/ (directly or under 'System files')."""
+    if os.environ.get("UNBRICK_STICK"): return os.environ["UNBRICK_STICK"]
+    p = HERE
+    for _ in range(8):
+        if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
+        if os.path.isdir(os.path.join(p, "System files", "ScanAndFix")): return os.path.join(p, "System files")
+        p = os.path.dirname(p)
+    return os.path.dirname(HERE)
+STICK = _find_stick()
+# Booted from the stick's own rescue Linux (same test as gui.py): default to the Linux tools plus the Windows
+# ones, which run from the Windows boot menu (T) of the same stick.
+RESCUE = platform.system() == "Linux" and os.environ.get("UNBRICK_RESCUE") == "1"
 UA = {"User-Agent": "Mozilla/5.0 Unbrick"}
 CATALOGS = {"windows": "thirdparty.json", "mac": "thirdparty-mac.json", "linux": "thirdparty-linux.json"}
 OS_ALIAS = {"mac": "mac", "macos": "mac", "darwin": "mac", "osx": "mac", "win": "windows", "windows": "windows",
@@ -54,8 +66,8 @@ def words(s):
 def find(query, tools):
     """Exact id, then name, then the best word match over name, category and description."""
     q = query.strip().lower()
-    for t in tools:
-        if t["id"] == q: return [t]
+    exact = sorted((t for t in tools if t["id"] == q), key=lambda t: t["os"] != this_os())   # same id on two OSes: this one first
+    if exact: return exact[:1]
     hits = [t for t in tools if q and q in t["name"].lower()]
     if hits: return hits
     qw = set(words(q)) - {"i", "a", "the", "to", "my", "want", "it", "is", "of", "and", "on", "for", "mac", "windows", "linux"}
@@ -80,7 +92,8 @@ def cmd_list(tools, to, query):
         for c in sorted(cats):
             print(f"\n  {c}")
             for t in cats[c]:
-                print(f"    {t['id']:<18} {t['name']}  [{on_stick(to, t)}]\n{'':23}{t.get('what', '')}")
+                tag = on_stick(to, t) + (", for the Windows boot menu (T)" if o == "windows" and this_os() != "windows" and t.get("pe") else "")
+                print(f"    {t['id']:<18} {t['name']}  [{tag}]\n{'':23}{t.get('what', '')}")
     print(f"\n{len(tools)} tools. 'show <id>' for steps, 'fetch <id>' to put one on the stick, 'run <id>' to open it.")
     return 0
 
@@ -164,7 +177,9 @@ def cmd_run(t, to):
         print(f"{t['name']} is not on the stick yet. Run: thirdparty.py fetch {t['id']}" + (f"\n(or get it from {t['page']})" if t.get("page") else ""))
         return 1
     me = this_os()
-    if me != t["os"]: print(f"{t['name']} is a {t['os'].capitalize()} tool; this computer runs {me}. It is at: {p}"); return 1
+    if me != t["os"]:
+        if RESCUE and t["os"] == "windows": print(f"{t['name']} runs on Windows: restart, start from the stick and pick T in the Windows boot menu. It is at: {p}"); return 1
+        print(f"{t['name']} is a {t['os'].capitalize()} tool; this computer runs {me}. It is at: {p}"); return 1
     print(f"Opening {p}")
     if t["os"] == "mac" and p.endswith(".dmg"): print("This is a disk image: macOS opens it, then drag the app into Applications.")
     if me == "mac": subprocess.Popen(["open", p])
@@ -178,7 +193,9 @@ def main(a):
     os_name = OS_ALIAS.get(a[a.index("--os") + 1].lower(), "all") if "--os" in a else None
     rest = [x for i, x in enumerate(a[1:], 1) if x not in ("--to", "--os") and a[i - 1] not in ("--to", "--os")]
     cmd, query = a[0], " ".join(rest)
-    tools = load(os_name or ("all" if cmd in ("show", "run") or (cmd == "list" and query) else this_os()))
+    default = "all" if cmd in ("show", "run") or (cmd == "list" and query) else this_os()
+    tools = load(os_name or default)
+    if RESCUE and not os_name and default == "linux": tools += load("windows")
     if cmd == "list": return cmd_list(tools, to, query)
     if not query: print(f"Say which tool, e.g. thirdparty.py {cmd} etrecheck"); return 2
     if cmd == "fetch" and query == "all":
