@@ -158,3 +158,6 @@ MIT, for the scripts in this repository.
 
 ## 3D printers (printer doctor)
 `ScanAndFix/printerdoctor.py` talks to a printer on its USB cable (M115/M503/M105/M119), saves its settings to `Printer/Backups/` first and explains faults; `selftest-files` writes a safe self-test print per printer family to `Printer/`; `prepare-firmware <model>` lays out official Creality firmware for the printer's updater. Guide: `Guide/Printers.md`. Tests: `python3 tests-printer/test_printer.py`.
+
+## Bambu Lab printers (Bambu doctor)
+`ScanAndFix/bambudoctor.py` finds X1/P1/A1 printers on the network, reads their status the official LAN way (MQTT over TLS, user `bblp`, the access code typed in a masked box and passed on stdin) and explains heaters, AMS, and HMS codes with Bambu's fix and wiki link. Fix (after an on-screen confirm) checks the printer's microSD card and lays out official offline firmware. Never moves or heats the printer. Guide: `Guide/Bambu.md`. Tests: `python3 tests-bambu/test_bambudoctor.py`.
