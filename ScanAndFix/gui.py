@@ -132,7 +132,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ("reinstall", "iosrestore", "secureboot", "chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver")
+TOOLS = ("reinstall", "iosrestore", "secureboot", "chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver", "fixhelper")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -199,6 +199,10 @@ def tool_cmd(t, what, p):
         if OS == "Windows": raise Nope("Phone repair runs from a Mac or Linux computer for now.")
         return sh("phones.sh", env=env)
     if t == "explain": return py("explain.py", "--stick", STICK, env=env)
+    if t == "fixhelper":
+        q = clean_text(p.get("name"), 300)
+        if not q: raise Nope("Type the problem in plain words first, e.g. 'laptop won't connect to Wi-Fi'.")
+        return py("fixhelper.py", *(["--ai"] if what == "fix" else []), q, env=env)
     if t == "report": return py("report_html.py", env=env)
     if t == "usbguard": return py("badusb_guard.py", env=env)
     if t == "hwdetective": return py("hwdetective.py", env=env)
