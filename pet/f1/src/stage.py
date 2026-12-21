@@ -1,5 +1,6 @@
 # Unbrick F1 scene: the race car + Stash rendered together in one camera, as frame sets.
 #   blender -b ../stash-v4.blend --python stage.py -- [out_dir] [only=set1,set2] [scale=1.0] [samples=10]
+#   f1/stage/ was rendered at scale=1.5 (1440x810, 2x; stage.json keeps the logical size 720x405), with --python ../../shrink_eyes.py first (pet/shrink_eyes.py)
 # Every set is a list of poses built from keyed parameters (smoothstep between keys, per-key easing), plus
 # secondary motion (tail and ears follow the body's acceleration) computed over the whole set.
 import bpy, sys, os, math, json, random

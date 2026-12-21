@@ -1,5 +1,6 @@
 # Stash desktop-pet scenes, rendered like the F1 scene: keyed performances, real renders, per-frame anchors.
 #   blender -b ../stash-v5.blend --python petstage.py -- [out_dir] [only=set1,set2] [scale=1.0] [samples=10]
+#   frames4/ was rendered at scale=2 (800x800, 2x), with --python ../../shrink_eyes.py first (pet/shrink_eyes.py)
 # Every set is a list of poses built from keyed parameters (smoothstep between keys, per-key easing), plus
 # secondary motion (tail and ears follow the body's acceleration) computed over the whole set.
 import bpy, sys, os, math, json, random
