@@ -47,8 +47,13 @@ class Actor:
         self.view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, SIZE, SIZE))
         self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown); self.view.setWantsLayer_(True)
         self.win = overlay(NSMakeRect(-1000, -1000, SIZE, SIZE), self.view)
-        self.gx, self.gy = gx, gy; self.set = None; self.i = 0; self.dy = 0.0; self.rot = 0.0
+        self.ghost = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, SIZE, SIZE))   # last frame of the previous set, dissolving
+        self.ghost.setImageScaling_(NSImageScaleProportionallyUpOrDown); self.ghost.setWantsLayer_(True); self.ghost.setAlphaValue_(0); self.view.addSubview_(self.ghost)
+        self.gx, self.gy = gx, gy; self.set = None; self.i = 0; self.dy = 0.0; self.rot = 0.0; self.fade = 0
     def play(self, name):
+        if self.set is not None and self.set["name"] == name and self.set["loop"]: return   # already looping it: no restart
+        if self.set is not None and self.view.image() is not None:
+            self.ghost.setImage_(self.view.image()); self.fade = 6        # dissolve the old pose into the new one
         self.set, self.i = SETS[name], 0
     def frame_anchor(self, key):
         a = self.set["anchors"][min(self.i, self.set["frames"] - 1)][key]; o = self.win.frame().origin
@@ -59,6 +64,8 @@ class Actor:
         if self.i >= n: self.i = 0 if s["loop"] else n - 1; done = not s["loop"]
         im = s["img"][self.i]
         if im is not None: self.view.setImage_(im)
+        if self.fade: self.fade -= 1; self.ghost.setAlphaValue_(self.fade / 6.0)
+        if not self.fade: self.ghost.setAlphaValue_(0)
         g = s["anchors"][self.i]["ground"]
         self.win.setFrameOrigin_((self.gx - g[0] * SIZE, self.gy - g[1] * SIZE + self.dy))
         if self.rot:
@@ -167,7 +174,7 @@ class FX(NSView):
 CLEAN = [None, 1.0]
 def snap_clean():
     try:
-        img = Quartz.CGWindowListCreateImage(Quartz.CGRectInfinite, Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID, Quartz.kCGWindowImageDefault)
+        img = Quartz.CGWindowListCreateImage(Quartz.CGDisplayBounds(Quartz.CGMainDisplayID()), Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID, Quartz.kCGWindowImageDefault)
         if img: CLEAN[0] = img; CLEAN[1] = Quartz.CGImageGetWidth(img) / NSScreen.screens()[0].frame().size.width
     except Exception: pass
 
@@ -320,15 +327,15 @@ class Fight(NSObject):
     def story(self):
         R, S, fx = self.robot, self.stash, self.fx
         # 1. the wolf chews a file and tears it up
-        while not R.step(): yield
+        while not R.step() and R.i < 54: yield
         R.play("r_growl")
         # 2. Stash struts in
         S.win.orderFrontRegardless(); S.play("s_strut")
         while S.gx < self.sx:
-            S.gx = min(self.sx, S.gx + 5.2); S.step(); self.loop(R); yield
+            S.gx = min(self.sx, S.gx + 6.5); S.step(); self.loop(R); yield
         # 3. face-off
         S.play("s_cock"); R.play("r_growl")
-        for _ in range(26): S.step(); R.step(); yield
+        for _ in range(16): S.step(); R.step(); yield
         # 4. water fight
         hits = {"n": 0}
         def hit(): hits["n"] += 1; R.play("r_hit")
@@ -351,15 +358,11 @@ class Fight(NSObject):
                         if k == 0: S.play("s_dodge")
                     R.step(); self.loop(S); yield
             R.play("r_growl")
-        yield from stash_volley(3, splat_every=3)
-        for _ in range(20): S.step(); self.loop(R); yield
-        yield from robot_volley(2)
-        for _ in range(16): S.step(); self.loop(R); yield
-        S.play("s_shoot"); yield from stash_volley(2)
-        for _ in range(10): S.step(); self.loop(R); yield
+        yield from stash_volley(2, splat_every=2)
+        for _ in range(12): S.step(); self.loop(R); yield
         yield from robot_volley(1)
-        for _ in range(14): S.step(); self.loop(R); yield
-        yield from stash_volley(5, splat_every=2, final=True)
+        for _ in range(10): S.step(); self.loop(R); yield
+        yield from stash_volley(4, splat_every=3, final=True)
         # 5. the wolf breaks down and drops off the screen
         while R.set["name"] != "r_defeat": S.step(); R.step(); yield
         while not R.step(): S.step(); yield
@@ -371,12 +374,12 @@ class Fight(NSObject):
             vy -= 0.9; R.dy += vy; R.gx += 2.0; R.rot -= 0.035 + 0.0015 * -vy; R.step(); S.step(); yield
         R.win.orderOut_(None)
         # 6. victory dance, then off he goes
-        for _ in range(12): S.step(); yield
+        for _ in range(6): S.step(); yield
         S.play("s_dance")
-        for _ in range(int(SETS["s_dance"]["frames"] * 2 * 30 / SETS["s_dance"].get("fps", 30))): S.step(); yield
+        for _ in range(int(SETS["s_dance"]["frames"] * 30 / SETS["s_dance"].get("fps", 30))): S.step(); yield
         S.play("s_strut"); L = self.fx.line
         while S.win.frame().origin.x < self.W + 20:
-            S.gx += 5.2; L["x1"] = max(L["x1"], min(self.W, S.gx + SIZE * 0.6)); S.step(); yield   # the line grows ahead of him
+            S.gx += 7.0; L["x1"] = max(L["x1"], min(self.W, S.gx + SIZE * 0.6)); S.step(); yield   # the line grows ahead of him
         S.win.orderOut_(None); fx.line["target"] = 0.0
         while fx.splats or fx.drops or fx.line["a"] > 0.02: yield
 
