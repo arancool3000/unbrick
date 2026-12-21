@@ -996,7 +996,7 @@ def main():
                     from AppKit import NSApplication, NSImage, NSBundle
                     info = NSBundle.mainBundle().infoDictionary()
                     if info is not None: info["CFBundleName"] = "Unbrick"
-                    icns = next((f for f in (os.path.join(STICK, "brand", "Unbrick.icns"), os.path.join(HERE, "..", "brand", "Unbrick.icns")) if os.path.isfile(f)), None)
+                    icns = next((f for b in ("unbrick-dock.png", "Unbrick.icns") for f in (os.path.join(STICK, "brand", b), os.path.join(HERE, "..", "brand", b)) if os.path.isfile(f)), None)
                     if icns: NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(icns))
                 except Exception: pass
             webview.start()
