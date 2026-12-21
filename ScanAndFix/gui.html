@@ -498,6 +498,9 @@ function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const
 drawChips(); recUpdate(); migUpdate(); dtUpdate();
 // ---- More tools: every newer tool, one card each ----
 const MORE=[
+ ['reinstall','Reinstall (keeping your files)','When repair isn\'t enough: saves the Windows product key first, then a repair install that keeps apps and files, or Apple\'s official macOS installers (old Macs too).',['Check','Fix']],
+ ['iosrestore','iPhone and iPad restore (no Mac needed)','An iPhone stuck on the Apple logo or in recovery: reinstalls iOS keeping your data, using Apple\'s own restore protocol. Erase only as a last resort; never bypasses Activation Lock.',['Check','Fix']],
+ ['secureboot','Secure Boot 2026','Microsoft\'s 2011 start-up certificates expire in 2026. Checks this PC trusts the 2023 ones (or it will refuse future updates and rescue sticks) and starts Microsoft\'s own update.',['Check','Fix']],
  ['chromebook','Chromebooks','Won\'t start or "ChromeOS is missing": finds your model in Google\'s official list (and until when it gets updates), downloads and checks its recovery image. Guide: Powerwash, broken Linux apps, ChromeOS Flex for old PCs.',['Check','Fix'],null,'chromebook'],
  ['lifesupport','Life support','For an old computer about to give up: finds what\'s killing it (heat, a dying disk, bad memory, a hogging program, upgrade nags) and buys it months: cooler running, fewer disk writes, nags off. All undoable.',['Check','Fix','Undo']],
  ['cardkeeper','Card keeper','Keeps a worn SD card from losing data: fingerprints every file, keeps repair data to rebuild damaged ones, rewrites the oldest data so it never fades, and checks everything weekly.',['Check','Fix','Undo'],'linux'],

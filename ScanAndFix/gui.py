@@ -125,13 +125,16 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
-ADMIN_PY |= {"lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ("chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver")
+ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
+TOOLS = ("reinstall", "iosrestore", "secureboot", "chromebook", "lifesupport", "cardkeeper", "passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "migrate", "paperprinter.py", "slowpc", "diskspace", "peripherals", "drivers", "backups", "phonebackups", "consoles", "fileopen", "mcureviver")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
     env = {"MODE": mode, "UNBRICK_STICK": STICK}
     per_os = lambda lin, mac, win: (win if OS == "Windows" else mac if OS == "Darwin" else lin)
+    if t == "reinstall": return py("reinstall.py", "repair" if (OS == "Windows" and what == "fix") else "check", env=env)
+    if t == "iosrestore": return py("iosrestore.py", *(["update"] if what == "fix" else []), env=env)
+    if t == "secureboot": return py("secureboot2026.py", env=env)
     if t == "chromebook":
         m = clean_text(p.get("name"), 80)
         if not m: return py("chromeos.py", "guide", env=env)

@@ -85,3 +85,8 @@ usbutils
 dmidecode
 memtester
 partclone
+idevicerestore
+usbmuxd
+libimobiledevice-utils
+mokutil
+fwupd
