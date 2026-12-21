@@ -19,6 +19,7 @@ def _find_stick():
     p = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
     for _ in range(8):
         if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
+        if os.path.isdir(os.path.join(p, "System files", "ScanAndFix")): return os.path.join(p, "System files")
         p = os.path.dirname(p)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")

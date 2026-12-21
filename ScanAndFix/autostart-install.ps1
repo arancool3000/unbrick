@@ -223,6 +223,7 @@ function Show-Toast {   # runs in the logged-in user's session
 
 # ---------- one plugged-in stick ----------
 function Process-Stick($stick) {
+  if (Test-Path -LiteralPath (Join-Path $stick 'System files\MANIFEST.sha256')) { $stick = Join-Path $stick 'System files' }
   if (-not (Test-Path -LiteralPath (Join-Path $stick 'MANIFEST.sha256'))) { Log 'ignored a stick named Unbrick without MANIFEST.sha256'; return }
   $stage = Join-Path $StageRoot ([Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path $stage | Out-Null

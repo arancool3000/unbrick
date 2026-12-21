@@ -7,7 +7,7 @@
 exec 2>/dev/null
 M=/run/unbrick-stick
 
-has_unbrick() { [ -f "$1/ScanAndFix/offline-repair.sh" ]; }
+has_unbrick() { [ -f "$1/ScanAndFix/offline-repair.sh" ] || [ -f "$1/System files/ScanAndFix/offline-repair.sh" ]; }
 
 try_dev() {   # mount one candidate (or reuse where it is already mounted) and keep it if it is the stick
   local d=$1 at
@@ -57,5 +57,6 @@ if [ -z "$STICK" ]; then
   exit 0
 fi
 cd "$STICK" || exit 0
+[ -d "$STICK/System files/ScanAndFix" ] && STICK="$STICK/System files"
 HANDSFREE=1 bash "$STICK/ScanAndFix/offline-repair.sh" 2>/dev/null
 exit 0

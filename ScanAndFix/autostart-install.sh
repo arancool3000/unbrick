@@ -188,6 +188,7 @@ notify() {
 # ---------- one plugged-in stick ----------
 process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the command makes a read-only mount writable)
   local mnt="$1" rc d n e home="" done_ok=0; shift
+  [ -f "$mnt/System files/MANIFEST.sha256" ] && mnt="$mnt/System files"
   [ -f "$mnt/MANIFEST.sha256" ] || { log "ignored a stick named Unbrick without MANIFEST.sha256"; return 0; }
   if ! fs_ok "$mnt"; then log "not run: the stick isn't formatted FAT32 or exFAT"
     notify "This Unbrick stick isn't formatted FAT32 or exFAT, so nothing was run. Rebuild it with build.sh, or start Unbrick by hand."
@@ -285,6 +286,7 @@ run_mac() {
   local handled="" keep v info name dev mounted
   while :; do
     for v in /Volumes/*; do
+      [ -f "$v/System files/MANIFEST.sha256" ] && v="$v/System files"
       [ -d "$v" ] && [ ! -L "$v" ] && [ -f "$v/MANIFEST.sha256" ] || continue
       info=$(diskutil info "$v" 2>/dev/null) || continue
       name=$(printf '%s\n' "$info" | sed -n 's/^ *Volume Name: *//p' | head -1)

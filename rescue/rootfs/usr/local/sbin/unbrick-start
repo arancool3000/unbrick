@@ -37,7 +37,7 @@ find_stick() {   # the stick the computer started from; else any FAT/exFAT disk 
 WRITABLE=no
 make_writable() {   # reports, quarantine and recovered files are saved on the stick
   touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && { WRITABLE=yes; return; }
-  mount -o remount,rw "$STICK" && mkdir -p "$STICK/Reports" && touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && WRITABLE=yes
+  mount -o remount,rw "$(findmnt -no TARGET --target "$STICK")" && mkdir -p "$STICK/Reports" && touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && WRITABLE=yes
 }
 
 net_status() {
@@ -193,6 +193,7 @@ if ! find_stick; then
 EOF
   STICK=/run/unbrick/none; mkdir -p "$STICK"
 else
+  [ -d "$STICK/System files/ScanAndFix" ] && STICK="$STICK/System files"   # beginner layout: everything in one folder
   make_writable
 fi
 
