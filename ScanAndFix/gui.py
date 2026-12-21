@@ -360,6 +360,48 @@ class Cleaner:
         if TOOL_ERR.match(s) and ERR_WORDS.search(s): self.say(plain(s)); return
         self.q.put(line)
 
+# ---- desktop scenes (Mac): the same moments the page animates, played on the real desktop by the 3D Stash ----
+# Purely visual (pet/scenes.py only draws click-through windows). Off with Settings > Desktop animations.
+SCENES = os.path.join(STICK, "pet", "scenes.py")
+_UNLOCKED = re.compile(r"^unlocked '(.+?)'"); _NOTE = re.compile(r"^ransom note '(.+?)' removed")
+_POPS = re.compile(r"(\d+) (?:website|site)\(s\).*notifications", re.I); _QUAR = re.compile(r"locked in quarantine|quarantined", re.I)
+_RECOVERED = re.compile(r"^\s*([\d.]+)%\s+(.+)$")
+
+def scenes_on():
+    return OS == "Darwin" and os.path.isfile(SCENES) and load_settings().get("desktop_animations", True)
+
+def play_scene(kind, *args):
+    """Start one scene in the background as the person at the screen (the helper may be running as admin)."""
+    if not scenes_on(): return
+    cmd = [PY, SCENES, kind] + [str(a) for a in args]
+    uid = os.environ.get("UNBRICK_UID")
+    if os.geteuid() == 0 and uid: cmd = ["launchctl", "asuser", uid, "sudo", "-u", "#" + uid] + cmd
+    try: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError: pass
+
+def scene_watch(job, line):
+    """Note the lines the page's animations react to; pop-ups play at once, the rest when the job ends."""
+    if OS != "Darwin": return
+    s = line.strip(); j = JOBS.get(job)
+    if j is None: return
+    sc = j.setdefault("scenes", {"unlocked": [], "notes": [], "recovered": [], "pops": False})
+    if (m := _UNLOCKED.match(s)): sc["unlocked"].append(m.group(1)); return
+    if (m := _NOTE.match(s)): sc["notes"].append(m.group(1)); return
+    if (m := _RECOVERED.match(s)): sc["recovered"].append(m.group(2).strip())
+    if not sc["pops"]:
+        m = _POPS.search(s)
+        if m or _QUAR.search(s): sc["pops"] = True; threading.Thread(target=play_scene, args=("popups", m.group(1) if m else 2), daemon=True).start()
+
+def scenes_after(job, action):
+    sc = (JOBS.get(job) or {}).get("scenes")
+    if not sc: return
+    def go():
+        if sc["unlocked"] or sc["notes"]:
+            args = sc["unlocked"][:8] + sum((["--note", n] for n in sc["notes"][:4]), [])
+            play_scene("unlock", *args)
+        if action == "recover" and sc["recovered"]: play_scene("recover", *sc["recovered"][:8])
+    threading.Thread(target=go, daemon=True).start()
+
 def run_once(job, cmd, env, stdin):
     """Run one command, streaming cleaned lines to the page. Returns (exit code, problems seen, last plain error)."""
     q = JOBS[job]["q"]; e = dict(os.environ, **(env or {})); problems = 0; clean = Cleaner(q)
@@ -377,6 +419,7 @@ def run_once(job, cmd, env, stdin):
         for line in p.stdout:
             line = line.rstrip("\n")
             if PROBLEM.search(line): problems += 1
+            scene_watch(job, line)
             clean.feed(line)
         rc = p.wait()
     except FileNotFoundError:
@@ -422,6 +465,8 @@ def run(job, cmd, env, stdin, action=""):
         q.put(f"[[fail {GENERIC}]]"); rc = 1
     finally:
         JOBS[job].update(done=True, rc=rc); q.put(None)
+        try: scenes_after(job, action)
+        except Exception: pass
 
 def _whole_disk_of(path):
     """The device of the disk holding a folder (used to mark the Unbrick stick in the drive picker)."""
@@ -525,7 +570,7 @@ def browse(path):
 
 # ---- settings, kept on the stick so they travel with it ----
 SETTINGS = os.path.join(STICK, "settings.json")
-DEFAULTS = {"live_at_startup": False, "server_mode": False}
+DEFAULTS = {"live_at_startup": False, "server_mode": False, "desktop_animations": True}
 
 def _read_settings_file():
     try:
@@ -562,7 +607,8 @@ def capabilities():
     nix = OS != "Windows"
     return {"os": OS, "live": OS == "Linux", "migrate": OS == "Linux", "recover": nix, "protect": nix,
             "drivetools": has("drivetools.py"), "guardian_unix": nix and has("guardian-unix.sh"),
-            "selfcheck": has("selfcheck.py"), "servermode": nix and has("servermode.sh")}
+            "selfcheck": has("selfcheck.py"), "servermode": nix and has("servermode.sh"),
+            "scenes": OS == "Darwin" and os.path.isfile(SCENES)}
 
 def facts():
     """Real numbers about this computer for the overview screen. Anything that can't be read is left out."""
