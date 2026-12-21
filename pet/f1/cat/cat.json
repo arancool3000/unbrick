@@ -1,0 +1,28 @@
+{
+ "facing": "right",
+ "size": [
+  360,
+  360
+ ],
+ "sets": {
+  "pop": {
+   "frames": 6,
+   "fps": 24,
+   "loop": false
+  },
+  "scrabble": {
+   "frames": 8,
+   "fps": 24,
+   "loop": true
+  },
+  "run": {
+   "frames": 8,
+   "fps": 20,
+   "loop": true
+  }
+ },
+ "feet": [
+  0.5215044617652893,
+  0.3478696644306183
+ ]
+}
