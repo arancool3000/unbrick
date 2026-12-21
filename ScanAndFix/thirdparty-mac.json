@@ -1,0 +1,386 @@
+{
+ "note": "Free Mac repair and diagnostic tools for Unbrick's Tool shop (thirdparty.py). Same schema as thirdparty.json, with 'needs' instead of 'pe'. manual:true = get it from 'page' yourself; builtin:true = already on every Mac.",
+ "tools": [
+  {
+   "id": "etrecheck",
+   "name": "EtreCheck",
+   "cat": "Slow / won't start / viruses",
+   "what": "Writes one plain report of everything wrong with a Mac: slow start-up items, adware, failing disk, old software.",
+   "how": [
+    "Open EtreCheck Pro and click Scan (the free report is enough).",
+    "Read the red and yellow lines first; each one says what to do."
+   ],
+   "url": "https://cdn.etrecheck.com/EtreCheckPro.zip",
+   "run": "EtreCheckPro.app",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "onyx",
+   "name": "OnyX",
+   "cat": "Slow / won't start / viruses",
+   "what": "Runs macOS's hidden maintenance jobs: rebuilds caches, Spotlight and Launch Services, checks the start-up disk.",
+   "how": [
+    "Open the OnyX disk image and drag OnyX into Applications (this build is for macOS 26; older Macs get theirs from the page).",
+    "Open it, type your password, go to Maintenance and click Run Tasks with the defaults.",
+    "Restart the Mac afterwards."
+   ],
+   "url": "https://www.titanium-software.fr/download/26/OnyX.dmg",
+   "page": "https://www.titanium-software.fr/en/onyx.html",
+   "run": "OnyX.dmg",
+   "needs": "macOS 26 (other versions on the page)"
+  },
+  {
+   "id": "appcleaner",
+   "name": "AppCleaner",
+   "cat": "Files",
+   "what": "Removes an app properly, with the settings and caches it leaves behind.",
+   "how": [
+    "Open AppCleaner and drag the app you want gone onto its window.",
+    "Leave every box ticked and click Remove."
+   ],
+   "url": "https://freemacsoft.net/downloads/AppCleaner_3.6.8.zip",
+   "run": "AppCleaner.app",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "pearcleaner",
+   "name": "Pearcleaner",
+   "cat": "Files",
+   "what": "Free open-source app remover that also finds files left behind by apps you already deleted.",
+   "how": [
+    "Open Pearcleaner, pick the app on the left and click Remove.",
+    "Use 'Orphaned files' to clear leftovers of apps deleted long ago."
+   ],
+   "github": "alienator88/Pearcleaner",
+   "asset": "^Pearcleaner\\.zip$",
+   "run": "Pearcleaner.app",
+   "needs": "macOS 13+"
+  },
+  {
+   "id": "knockknock",
+   "name": "KnockKnock (Objective-See)",
+   "cat": "Viruses",
+   "what": "Lists everything set to start by itself on the Mac, which is where Mac malware hides, and checks each against VirusTotal.",
+   "how": [
+    "Open KnockKnock and click Scan.",
+    "Anything flagged red by VirusTotal or unsigned is worth a closer look; search its name before deleting."
+   ],
+   "github": "objective-see/KnockKnock",
+   "asset": "\\.zip$",
+   "run": "KnockKnock.app",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "blockblock",
+   "name": "BlockBlock (Objective-See)",
+   "cat": "Viruses",
+   "what": "Watches the places malware uses to start itself and asks you before anything new is added.",
+   "how": [
+    "Open the BlockBlock installer and click Install.",
+    "When it pops up, click Block for anything you did not just install yourself."
+   ],
+   "github": "objective-see/BlockBlock",
+   "asset": "\\.zip$",
+   "run": "BlockBlock Installer.app",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "lulu",
+   "name": "LuLu (Objective-See)",
+   "cat": "Internet",
+   "what": "Free firewall that asks before an app connects to the internet, so spyware can't phone home quietly.",
+   "how": [
+    "Open the disk image and run the LuLu installer.",
+    "Allow the network extension in System Settings > Privacy & Security when asked."
+   ],
+   "github": "objective-see/LuLu",
+   "asset": "\\.dmg$",
+   "run": "LuLu.dmg",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "reikey",
+   "name": "ReiKey (Objective-See)",
+   "cat": "Viruses",
+   "what": "Finds keyloggers: anything quietly reading what you type.",
+   "how": [
+    "Download ReiKey from the page, open it and click Scan.",
+    "Anything you don't recognise: search its name, then remove the app it belongs to."
+   ],
+   "page": "https://objective-see.org/products/reikey.html",
+   "manual": true,
+   "run": "ReiKey.app",
+   "needs": "macOS 10.12+"
+  },
+  {
+   "id": "taskexplorer",
+   "name": "TaskExplorer (Objective-See)",
+   "cat": "Viruses",
+   "what": "Shows every running program with its signature and VirusTotal score, so an odd one stands out.",
+   "how": [
+    "Open TaskExplorer.",
+    "Sort by VirusTotal; anything flagged or unsigned that you don't know, search its name."
+   ],
+   "github": "objective-see/TaskExplorer",
+   "asset": "\\.zip$",
+   "run": "TaskExplorer.app",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "malwarebytes",
+   "name": "Malwarebytes for Mac",
+   "cat": "Viruses",
+   "what": "Finds and removes Mac adware and malware; the scan and clean-up are free.",
+   "how": [
+    "Download from the page, install, skip the trial and click Scan.",
+    "Quarantine everything it finds, then restart."
+   ],
+   "page": "https://www.malwarebytes.com/mac-download",
+   "manual": true,
+   "run": "Malwarebytes.app",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "coconutbattery",
+   "name": "coconutBattery",
+   "cat": "Hardware checks",
+   "what": "Shows the battery's real health: charge it can still hold, cycle count and age, for Mac, iPhone and iPad.",
+   "how": [
+    "Open coconutBattery; 'Design capacity' versus 'Full charge' is the health.",
+    "Under 80% or 1000 cycles: the battery is due for a replacement."
+   ],
+   "url": "https://coconut-flavour.com/downloads/coconutBattery_latest.zip",
+   "run": "coconutBattery.app",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "drivedx",
+   "name": "DriveDx (trial)",
+   "cat": "Disks & partitions",
+   "what": "Reads the disk's own health data (SMART) and says plainly if it is about to fail. Free trial.",
+   "how": [
+    "Download from the page and open DriveDx.",
+    "Red 'Failing' or yellow 'Warning': back up right away, then replace the disk."
+   ],
+   "page": "https://binaryfruit.com/drivedx",
+   "manual": true,
+   "run": "DriveDx.app",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "grandperspective",
+   "name": "GrandPerspective",
+   "cat": "Files",
+   "what": "Draws the disk as a map of blocks, so you see at once which files fill it.",
+   "how": [
+    "Get it from the page (free on SourceForge), open it and pick your disk.",
+    "The biggest blocks are the biggest files; hover to see the name."
+   ],
+   "page": "https://grandperspectiv.sourceforge.net/",
+   "manual": true,
+   "run": "GrandPerspective.app",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "omnidisksweeper",
+   "name": "OmniDiskSweeper",
+   "cat": "Files",
+   "what": "Lists folders biggest first so you can find what is filling the disk.",
+   "how": [
+    "Download from the page, open it and double-click your disk.",
+    "Delete only things you recognise; never system folders."
+   ],
+   "page": "https://www.omnigroup.com/more",
+   "manual": true,
+   "run": "OmniDiskSweeper.app",
+   "needs": "macOS 10.14+"
+  },
+  {
+   "id": "stats",
+   "name": "Stats",
+   "cat": "Hardware checks",
+   "what": "Shows CPU, memory, disk, temperature, fans and battery in the menu bar, to catch what makes a Mac slow or hot.",
+   "how": [
+    "Open the disk image, drag Stats into Applications and open it.",
+    "Click the menu-bar icons; a process stuck at 100% CPU is your culprit."
+   ],
+   "github": "exelban/stats",
+   "asset": "^Stats\\.dmg$",
+   "run": "Stats.dmg",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "keka",
+   "name": "Keka",
+   "cat": "Files",
+   "what": "Opens and makes zip, 7z, rar and other archives.",
+   "how": [
+    "Open the disk image and drag Keka into Applications.",
+    "Drop an archive onto Keka to unpack it."
+   ],
+   "github": "aonez/Keka",
+   "asset": "^Keka-[0-9.]+\\.dmg$",
+   "run": "Keka.dmg",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "theunarchiver",
+   "name": "The Unarchiver",
+   "cat": "Files",
+   "what": "Opens almost any archive (rar, 7z, old StuffIt, exe installers) that the Mac can't.",
+   "how": [
+    "Open the disk image and drag The Unarchiver into Applications.",
+    "Right-click an archive > Open With > The Unarchiver."
+   ],
+   "url": "https://dl.devmate.com/com.macpaw.site.theunarchiver/TheUnarchiver.dmg",
+   "run": "TheUnarchiver.dmg",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "diskutility",
+   "name": "Disk Utility (built in)",
+   "cat": "Disks & partitions",
+   "what": "Apple's own disk tool, already on every Mac: First Aid repairs the disk, Erase wipes it, Restore copies one disk to another.",
+   "how": [
+    "Open Applications > Utilities > Disk Utility (or from Recovery: hold Power on Apple silicon, Cmd+R on Intel).",
+    "View > Show All Devices, pick the top-most disk, click First Aid, then each volume under it.",
+    "Erase only after your files are safe: it deletes everything."
+   ],
+   "page": "https://support.apple.com/guide/disk-utility/welcome/mac",
+   "manual": true,
+   "builtin": true,
+   "run": "/System/Applications/Utilities/Disk Utility.app",
+   "needs": "any macOS"
+  },
+  {
+   "id": "testdisk-mac",
+   "name": "TestDisk & PhotoRec (Mac)",
+   "cat": "Get files back",
+   "what": "Finds lost partitions (TestDisk) and digs deleted photos and documents out of a disk or memory card (PhotoRec).",
+   "how": [
+    "Easiest: in Terminal run  brew install testdisk  (or get the Mac build from the page).",
+    "Run  sudo photorec  and pick the disk, then the partition, then Search.",
+    "Save recovered files to a DIFFERENT drive, never the one you are recovering."
+   ],
+   "page": "https://www.cgsecurity.org/wiki/TestDisk_Download",
+   "manual": true,
+   "run": "photorec",
+   "needs": "macOS 10.13+"
+  },
+  {
+   "id": "smartmontools",
+   "name": "smartmontools (smartctl)",
+   "cat": "Disks & partitions",
+   "what": "Reads the disk's SMART health and runs the disk's own self-test from Terminal.",
+   "how": [
+    "In Terminal: brew install smartmontools",
+    "diskutil list   (find the disk, e.g. disk0)",
+    "smartctl -a disk0   then  smartctl -t short disk0  and read the result after 2 minutes."
+   ],
+   "page": "https://www.smartmontools.org/wiki/Download",
+   "manual": true,
+   "run": "smartctl",
+   "needs": "macOS 10.13+ with Homebrew"
+  },
+  {
+   "id": "configurator",
+   "name": "Apple Configurator",
+   "cat": "Backup & boot",
+   "what": "Revives or restores an Apple silicon or T2 Mac that won't start, from a second Mac over USB-C (DFU mode).",
+   "how": [
+    "Install Apple Configurator on a second, working Mac from the App Store.",
+    "Connect the two Macs with a USB-C cable and put the broken Mac into DFU mode (see Apple's guide on the page).",
+    "Right-click the Mac in Configurator > Advanced > Revive Device (keeps files); Restore only if Revive fails (erases)."
+   ],
+   "page": "https://support.apple.com/guide/apple-configurator-mac/revive-or-restore-a-mac-with-apple-silicon-apdd5f3c75ad/mac",
+   "manual": true,
+   "run": "Apple Configurator.app",
+   "needs": "macOS 13+ (on the working Mac)"
+  },
+  {
+   "id": "mist",
+   "name": "Mist",
+   "cat": "Before you reinstall",
+   "what": "Downloads any macOS installer or firmware straight from Apple, to make a USB installer or reinstall an older version.",
+   "how": [
+    "Install the package, open Mist and pick the macOS version you need.",
+    "Export it as an Installer app, then use 'createinstallmedia' (Mist shows the command) to make a USB installer."
+   ],
+   "github": "ninxsoft/Mist",
+   "asset": "\\.pkg$",
+   "run": "Mist.pkg",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "oclp",
+   "name": "OpenCore Legacy Patcher",
+   "cat": "Before you reinstall",
+   "what": "Lets old, unsupported Macs (about 2008-2017) run a current macOS safely, often fixing slow or abandoned Macs.",
+   "how": [
+    "Read the supported-models list on the page first.",
+    "Install the package, open OpenCore-Patcher, 'Build and Install OpenCore', then 'Create macOS Installer'.",
+    "After installing macOS, run 'Post-Install Root Patch' for graphics and Wi-Fi."
+   ],
+   "github": "dortania/OpenCore-Legacy-Patcher",
+   "asset": "^OpenCore-Patcher\\.pkg$",
+   "page": "https://dortania.github.io/OpenCore-Legacy-Patcher/",
+   "run": "OpenCore-Patcher.pkg",
+   "needs": "an old Intel Mac (large download, ~700 MB)"
+  },
+  {
+   "id": "rectangle",
+   "name": "Rectangle",
+   "cat": "Accessibility",
+   "what": "Snaps windows to halves and corners with keys, and rescues windows stuck off-screen.",
+   "how": [
+    "Open the disk image, drag Rectangle into Applications, allow it under Accessibility.",
+    "Ctrl+Option+Return makes the front window fill the screen, bringing a lost window back."
+   ],
+   "github": "rxhanson/Rectangle",
+   "asset": "^Rectangle[0-9.]+\\.dmg$",
+   "run": "Rectangle.dmg",
+   "needs": "macOS 10.15+"
+  },
+  {
+   "id": "latest",
+   "name": "Latest",
+   "cat": "Before you reinstall",
+   "what": "Shows which of your apps have updates waiting, App Store and others, in one list.",
+   "how": [
+    "Open the disk image, drag Latest into Applications, open it and click Update All."
+   ],
+   "github": "mangerlahn/Latest",
+   "asset": "\\.dmg$",
+   "run": "Latest.dmg",
+   "needs": "macOS 11+"
+  },
+  {
+   "id": "iina",
+   "name": "IINA",
+   "cat": "Documents & media",
+   "what": "Modern video player that plays nearly every video and audio file the Mac won't.",
+   "how": [
+    "Open the disk image and drag IINA into Applications.",
+    "Right-click a video > Open With > IINA."
+   ],
+   "github": "iina/iina",
+   "asset": "\\.dmg$",
+   "run": "IINA.dmg",
+   "needs": "macOS 10.15+ (~110 MB)"
+  },
+  {
+   "id": "vlc",
+   "name": "VLC",
+   "cat": "Documents & media",
+   "what": "Plays every video, audio file and DVD, including damaged ones.",
+   "how": [
+    "Download the Mac version from the page (Apple silicon or Intel), drag VLC into Applications.",
+    "Right-click a video > Open With > VLC."
+   ],
+   "page": "https://www.videolan.org/vlc/download-macosx.html",
+   "manual": true,
+   "run": "VLC.app",
+   "needs": "macOS 10.13+"
+  }
+ ]
+}

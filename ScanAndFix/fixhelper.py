@@ -77,6 +77,29 @@ def load():
     return docs
 
 
+def load_tools():
+    """Unbrick's own tools (the cards in gui.html) and the third-party tools (thirdparty.json), as searchable docs,
+    so "I want to ..." finds the tool to use as well as the guide."""
+    here = os.path.dirname(os.path.abspath(__file__)); out = []
+    try:
+        html_ = open(os.path.join(here, "gui.html"), encoding="utf-8", errors="replace").read()
+        for tid, name, desc in re.findall(r"\[\s*'([a-z0-9_]+)'\s*,\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'", html_):
+            name, desc = name.replace("\\'", "'"), desc.replace("\\'", "'")
+            out.append({"id": tid, "title": name, "os": "Both", "kind": "Unbrick", "text": desc,
+                        "bag": [stem(w) for w in toks(name) * 3 + toks(desc)]})
+    except OSError: pass
+    for fname, os_ in (("thirdparty.json", "Windows"), ("thirdparty-mac.json", "Mac"), ("thirdparty-linux.json", "Linux")):
+      try:
+        for t in json.load(open(os.path.join(here, fname)))["tools"]:
+            body = t.get("what", "") + " " + " ".join(t.get("how", []))
+            out.append({"id": t["id"], "title": t["name"], "os": os_, "kind": "Third-party", "cat": t.get("cat", ""),
+                        "text": body, "how": t.get("how", []), "pe": t.get("pe"), "manual": t.get("manual"), "page": t.get("page"),
+                        "needs": t.get("needs"), "apt": t.get("apt"), "builtin": t.get("builtin"),
+                        "bag": [stem(w) for w in toks(t["name"] + " " + t.get("cat", "")) * 3 + toks(body)]})
+      except (OSError, ValueError, KeyError): pass
+    return out
+
+
 def rank(query, docs, os_hint=None):
     q = toks(query)
     expanded = q + [w for t in q for w in SYN.get(t, "").split()]
@@ -203,6 +226,21 @@ def main(argv):
     if len(ranked) > 1:
         print("Also possibly: " + "; ".join(f"{d['title']} ({d['id']})" for _, d in ranked[1:4]))
     print(f"\nThis computer: {info['os']} {info['version']}, {info.get('free_gb', '?')} GB free, up {info.get('uptime_days', '?')} days")
+    tools = rank(question, load_tools(), hint)
+    top_s = tools[0][0] if tools else 0
+    good = [(sc, d) for sc, d in tools if sc >= max(1.0, top_s * 0.55)][:5]
+    if good:
+        print("\nTools for this:")
+        for sc, d in good:
+            if d["kind"] == "Unbrick":
+                print(f"  * {d['title']}  (Unbrick: Start Unbrick > More > {d['title']})\n      {d['text'][:180]}")
+            else:
+                if d["os"] == "Mac": where = "Mac, " + ("already on the Mac" if d.get("builtin") else f"Tool shop: thirdparty.py fetch {d['id']}")
+                elif d["os"] == "Linux": where = f"Linux: sudo apt install {d['apt']}" if d.get("apt") else "Linux"
+                else: where = "Windows boot menu: T" + ("" if d.get("pe") else ", or run inside Windows")
+                if d.get("manual") and not d.get("builtin") and not d.get("apt"): where = f"{d['os']}, download from {d.get('page')}"
+                print(f"  * {d['title']}  (third-party, {where})\n      {d['text'][:180]}")
+                for h in d.get("how", [])[:2]: print(f"      - {h}")
     if use_ai:
         key = api_key()
         if not key:

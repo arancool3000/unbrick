@@ -1,0 +1,231 @@
+{
+ "note": "Linux repair tools for the rescue Linux or a Linux PC. 'apt' is the package(s) to install; 'how' gives the exact commands. Same schema as thirdparty.json, with 'needs' instead of 'pe'.",
+ "tools": [
+  {
+   "id": "gparted",
+   "name": "GParted",
+   "cat": "Disks & partitions",
+   "what": "Graphical partition editor: resize, move, create, delete and check partitions.",
+   "how": [
+    "sudo apt install gparted",
+    "sudo gparted",
+    "Pick the disk top-right; Partition > Check runs a file-system check. Back up before resizing."
+   ],
+   "apt": "gparted",
+   "run": "gparted",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "ddrescue",
+   "name": "GNU ddrescue",
+   "cat": "Get files back",
+   "what": "Copies a dying disk to an image or another disk, grabbing the good parts first and retrying bad spots last.",
+   "how": [
+    "sudo apt install gddrescue",
+    "sudo ddrescue -n /dev/sdX disk.img disk.map   (first quick pass; sdX = the failing disk)",
+    "sudo ddrescue -r3 /dev/sdX disk.img disk.map   (retry bad spots), then recover from disk.img"
+   ],
+   "apt": "gddrescue",
+   "run": "ddrescue",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "testdisk",
+   "name": "TestDisk & PhotoRec",
+   "cat": "Get files back",
+   "what": "Finds lost partitions and digs deleted files out of disks and memory cards.",
+   "how": [
+    "sudo apt install testdisk",
+    "sudo photorec   (deleted files)  or  sudo testdisk   (lost partition)",
+    "Save recovered files to a different drive."
+   ],
+   "apt": "testdisk",
+   "run": "photorec",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "smartctl",
+   "name": "smartmontools (smartctl)",
+   "cat": "Disks & partitions",
+   "what": "Reads the disk's SMART health and runs its built-in self-test.",
+   "how": [
+    "sudo apt install smartmontools",
+    "sudo smartctl -H -A /dev/sdX   (PASSED/FAILED and reallocated sectors)",
+    "sudo smartctl -t long /dev/sdX, then smartctl -a /dev/sdX when it says it's done"
+   ],
+   "apt": "smartmontools",
+   "run": "smartctl",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "clonezilla",
+   "name": "Clonezilla",
+   "cat": "Backup & boot",
+   "what": "Clones a whole disk to another disk or to an image file, to upgrade a disk or keep a full backup.",
+   "how": [
+    "sudo apt install clonezilla   (or boot the Clonezilla Live ISO from the page)",
+    "sudo clonezilla, then device-image (backup to a file) or device-device (copy disk to disk)",
+    "Check the target disk twice: it is overwritten."
+   ],
+   "apt": "clonezilla",
+   "page": "https://clonezilla.org/downloads.php",
+   "run": "clonezilla",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "rescuezilla",
+   "name": "Rescuezilla",
+   "cat": "Backup & boot",
+   "what": "Point-and-click Clonezilla: back up, restore and clone disks from a live USB, no commands.",
+   "how": [
+    "Download the ISO from the page and write it to a USB stick (Unbrick or balenaEtcher).",
+    "Boot from it and pick Backup, Restore or Clone."
+   ],
+   "apt": "",
+   "page": "https://rescuezilla.com/download",
+   "manual": true,
+   "run": "rescuezilla",
+   "needs": "a spare USB stick (it is a live system)"
+  },
+  {
+   "id": "stress-ng",
+   "name": "stress-ng",
+   "cat": "Hardware checks",
+   "what": "Loads the CPU, memory and disk hard to reproduce crashes, overheating and freezes.",
+   "how": [
+    "sudo apt install stress-ng lm-sensors",
+    "stress-ng --cpu 0 --vm 2 --vm-bytes 75% --timeout 10m --metrics-brief",
+    "Watch temperatures with  sensors ; a crash or shutdown means cooling or power trouble."
+   ],
+   "apt": "stress-ng",
+   "run": "stress-ng",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "memtester",
+   "name": "memtester",
+   "cat": "Hardware checks",
+   "what": "Tests RAM from inside Linux for faulty memory (for a full test, boot MemTest86+ from the stick).",
+   "how": [
+    "sudo apt install memtester",
+    "sudo memtester 2G 3   (test 2 GB three times; leave room for the system)",
+    "Any FAILURE line means bad RAM: reseat or replace the sticks."
+   ],
+   "apt": "memtester",
+   "run": "memtester",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "nwipe",
+   "name": "nwipe",
+   "cat": "Disks & partitions",
+   "what": "Securely wipes whole disks before you sell or give away a computer.",
+   "how": [
+    "sudo apt install nwipe",
+    "sudo nwipe   then Space to pick the disk, S to start",
+    "This destroys EVERYTHING on the picked disk. Check the model and size twice."
+   ],
+   "apt": "nwipe",
+   "run": "nwipe",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "hdparm",
+   "name": "hdparm",
+   "cat": "Disks & partitions",
+   "what": "Reads disk details, measures speed and can run an SSD's built-in secure erase.",
+   "how": [
+    "sudo apt install hdparm",
+    "sudo hdparm -I /dev/sdX   (model, features, 'frozen' state)",
+    "sudo hdparm -tT /dev/sdX   (read speed; far below normal points to a failing disk or cable)"
+   ],
+   "apt": "hdparm",
+   "run": "hdparm",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "f3",
+   "name": "f3 (Fight Flash Fraud)",
+   "cat": "Devices",
+   "what": "Finds fake-capacity USB sticks and memory cards that claim more space than they have and lose your files.",
+   "how": [
+    "sudo apt install f3",
+    "f3write /media/$USER/CARD  then  f3read /media/$USER/CARD   (fills and checks the card)",
+    "For an empty card, faster: sudo f3probe --destructive --time-ops /dev/sdX"
+   ],
+   "apt": "f3",
+   "run": "f3write",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "nvme-cli",
+   "name": "nvme-cli",
+   "cat": "Disks & partitions",
+   "what": "Reads an NVMe SSD's health: wear, spare blocks, errors and temperature.",
+   "how": [
+    "sudo apt install nvme-cli",
+    "sudo nvme list",
+    "sudo nvme smart-log /dev/nvme0   (percentage_used near 100% or critical_warning not 0 = replace)"
+   ],
+   "apt": "nvme-cli",
+   "run": "nvme",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "ntfs-3g",
+   "name": "ntfs-3g / ntfsfix",
+   "cat": "Disks & partitions",
+   "what": "Reads and writes Windows (NTFS) disks and clears the 'dirty' flag that stops a Windows disk mounting.",
+   "how": [
+    "sudo apt install ntfs-3g",
+    "sudo ntfsfix -d /dev/sdX1   (only clears simple errors; run chkdsk /f in Windows for a full repair)"
+   ],
+   "apt": "ntfs-3g",
+   "run": "ntfsfix",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "boot-repair",
+   "name": "Boot-Repair",
+   "cat": "Backup & boot",
+   "what": "Repairs GRUB and UEFI boot problems in one click, for Linux or dual-boot PCs that stopped starting.",
+   "how": [
+    "sudo add-apt-repository ppa:yannubuntu/boot-repair && sudo apt update   (Ubuntu)",
+    "sudo apt install boot-repair",
+    "boot-repair, then 'Recommended repair'"
+   ],
+   "apt": "boot-repair",
+   "page": "https://sourceforge.net/p/boot-repair/home/Home/",
+   "run": "boot-repair",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "timeshift",
+   "name": "Timeshift",
+   "cat": "Backup & boot",
+   "what": "System restore for Linux: takes snapshots so a bad update can be undone.",
+   "how": [
+    "sudo apt install timeshift",
+    "sudo timeshift --create --comments 'before fixing'",
+    "sudo timeshift --restore to go back"
+   ],
+   "apt": "timeshift",
+   "run": "timeshift",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  },
+  {
+   "id": "lshw",
+   "name": "lshw / inxi",
+   "cat": "Hardware checks",
+   "what": "Lists every part in the computer (CPU, RAM, disks, graphics, Wi-Fi) to find drivers or spot a dead part.",
+   "how": [
+    "sudo apt install lshw inxi",
+    "inxi -Fxz   (readable summary)",
+    "sudo lshw -short   (every device; 'UNCLAIMED' means no driver)"
+   ],
+   "apt": "lshw inxi",
+   "run": "inxi",
+   "needs": "Debian/Ubuntu (apt); also in the rescue Linux"
+  }
+ ]
+}
