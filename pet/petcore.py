@@ -220,3 +220,8 @@ try:                                    # the quadruped motion system (motion.py
     if os.environ.get("STASH_QUAD", "1") == "1" and _motion.available(): Walker = _motion.Walker   # the scenes need its API
 except Exception as _ex:
     print("motion.py unavailable, using the old walker:", _ex)
+try:                                    # real rendered performances (seqpet.py + frames4/), like the F1 scene: the default
+    import seqpet as _seqpet
+    if os.environ.get("STASH_WALKER", "seq") == "seq" and _seqpet.available(): Walker = _seqpet.Performer
+except Exception as _ex:
+    print("seqpet.py unavailable:", _ex)

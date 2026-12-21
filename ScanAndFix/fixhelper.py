@@ -65,9 +65,10 @@ def stem(w):
 def load():
     docs = []
     for f in sorted(os.listdir(GUIDES)) if os.path.isdir(GUIDES) else []:
-        if not f.endswith(".md"):
+        if not f.endswith(".md") or f.startswith("."):
             continue
-        text = open(os.path.join(GUIDES, f), encoding="utf-8").read()
+        try: text = open(os.path.join(GUIDES, f), encoding="utf-8", errors="replace").read()
+        except OSError: continue
         meta = dict(re.findall(r"^(keywords|os|tool): (.*)$", text, re.M))
         title = text.splitlines()[0].lstrip("# ").strip()
         # title and keywords count 3x; body once
