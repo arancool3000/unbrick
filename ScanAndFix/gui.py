@@ -21,6 +21,13 @@ def _find_stick():
         if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
         if os.path.isdir(os.path.join(p, "System files", "ScanAndFix")): return os.path.join(p, "System files")
         p = os.path.dirname(p)
+    # installed in Applications / Program Files: use whichever Unbrick drive is plugged in
+    import glob, string
+    roots = (glob.glob("/Volumes/*") + glob.glob("/media/*/*") + glob.glob("/run/media/*/*") +
+             [f"{d}:\\" for d in string.ascii_uppercase if os.name == "nt"])
+    for r in roots:
+        for c in (os.path.join(r, "System files"), r):
+            if os.path.isfile(os.path.join(c, "ScanAndFix", "gui.html")): return c
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")
 TOKEN = os.environ.get("UNBRICK_TOKEN") or secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
@@ -750,7 +757,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def _get(self):
         u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
         if qs.get("t") != TOKEN: self.send_error(403); return
-        if u.path == "/":
+        if u.path == "/" and not os.path.isfile(os.path.join(HERE, "gui.html")):
+            self.ok('<!doctype html><meta charset="utf-8"><body style="font:16px -apple-system,Segoe UI,sans-serif;display:grid;place-items:center;height:90vh;text-align:center">'
+                    '<div><h2>Plug in your Unbrick stick</h2><p>The app runs the tools on the stick. Plug it in, then close and reopen Unbrick.</p></div>', "text/html; charset=utf-8")
+        elif u.path == "/":
             html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             html = html.replace("__RESCUE__", "1" if RESCUE else "")
             self.ok(html, "text/html; charset=utf-8")
