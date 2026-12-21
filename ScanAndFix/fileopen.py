@@ -411,6 +411,11 @@ def broken_check(path):
 REPAIRABLE = {"docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "zip", "7z", "rar", "pdf", "jpg", "png", "mp4", "mov", "m4a", "mp3", "wav", "sqlite", "3gp"}
 SAFE_TEXT_EXTS = set(K["txt"][1]) | {"xml", "html", "htm", "json", "svg", "gcode", "obj", "dxf", "stl", "step", "stp", "eml", "rtf"}
 
+BINARY_EXTS = {e for k, v in K.items() if v[2] not in ("text", "program") and k not in ("xml", "json", "html", "svg", "gcode", "obj", "dxf", "step", "eml", "stl") for e in v[1]}
+EXTRA_OK = {"docx": ("docm", "dotx", "dotm"), "xlsx": ("xlsm", "xltx", "xltm", "xlsb"), "pptx": ("pptm", "potx", "ppsx"),
+            "doc": ("dot",), "xls": ("xlt",), "ppt": ("pps", "pot"), "odt": ("ott",), "ods": ("ots",), "zip": ("xps", "oxps", "sketch", "kra", "ora", "cbz"),
+            "pdf": ("ai",), "tif": ("tif", "tiff"), "rar": ("cbr",), "7z": ("cb7",), "ttf": ("ttf", "dfont"), "jpg": ("thm",)}
+
 def doctor(path, stats):
     name = os.path.basename(path); stem, dot, ext = name.rpartition(".")
     if not dot or not stem: stem, ext = name, ""
@@ -432,7 +437,9 @@ def doctor(path, stats):
     desc, exts, cat = K[kind]
     say("  1 identify  what it really is: %s (read from the contents, not the name)." % desc)
     # step 2: name
-    right = ext in exts or (kind == "txt" and ext in SAFE_TEXT_EXTS) or (kind in ("elf", "macho") and ext == "") \
+    textish = kind in ("txt", "xml", "json", "html", "svg", "gcode", "obj", "dxf", "step", "eml") and ext not in BINARY_EXTS
+    program = kind in ("elf", "macho", "exe") and ext not in BINARY_EXTS
+    right = ext in exts or textish or program or ext in EXTRA_OK.get(kind, ()) or (kind == "txt" and ext in SAFE_TEXT_EXTS) or (kind in ("elf", "macho") and ext == "") \
         or (kind == "zip" and ext in ("cbz", "kmz", "xpi", "whl", "nupkg", "vsix", "ipa", "aab", "xapk")) \
         or (kind == "xml" and ext in SAFE_TEXT_EXTS) or (kind == "ole" and ext in ("doc", "xls", "ppt", "msg", "pub", "vsd", "msi")) \
         or (kind in ("exe",) and ext in ("sys", "scr", "cpl", "ocx", "efi", "com")) or (kind == "mp4" and ext in ("mov", "m4a", "m4v", "3gp")) \
@@ -480,7 +487,8 @@ def doctor(path, stats):
     # step 5: damage
     if kind in REPAIRABLE:
         st, msg = broken_check(path)
-        if st and st != "fine":
+        if st and st not in ("fine", "damaged", "repaired", "partial", "failed", "empty"): say("  5 damage    " + msg)
+        elif st and st != "fine":
             say("  5 damage    " + msg + ("" if st not in ("repaired", "partial") else " (repaired copy saved; undo with: Repair broken files > Undo)")); stats["damaged"] += 1
         elif st == "fine": say("  5 damage    the inside checks out: not damaged.")
 
