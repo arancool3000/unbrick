@@ -35,6 +35,10 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .ask{margin-left:auto;max-width:82%;background:var(--soft);border-radius:16px;padding:9px 14px;margin-bottom:16px;width:fit-content}
 .ev{color:var(--ink3);font-size:13.5px;padding:2px 0}.ev b{color:var(--ink2);font-weight:500}
 .popx{position:fixed;z-index:60;width:260px;background:#fff;color:#222;border:1px solid #d33;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:13px system-ui;overflow:hidden}.popx b.t{display:block;background:#d33;color:#fff;padding:6px 10px;font-size:12px}.popx p{margin:0;padding:10px}
+.kickstage{position:fixed;inset:0;pointer-events:none;z-index:70;overflow:hidden}
+.kwifi{position:absolute;right:90px;top:70px;width:64px;height:64px;transition:none}
+.kstash{position:absolute;left:-90px;top:52px;width:84px;height:96px}
+.kcap{position:absolute;right:40px;top:150px;font:600 14px system-ui;color:var(--ink);background:var(--bg);padding:6px 10px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.15);opacity:0;transition:opacity .4s}
 .unscr{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink2);padding:4px 0}.unscr .g{color:var(--del)}.unscr .r{color:var(--add)}.unscr.gone{text-decoration:line-through;opacity:.55;transition:opacity 1.2s}
 .ev .ok{color:var(--add)}.ev .no{color:var(--del)}.ev .wa{color:var(--warn)}
 .ev.now b::after{content:"\2026"}
@@ -387,6 +391,7 @@ function line(t){
   const add=(cls,txt,k)=>{tally[k]++; ev(`<span class="${cls}">${esc(txt)}</span>`);};
   if(/locked in quarantine|quarantined/i.test(s)) popDrop(2);
   else if((m=s.match(/(\d+) (website|site)\(s\).*notifications/i))) popDrop(+m[1]);
+  if(/(LOCKDOWN|network (was )?(cut|switched off|turned off|blocked)|internet (cut|blocked)|cut the network)/i.test(s)) kickWifi();
   if((m=s.match(/^unlocked '(.+?)'/))){ tally.fixed++; fileBack(m[1]); return; }
   if((m=s.match(/^ransom note '(.+?)' removed/))){ tally.fixed++; noteGone(m[1]); return; }
   if(/FOUND:/.test(s)) add('no',s.replace(/^FOUND:\s*/,'Flagged '),'found');
@@ -629,6 +634,26 @@ function popDrop(n){ n=Math.max(1,Math.min(6,n)); const pops=[];
     p.style.transformOrigin=(Math.random()<.5?'left':'right')+' top';
     (function fall(){ v+=1.1; y+=v; a+=spin; p.style.transform=`translateY(${y}px) rotate(${Math.max(-75,Math.min(75,a))}deg)`;
       if(r.top+y<innerHeight+200) requestAnimationFrame(fall); else p.remove(); })(); }, k*450)), 900); }
+
+
+// ---- network cut: Stash walks over and boots the Wi-Fi icon off the screen ----
+const WIFI_SVG='<svg viewBox="0 0 64 64"><g fill="none" stroke="#2f6fde" stroke-width="6" stroke-linecap="round"><path d="M8 26a34 34 0 0 1 48 0"/><path d="M17 35a21 21 0 0 1 30 0"/><path d="M26 44a8 8 0 0 1 12 0"/></g><circle cx="32" cy="52" r="5" fill="#2f6fde"/></svg>';
+const STASH_SVG=(leg)=>`<svg viewBox="0 0 84 96"><ellipse cx="42" cy="50" rx="30" ry="32" fill="#8a6a4a"/><ellipse cx="42" cy="56" rx="18" ry="20" fill="#c9a77d"/>
+ <circle cx="31" cy="40" r="7" fill="#fff"/><circle cx="53" cy="40" r="7" fill="#fff"/><circle cx="33" cy="41" r="3.5" fill="#222"/><circle cx="55" cy="41" r="3.5" fill="#222"/>
+ <path d="M34 58q8 7 16 0" stroke="#3a2a1a" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M18 22l-6-14 14 8zM66 22l6-14-14 8z" fill="#8a6a4a"/>
+ <rect x="26" y="78" width="10" height="16" rx="5" fill="#6b5038" transform="rotate(${leg?-10:8} 31 80)"/><rect x="48" y="78" width="10" height="16" rx="5" fill="#6b5038" transform="rotate(${leg===2?-60:(leg?10:-8)} 53 80)"/></svg>`;
+let kicking=false;
+function kickWifi(caption){ if(kicking) return; kicking=true;
+  const st=el('div','kickstage'), w=el('div','kwifi'), s=el('div','kstash'), c=el('div','kcap', caption||'Network off: nothing leaves this computer.');
+  w.innerHTML=WIFI_SVG; s.innerHTML=STASH_SVG(0); st.append(w,s,c); document.body.append(st);
+  const W=innerWidth, target=W-90-64-70; let x=-90, t0=performance.now(), phase=0, step=0;
+  (function walk(t){ if(phase===0){ x+=4.2; s.style.left=x+'px'; if(++step%8===0) s.innerHTML=STASH_SVG((step/8)%2?1:0); s.style.top=(52+((step/4)%2?-3:0))+'px';
+      if(x>=target){ phase=1; t0=t; s.innerHTML=STASH_SVG(2); } requestAnimationFrame(walk); return; }
+    if(phase===1){ const k=(t-t0)/900, vx=14, vy=-9+k*24, rot=k*720;   // the icon flies off, spinning
+      w.style.transform=`translate(${vx*k*60}px,${(vy*k*60)}px) rotate(${rot}deg)`; w.style.opacity=String(Math.max(0,1-k));
+      if(k>=.15&&s.innerHTML.indexOf('-60')>0) s.innerHTML=STASH_SVG(0);
+      if(k<1) { requestAnimationFrame(walk); return; } phase=2; c.style.opacity='1'; voice(PICK(['And stay out.','Nothing leaves this computer now.','No internet for you, villain.']));
+      setTimeout(()=>{ st.style.transition='opacity .6s'; st.style.opacity='0'; setTimeout(()=>{ st.remove(); kicking=false; },700); },2600); } })(performance.now()); }
 
 // ---- unlocking: the scrambled name turns back into the real one, then the file flies back in, block by block ----
 const GLYPH='\u2593\u2592\u2591#%&@$?!*+=<>/\\|{}[]~^';
