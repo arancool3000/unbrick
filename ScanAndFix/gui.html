@@ -276,6 +276,8 @@ h1 .tag{margin-left:8px}
       <h2>When Unbrick opens</h2>
       <div class="tool" data-need="live"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
+      <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Desktop animations</b><button class="sw" id="swscenes" role="switch" aria-checked="true" aria-label="Desktop animations" onclick="saveSetting('desktop_animations',!SET.desktop_animations)"><i></i></button></div>
+        <p>Stash also plays the good moments on your real desktop: recovered files rebuilding, unlocked names unscrambling, fake pop-ups falling away. Only pictures; nothing is changed.</p></div>
       <h2>This stick</h2>
       <div class="tool" data-need="selfcheck"><div class="h"><b>Check the stick</b><button class="pill" onclick="go('selfcheck',{what:'verify'})">Verify</button><button class="pill" onclick="go('selfcheck',{what:'update'})">Update</button></div>
         <p>Verify makes sure the stick's own tools are complete and undamaged. Update brings them up to date.</p></div>
@@ -307,6 +309,7 @@ window.addEventListener('error',e=>{ e.preventDefault(); soft(); });
 window.addEventListener('unhandledrejection',e=>{ e.preventDefault(); soft(); });
 
 document.querySelectorAll(OS==='Windows'?'.nix-only':'.win-only').forEach(e=>e.classList.add('hide'));
+if(OS!=='Darwin') document.querySelectorAll('.mac-only').forEach(e=>e.classList.add('hide'));
 // the stick's own rescue system: this screen is the whole computer, so it offers Wi-Fi, restart and switch off
 const RESCUE='__RESCUE__'==='1';
 document.querySelectorAll(RESCUE?'.not-rescue':'.rescue-only').forEach(e=>e.classList.add('hide'));
@@ -520,9 +523,9 @@ function expertUnlock(){ if(!v('denc')){ startFeed('decrypt',{}); say('Fill in t
   go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')}); }
 
 // ---- Settings (kept in settings.json on the stick) ----
-let SET={live_at_startup:false,server_mode:false}, CAN={}, pendingLive=false;
+let SET={live_at_startup:false,server_mode:false,desktop_animations:true}, CAN={}, pendingLive=false;
 function setSw(id,on){ const s=q('#'+id); if(s) s.setAttribute('aria-checked',on?'true':'false'); }
-function drawSettings(){ setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); }
+function drawSettings(){ setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); setSw('swscenes',SET.desktop_animations); }
 async function loadSettings(){ const r=await api('/settings'); if(r&&r.settings){ SET=r.settings; CAN=r.can||{}; } drawSettings(); applyCan(); return r; }
 async function saveSetting(k,val){ const r=await api('/settings',{[k]:val});
   if(r&&r.settings){ SET=r.settings; drawSettings(); q('#setnote').textContent='Saved on the stick.'; return true; }

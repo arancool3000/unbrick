@@ -9,24 +9,18 @@
 --demo switches Wi-Fi back on after a few seconds. Needs Accessibility (to find the icon) and Screen Recording (for
 the exact copy; without it a system Wi-Fi symbol is used) for the app that runs it.
 """
-import os, subprocess, sys, math
+import os, subprocess, sys, random
 import objc
-from AppKit import (NSApplication, NSApp, NSWindow, NSImageView, NSImage, NSColor, NSScreen, NSWorkspace, NSMakeRect,
-                    NSBackingStoreBuffered, NSWindowStyleMaskBorderless, NSImageScaleProportionallyUpOrDown,
-                    NSApplicationActivationPolicyAccessory, NSWindowCollectionBehaviorCanJoinAllSpaces,
-                    NSWindowCollectionBehaviorStationary)
+from AppKit import (NSApplication, NSApp, NSImageView, NSImage, NSWorkspace, NSMakeRect, NSApplicationActivationPolicyAccessory)
 from Foundation import NSObject, NSTimer
 import Quartz
 from ApplicationServices import (AXUIElementCreateApplication, AXUIElementCopyAttributeValue, AXUIElementSetAttributeValue,
                                  AXIsProcessTrustedWithOptions, AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from petcore import Frames, Stash, overlay, screen, run_script
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-FR = next((a for a in sys.argv[1:] if not a.startswith("--")), os.path.join(HERE, "frames"))
+FR = next((a for a in sys.argv[1:] if not a.startswith("--")), None)
 DEMO = "--demo" in sys.argv
-img = lambda n: NSImage.alloc().initWithContentsOfFile_(os.path.join(FR, n + ".png"))
-WALK = [img(f"walk{i}") for i in range(8)]; KICK = [img(f"kick{i}") for i in range(8)]
-import json
-FOOT = json.load(open(os.path.join(FR, "foot.json")))   # foot tip per frame, 0..1 of the frame, origin bottom-left
 
 def ax(el, attr):
     err, v = AXUIElementCopyAttributeValue(el, attr, None); return v if err == 0 else None
@@ -59,13 +53,6 @@ def wifi_device():
                 if l.startswith("Device: "): return l[8:].strip()
     return "en0"
 
-def overlay(frame, view):
-    w = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(frame, NSWindowStyleMaskBorderless, NSBackingStoreBuffered, False)
-    w.setOpaque_(False); w.setBackgroundColor_(NSColor.clearColor()); w.setHasShadow_(False); w.setIgnoresMouseEvents_(True)
-    w.setLevel_(Quartz.CGWindowLevelForKey(Quartz.kCGMainMenuWindowLevelKey) + 2)
-    w.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary)
-    w.setContentView_(view); w.orderFrontRegardless(); return w
-
 class Pet(NSObject):
     @objc.python_method
     def start(self):
@@ -76,7 +63,7 @@ class Pet(NSObject):
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1.2, self, "begin:", None, False)
 
     def begin_(self, _):
-        r = wifi_rect(); scr = NSScreen.screens()[0].frame()
+        r = wifi_rect(); scr = screen()
         if not r: print("Couldn't find the Wi-Fi icon in the menu bar."); NSApp.terminate_(None); return
         x, y, w, h = r; H = scr.size.height
         shot = Quartz.CGWindowListCreateImage(Quartz.CGRectMake(x, y, w, h), Quartz.kCGWindowListOptionOnScreenOnly,
@@ -86,40 +73,34 @@ class Pet(NSObject):
         self.icon = NSMakeRect(x, H - y - h, w, h); self.wifiWin = overlay(self.icon, copy)
         self.dev = wifi_device()
         subprocess.Popen(["networksetup", "-setairportpower", self.dev, "off"])
-        size = 190; self.size = size
-        self.view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, size, size)); self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
-        u, v = FOOT["kick4.png"]                       # where his foot is at the top of the kick
+        size = 190; F = Frames(FR)
+        u, v = F.foot["kick4.png"]                     # where his foot is at the top of the kick
         cx, cy = self.icon.origin.x + w / 2, self.icon.origin.y + h / 2
-        self.b = (cx - u * size, cy - v * size)        # stand so the foot lands exactly on the icon
-        self.a = (max(0, self.b[0] - 520), 30)         # start lower-left: he walks up and to the right, facing his way
-        self.win = overlay(NSMakeRect(self.a[0], self.a[1], size, size), self.view)
-        self.stride = size * 0.42                      # pixels covered by one full step cycle (8 frames)
-        self.pos = list(self.a); self.dist = 0.0; self.n = 0; self.phase = "walk"
-        self.t = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1 / 30, self, "tick:", None, True)
+        b = (cx - u * size, cy - v * size)             # stand so the foot lands exactly on the icon
+        a = (max(0, b[0] - 520), 30)                   # start lower-left: he walks up and to the right, facing his way
+        self.stash = Stash(F, size, a)
+        run_script(self.scene(b), self.finished)
 
     @objc.python_method
-    def step_towards(self, target, speed):
-        dx, dy = target[0] - self.pos[0], target[1] - self.pos[1]; d = math.hypot(dx, dy)
-        if d <= speed: self.pos = list(target); self.dist += d; return True
-        self.pos[0] += dx / d * speed; self.pos[1] += dy / d * speed; self.dist += speed
-        self.view.setImage_(WALK[int(self.dist / (self.stride / 8)) % 8])   # feet move exactly as far as he travels
-        self.win.setFrameOrigin_(tuple(self.pos)); return False
+    def scene(self, b):
+        st = self.stash
+        yield from st.walk_to((b[0] - 6, b[1] - 6), random.uniform(4.6, 5.8))
+        yield from st.glance(random.randint(8, 14), back=False)   # sizes the icon up
+        yield from st.walk_to(b, 2.0, idle_stops=False)
+        st.facing = 1; self.i = -1
+        def contact(): self.i = 0
+        for _ in st.kick(contact):
+            if self.i >= 0: self.fly(self.i); self.i += 1
+            yield
+        for _ in range(26): self.fly(self.i); self.i += 1; st.live(); st.show(); yield
+        yield from st.look_at(screen().size.width, 10)
+        yield from st.react()
+        yield from st.leave(1)
 
-    def tick_(self, _):
-        self.n += 1
-        if self.phase == "walk":
-            if self.step_towards(self.b, 5.5): self.phase, self.n = "kick", 0
-        elif self.phase == "kick":
-            i = self.n // 2
-            if i < 8: self.view.setImage_(KICK[i])
-            if self.n >= 8: self.fly(self.n - 8)        # contact on kick frame 4
-            if self.n > 40:
-                self.phase, self.n = "exit", 0; scr = NSScreen.screens()[0].frame(); self.out = (scr.size.width + 40, self.pos[1] - 60)
-        elif self.phase == "exit":
-            if self.step_towards(self.out, 6.5):
-                self.t.invalidate(); self.win.orderOut_(None)
-                if DEMO: NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(4, self, "done:", None, False)
-                else: NSApp.terminate_(None)
+    @objc.python_method
+    def finished(self):
+        if DEMO: NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(4, self, "done:", None, False)
+        else: NSApp.terminate_(None)
 
     @objc.python_method
     def fly(self, i):          # the copy spins up and away
