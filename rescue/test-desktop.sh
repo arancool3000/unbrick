@@ -29,6 +29,7 @@ run_qemu() {   # $1 name, $2 disk image, $3 seconds to wait before the screensho
     -display none -serial file:"serial-$n.log" -monitor unix:"mon-$n",server,nowait &
   local pid=$!
   sleep "$w"
+  echo "sendkey ctrl" | socat - UNIX-CONNECT:"mon-$n" >/dev/null 2>&1; sleep 5   # wake the screen if it blanked
   echo "screendump $T/$n.ppm" | socat - UNIX-CONNECT:"mon-$n" >/dev/null 2>&1 || \
     python3 -c "import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect('mon-$n');s.send(b'screendump $T/$n.ppm\n');import time;time.sleep(3)"
   sleep 3

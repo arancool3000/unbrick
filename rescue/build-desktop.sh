@@ -69,8 +69,6 @@ rm -f "$OUT/unbrick/$LIVE/desktop.squashfs"
 # only the changes (overlayfs keeps deletions as 0/0 character devices, which live-boot's overlay understands)
 mksquashfs "$U" "$OUT/unbrick/$LIVE/desktop.squashfs" -noappend -comp xz "${BCJ[@]}" -b 1M \
   -wildcards -e 'boot/*' 'proc/*' 'sys/*' 'dev/*' 'run/*' 'tmp/*' -no-progress 2>&1 >/dev/null | { grep -v 'Unrecognised xattr prefix' >&2 || true; }
-# the desktop's start-up memory disk knows nothing new, but keep it in step if the layer changed it
-[ -n "$K" ] && [ -s "$U/boot/${I##*/}" ] && cp "$U/boot/${I##*/}" "$OUT/unbrick/$LIVE/initrd-desktop.img" || true
 echo "filesystem.squashfs" > "$OUT/unbrick/$LIVE/filesystem.module"
 printf 'filesystem.squashfs\ndesktop.squashfs\n' > "$OUT/unbrick/$LIVE/desktop.module"
 cp "$U/usr/share/unbrick-desktop-packages.txt" "$OUT/unbrick/$LIVE/desktop-packages.txt"
