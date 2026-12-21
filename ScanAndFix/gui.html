@@ -522,7 +522,9 @@ const MORE=[
  ['disksurgeon','Disk surgeon','"The disk shows up empty" or "needs formatting": rebuilds a lost partition table and damaged ext4, FAT, exFAT and NTFS master records from their spare copies. Tested on a copy; writing needs a typed word.',['Check','Fix'],'nix','disk'],
  ['bootdoctor','Boot doctor','"It won\'t start": checks each start-up stage in order (start-up list, EFI partition, GRUB, kernel, disks, services; Raspberry Pi SD cards too), finds where it stops and fixes that step. Old files are saved first.',['Check','Fix','Undo'],'linux'],
  ['printer','3D printer doctor','Plug the printer in by USB: saves its settings to the stick, then explains temperatures (unplugged sensor, MINTEMP, THERMAL RUNAWAY), stuck switches and errors. Fix also puts self-test prints on the stick; Undo puts the saved settings back.',['Check','Fix','Undo']],
- ['tinyos','Tiny rescue system','For a computer that will not start: checks the stick\'s own small rescue system (it starts in seconds) is complete, and adds it to the stick\'s start menu.',['Check','Fix','Undo']]];
+ ['tinyos','Tiny rescue system','For a computer that will not start: checks the stick\'s own small rescue system (it starts in seconds) is complete, and adds it to the stick\'s start menu.',['Check','Fix','Undo']],
+ ['tinyos','Tiny rescue system','For a computer that will not start: checks the stick\'s own small rescue system (it starts in seconds) is complete, and adds it to the stick\'s start menu.',['Check','Fix','Undo']],
+ ['car','Car doctor','Plug a £10 ELM327 OBD-II adapter into the car: reads the check-engine codes in plain English (and whether it\'s safe to keep driving), battery and charging, live sensors and MOT readiness. Fix tries every adapter speed and protocol. Changes nothing on the car.',['Check','Fix']]];
 function drawMore(){ const box=q('#morelist'); box.innerHTML='';
   MORE.forEach(([id,t,d,btns,os,field])=>{ if((os==='nix'&&OS==='Windows')||(os==='linux'&&OS!=='Linux')||(os==='win'&&OS!=='Windows')) return;
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));

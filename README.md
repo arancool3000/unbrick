@@ -33,6 +33,8 @@ On an older Intel Mac (macOS 10.15 Catalina or 11 Big Sur, e.g. a 2013 MacBook),
 
 Safe fixes run automatically. Anything risky asks first.
 
+**Cars too:** plug a £10 ELM327 OBD-II adapter into the car and run *Car doctor* (`ScanAndFix/cardoctor.py`): check-engine codes in plain English, battery, live sensors and MOT readiness. See [Guide/Cars.md](Guide/Cars.md).
+
 ## It learns
 
 Every AI-assisted repair is saved on the stick as an anonymised case: what the scan found, which commands ran, and whether it fixed the computer (you're asked at the end). Before the next repair, matching cases are given to the AI, best results first, so fixes that worked are tried first and fixes that failed are avoided. User names, computer names, home folders, IP and MAC addresses are stripped before saving. Cases stay on your stick (`Learned/`) and are never uploaded.
