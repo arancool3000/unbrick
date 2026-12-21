@@ -375,7 +375,7 @@ function startCount(){ q('#count').classList.remove('hide');
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
 // First time on this stick: a short setup instead of the countdown. Nothing runs until the person chooses.
-const TS={auto_repair:true,live:false,scenes:true,plug:false,run:null};
+const TS={auto_repair:true,live:true,scenes:true,plug:false,run:null};
 function topts(key,opts){ return '<div class="topts">'+opts.map(([v,t,d])=>`<button class="topt${TS[key]===v?' on':''}" onclick="TS['${key}']=${JSON.stringify(v)};tour()"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
 function tsteps(){ const st=[
  ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
