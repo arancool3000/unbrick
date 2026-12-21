@@ -1,0 +1,30 @@
+{
+ "id": "orbi-rbr50-2026-01",
+ "title": "Netgear Orbi RBR50/RBK50 unresponsive after firmware 2.7.6.6 (January 2026)",
+ "date": "2026-01-15",
+ "platforms": [
+  "router"
+ ],
+ "summary": "Owners on Netgear's community forum reported Orbi RBR50 routers (RBK50 kits) going dead (power LED on, no ring) after a manual upload of firmware 2.7.6.6; others updated without trouble. No official Netgear statement was found. Guide only.",
+ "detect": {
+  "type": "router_model",
+  "model": "RBR50"
+ },
+ "ask_if_unknown": true,
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Wait 10 minutes; then power-cycle the router.",
+    "Reported to work: upload the same firmware file a second time from the router's web page (orbilogin.com > Advanced > Firmware Update > Manual), using Edge or Firefox. Update satellites before the router.",
+    "Try a 30-30-30 reset (hold Reset 30 s powered, 30 s unplugged, 30 s powered again). This erases the router's settings.",
+    "Netgear's TFTP recovery (or nmrpflash) can push the official firmware file to a router that doesn't answer: see Netgear's knowledge base.",
+    "If nothing works, contact Netgear support; some owners had to replace the router."
+   ]
+  }
+ ],
+ "undo": [],
+ "sources": [
+  "https://community.netgear.com/discussions/Orbi/new-firmware-bricked-my-rbk50/2473409"
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "id": "hue-bridge-pro-2026-06",
+ "title": "Philips Hue Bridge Pro: red light after firmware 2071353020 (June/July 2026)",
+ "date": "2026-06-29",
+ "platforms": [
+  "router"
+ ],
+ "summary": "Firmware 2071353020 left some Hue Bridge Pro hubs unresponsive with a solid red LED; resets didn't help. Signify replaces affected units free of charge regardless of warranty, and firmware 2071401000 (from 2 July 2026) stops new cases.",
+ "detect": {
+  "type": "router_model",
+  "model": "Hue Bridge Pro"
+ },
+ "ask_if_unknown": true,
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Solid red LED on a Hue Bridge Pro after updating: don't keep factory-resetting it; reports say it doesn't help.",
+    "Contact Philips Hue support (philips-hue.com > Support > Contact) and say it's the Bridge Pro firmware 2071353020 issue. Signify is replacing affected bridges for free.",
+    "Working bridges: let firmware 2071401000 or later install; avoid a long-waiting manual install of the older package."
+   ]
+  }
+ ],
+ "undo": [],
+ "sources": [
+  "https://hueblog.com/2026/06/29/firmware-update-may-cause-the-hue-bridge-pro-to-stop-working/",
+  "https://9to5google.com/2026/07/14/philips-hue-bridge-pro-update-seems-to-be-breaking-the-hub-taking-lights-down-with-it/",
+  "https://www.techradar.com/home/smart-home/philips-hue-promises-free-bridge-pro-replacements-after-a-rogue-update-bricked-its-devices-and-users-are-impressed",
+  "https://www.pcwelt.de/article/3190244/update-beschaedigt-philips-hue-bridge-pro-das-sollen-betroffene-jetzt-tun.html"
+ ]
+}

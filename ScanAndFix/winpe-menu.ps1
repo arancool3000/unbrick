@@ -27,6 +27,7 @@ while ($true) {
   6  Start in Safe Mode next time / switch it off
   N  Add Wi-Fi and Ethernet drivers to Windows (for 'no internet after reinstall')
   7  Full Unbrick scan (viruses, start-up items, drivers)
+  O  Known outbreak fixes (CrowdStrike 2024 and other mass crashes)
   T  Third-party tools (file recovery, crash readers, virus scanners...)
   8  Command prompt
   9  Restart
@@ -42,6 +43,7 @@ while ($true) {
     '5' { if ($w) { & "X:\Unbrick\ScanAndFix\fixers\undo\undo.ps1" -Windows "$w\Windows" } }
     '6' { $a = Read-Host '  Type ON or OFF'; if ($a -eq 'ON') { bcdedit /set '{default}' safeboot minimal } elseif ($a -eq 'OFF') { bcdedit /deletevalue '{default}' safeboot } }
     '7' { & "X:\Unbrick\ScanAndFix\windows-scan-fix.ps1" -Mode auto }
+    { $_ -in 'O','o' } { if ($w) { & "X:\Unbrick\ScanAndFix\outbreak-pe.ps1" -Windows $w } }
     { $_ -in 'T','t' } { & "X:\Unbrick\ScanAndFix\thirdparty.ps1" }
     { $_ -in 'N','n' } { $nd = NetDriversDir
             if (-not $w) { Say 'No Windows found.' }

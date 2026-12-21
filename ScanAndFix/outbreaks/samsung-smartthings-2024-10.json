@@ -1,0 +1,32 @@
+{
+ "id": "samsung-smartthings-2024-10",
+ "title": "Samsung Galaxy S10 / Note10 October 2024 boot loop (SmartThings Framework update)",
+ "date": "2024-10-01",
+ "platforms": [
+  "android"
+ ],
+ "summary": "An update to Samsung's SmartThings app/framework (reported as 2.2.02.1) put older Galaxy phones into a boot loop. Samsung confirmed the cause on 4 October 2024 and stopped the rollout. Affected per Samsung: S10, S10+, S10 5G, S10 Lite, S10e, Note10, Note10+, Note10+ 5G, M51, A90.",
+ "detect": {
+  "type": "android",
+  "model": "^SM-(G97[0357]|G770|N97[0156]|M515|A908)"
+ },
+ "ask_if_unknown": false,
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Force restart: hold Volume Down + Power for about 10 seconds.",
+    "Try Safe Mode: when the Samsung logo shows, hold Volume Down until the lock screen; Safe mode shows bottom-left. If it starts, back up, then update SmartThings from Galaxy Store / Play Store (fixed later versions such as 2.2.03.1 were reported).",
+    "Back up photos if the phone is reachable (Unbrick: Phone boot-loop rescue, step 4).",
+    "Samsung's advice: contact the Samsung Contact Center or a Samsung service centre, which can repair it.",
+    "Last resort, erases everything: recovery mode (Volume Up + Power with a USB cable to a computer) > Wipe data/factory reset. Afterwards the phone asks for the Google and Samsung accounts that were on it."
+   ]
+  }
+ ],
+ "undo": [],
+ "sources": [
+  "https://www.androidauthority.com/samsung-confirms-samsung-galaxy-bootloop-fix-3487828/",
+  "https://www.androidcentral.com/phones/galaxy-s10-phones-smartthings-update-boot-loop",
+  "https://www.gsmarena.com/galaxy_s10_and_note10_users_are_reporting_bootlooping_after_an_update-news-64793.php"
+ ]
+}

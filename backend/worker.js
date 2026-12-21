@@ -3,6 +3,7 @@
 //   POST /v1/report           anonymous, already-redacted summary from a stick (max 64 KB)
 //   GET  /v1/blocklist        signed JSON blocklist (format "unbrick-blocklist/1"), ?format=hsb for plain text
 //   GET  /v1/fixes?keys=a,b   fixes that worked on other sticks for these problem words
+//   GET  /outbreaks           signed outbreak-fix recipes (outbreaks.js, made by sign-outbreaks.py)
 //   cron (wrangler.toml)      decides what enters the blocklist and signs a new copy
 //
 // Privacy: no accounts, no IP addresses stored anywhere. The network a report came from is kept only as a
@@ -15,6 +16,7 @@
 // MAX_ENTRIES, REPORTS_PER_HOUR, READS_PER_HOUR, AUTO_LIST ("1" = list on community votes alone; default off).
 
 import { report, blocklist, fixes, publish, json, fail } from "./core.js";
+import { outbreaks } from "./outbreaks.js";
 
 export default {
   async fetch(request, env) {
@@ -24,7 +26,8 @@ export default {
       if (route === "POST /v1/report") return await report(request, env);
       if (route === "GET /v1/blocklist") return await blocklist(request, env, url);
       if (route === "GET /v1/fixes") return await fixes(request, env, url);
-      if (route === "GET /") return json({ service: "unbrick-community", endpoints: ["/v1/report", "/v1/blocklist", "/v1/fixes"] });
+      if (route === "GET /outbreaks") return outbreaks();
+      if (route === "GET /") return json({ service: "unbrick-community", endpoints: ["/v1/report", "/v1/blocklist", "/v1/fixes", "/outbreaks"] });
       return fail(404, "no such endpoint");
     } catch (e) {
       console.error("request failed:", e && e.name);   // never the request, never the stack
