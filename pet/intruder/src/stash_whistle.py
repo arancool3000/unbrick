@@ -7,7 +7,7 @@ from bpy_extras.object_utils import world_to_camera_view
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = argv[0] if argv else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stash"); os.makedirs(OUT, exist_ok=True)
 sc = bpy.context.scene; O = bpy.data.objects
-sc.render.film_transparent = True; sc.render.resolution_x = sc.render.resolution_y = 720   # 2x (was 360)
+sc.render.film_transparent = True; sc.render.resolution_x = sc.render.resolution_y = 360
 sc.render.image_settings.file_format = "PNG"; sc.render.image_settings.color_mode = "RGBA"
 if sc.render.engine == "CYCLES": sc.cycles.samples = int(os.environ.get("SAMPLES", 32)); sc.cycles.use_denoising = True
 if "Plane" in O: O["Plane"].hide_render = True

@@ -13,7 +13,7 @@ MODE = argv[0]; OUT = argv[1] if len(argv) > 1 else os.path.join(os.path.dirname
 ONLY = argv[2] if len(argv) > 2 else None
 os.makedirs(OUT, exist_ok=True)
 sc = bpy.context.scene; O = bpy.data.objects
-sc.render.film_transparent = True; sc.render.resolution_x = sc.render.resolution_y = 720   # 2x (was 360)
+sc.render.film_transparent = True; sc.render.resolution_x = sc.render.resolution_y = 360
 sc.render.image_settings.file_format = "PNG"; sc.render.image_settings.color_mode = "RGBA"
 sc.cycles.samples = 32 if MODE != "test" else 16; sc.cycles.use_denoising = True
 O["Plane"].hide_render = True
