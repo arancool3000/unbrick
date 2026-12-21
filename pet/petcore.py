@@ -215,3 +215,8 @@ def run_script(gen, on_done):
 # The motion system the scenes talk to: walk_to(point), idle(ticks), glance(), look_at(x), hop(), react(emotion), kick(), leave().
 # Swap this name for another class with the same methods to change how Stash moves without touching the scenes.
 Walker = Stash
+try:                                    # the quadruped motion system (motion.py + frames3/), when its frames are there
+    import motion as _motion
+    if _motion.available(): Walker = _motion.Walker
+except Exception as _ex:
+    print("motion.py unavailable, using the old walker:", _ex)

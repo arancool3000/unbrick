@@ -11,13 +11,13 @@ the exact copy; without it a system Wi-Fi symbol is used) for the app that runs 
 """
 import os, subprocess, sys, random
 import objc
-from AppKit import (NSApplication, NSApp, NSImageView, NSImage, NSWorkspace, NSMakeRect, NSApplicationActivationPolicyAccessory)
+from AppKit import (NSScreen, NSApplication, NSApp, NSImageView, NSImage, NSWorkspace, NSMakeRect, NSApplicationActivationPolicyAccessory)
 from Foundation import NSObject, NSTimer
 import Quartz
 from ApplicationServices import (AXUIElementCreateApplication, AXUIElementCopyAttributeValue, AXUIElementSetAttributeValue,
                                  AXIsProcessTrustedWithOptions, AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from petcore import Frames, Stash, overlay, screen, run_script
+from petcore import Frames, Walker, overlay, screen, run_script
 
 FR = next((a for a in sys.argv[1:] if not a.startswith("--")), None)
 DEMO = "--demo" in sys.argv
@@ -73,28 +73,45 @@ class Pet(NSObject):
         self.icon = NSMakeRect(x, H - y - h, w, h); self.wifiWin = overlay(self.icon, copy)
         self.dev = wifi_device()
         subprocess.Popen(["networksetup", "-setairportpower", self.dev, "off"])
-        size = 190; F = Frames(FR)
-        u, v = F.foot["kick4.png"]                     # where his foot is at the top of the kick
+        self.stash = st = Walker(Frames(FR), 190, (-400, 30))
+        u, v = st.F.foot["kick4.png"]                  # where his foot is at the top of the kick
         cx, cy = self.icon.origin.x + w / 2, self.icon.origin.y + h / 2
-        b = (cx - u * size, cy - v * size)             # stand so the foot lands exactly on the icon
-        a = (max(0, b[0] - 520), 30)                   # start lower-left: he walks up and to the right, facing his way
-        self.stash = Stash(F, size, a)
-        run_script(self.scene(b), self.finished)
+        b = (cx - u * st.size, cy - v * st.size)       # stand so the foot lands exactly on the icon
+        st.poi = (cx, cy)
+        run_script(self.scene(b, (cx, cy)), self.finished)
 
     @objc.python_method
-    def scene(self, b):
-        st = self.stash
-        yield from st.walk_to((b[0] - 6, b[1] - 6), random.uniform(4.6, 5.8))
-        yield from st.glance(random.randint(8, 14), back=False)   # sizes the icon up
-        yield from st.walk_to(b, 2.0, idle_stops=False)
-        st.facing = 1; self.i = -1
+    def scene(self, b, icon):
+        """He comes in on a ground line, spots the icon (double take), a staircase appears and he scrambles up it, then
+        turns his back on the icon and buck-kicks it off. Always fully on screen until he walks off at the end."""
+        st = self.stash; scr = screen(); W = scr.size.width
+        vf = NSScreen.screens()[0].visibleFrame(); kick = [f"kick{i}" for i in range(8)]
+        # the kick stance: as close to b as the screen allows (kick frames may use the menu bar strip, nothing beyond)
+        kx, ky = st.clamp_pos(b[0], b[1], kick, scr)
+        sx, sy = st.clamp_pos(kx, ky)                    # where he can actually stand (fully below the menu bar)
+        start_y = max(vf.origin.y + 20, sy - random.uniform(260, 340))
+        st.pos = [-st.size * 1.2, start_y]; st.show(); st.feel("curious")
+        yield from st.walk_to(st.clamp_pos(sx - random.uniform(420, 560), start_y + random.uniform(-25, 25)), exit=True)
+        if st.trace is not None: st.trace.append("ENTERED")
+        yield from st.double_take(*icon)                    # ...wait. THAT icon?
+        st.feel("suspicious", 40)
+        for _ in st.idle(random.randint(10, 18)): st.gaze(*icon, 20); yield
+        yield from st.take("determined", 14)
+        yield from st.walk_to((sx, sy))                     # a line, then stairs up to the menu bar
+        for _ in st.idle(8): st.gaze(*icon, 10); yield
+        st.facing = 1
+        for _ in st.idle(4): yield
+        self.i = -1
         def contact(): self.i = 0
-        for _ in st.kick(contact):
+        for _ in st.kick(contact, (kx - sx, ky - sy)):
             if self.i >= 0: self.fly(self.i); self.i += 1
             yield
+        st.look = "u"
         for _ in range(26): self.fly(self.i); self.i += 1; st.live(); st.show(); yield
-        yield from st.look_at(screen().size.width, 10)
-        yield from st.react()
+        yield from st.take("smug", 30)
+        yield from st.react("happy")
+        if random.random() < 0.5: yield from st.take("sheepish", 20)
+        st.feel("happy")
         yield from st.leave(1)
 
     @objc.python_method
