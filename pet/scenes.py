@@ -253,18 +253,33 @@ class Popups(Scene):
         first = pops[0]; u, v = st.F.foot["kick4.png"]
         hit = (first.x + 6, first.y + 34)
         b = (hit[0] - u * st.size, max(4, hit[1] - v * st.size))
-        for _ in st.walk_to((b[0] - 40, b[1]), random.uniform(4.2, 5.4)): self.tick_items(); yield
-        for _ in st.glance(18, back=False): self.tick_items(); yield               # sizes up the mess
-        for _ in st.walk_to(b, 1.8, idle_stops=False): self.tick_items(); yield
+        st.poi = (first.x + first.w / 2, first.y + first.h / 2)
+        st.feel("curious")
+        for _ in st.walk_to((b[0] - random.uniform(120, 170), b[1] + random.uniform(-30, 30))): self.tick_items(); yield
+        for _ in st.double_take(*st.poi): self.tick_items(); yield               # a double take at the mess
+        st.feel("suspicious")
+        for _ in st.glance(24, back=False): self.tick_items(); yield
+        for _ in st.walk_to((b[0] - 30, b[1]), random.uniform(2.6, 3.4), idle_stops=False): self.tick_items(); yield
+        for _ in st.take("determined", 16): self.tick_items(); yield              # anticipation: a held, determined look
+        for _ in st.walk_to(b, 1.6, idle_stops=False): self.tick_items(); yield
         st.facing = 1
-        for _ in st.kick(lambda: first.knock(9, 6, -random.uniform(3, 5))): self.tick_items(); yield
-        rest = pops[1:]; nxt = random.randint(10, 16)
+        for _ in st.idle(4): self.tick_items(); yield
+        for _ in st.kick(lambda: first.knock(9.5, 6.5, -random.uniform(3, 5))): self.tick_items(); yield
+        # a physical chain: a falling pop-up that has moved far enough has hit the one behind it, which gets its own
+        # (weaker, slightly random) shove and tips; Stash watches each one go
+        knocked = 1; looked = 0
         while not all(p.gone for p in pops):
-            nxt -= 1
-            if nxt <= 0 and rest:
-                rest.pop(0).knock(random.uniform(-1.5, 1.5), random.uniform(0, 3)); nxt = random.randint(9, 18)
-                st.look = "u"
+            for i in range(len(pops) - 1):
+                a, nb = pops[i], pops[i + 1]
+                if a.falling and not nb.falling and math.hypot(a.dx, a.dy) > random.uniform(34, 48):
+                    nb.knock(a.vx * random.uniform(0.45, 0.7) + random.uniform(-1, 1), max(0.0, a.vy) * 0.4 + random.uniform(1, 3),
+                             (a.spin * random.uniform(0.4, 0.8)) + random.uniform(-1, 1))
+                    knocked += 1
+            if knocked > looked:
+                looked = knocked; p = pops[knocked - 1]; st.gaze(p.x + p.dx + p.w / 2, p.y + p.dy + p.h / 2, 30)
+                if knocked == 2: st.feel("startled", 26)
             self.tick_items(); st.live(); st.show(); yield
+        for _ in st.take("smug", 26): self.redraw(); yield
         yield from st.react("pleased")
         yield from st.leave(1)
 
