@@ -370,7 +370,8 @@ function show(n){document.querySelectorAll('.rb[data-v]').forEach(b=>b.classList
 let left=10, timer=null;
 function startCount(){ q('#count').classList.remove('hide');
   timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.width=left*10+'%'; if(left<=0){stopCount();go('auto');}},1000);
-  document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true}); }
+  document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true});
+  q('#count').addEventListener('pointerdown',e=>{ if(!e.target.closest('button')) choose(); },{once:true}); }
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
 // First time on this stick: a short setup instead of the countdown. Nothing runs until the person chooses.
