@@ -376,7 +376,9 @@ function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
 // First time on this stick: a short setup instead of the countdown. Nothing runs until the person chooses.
 const TS={auto_repair:true,live:true,scenes:true,plug:false,run:null};
-function topts(key,opts){ return '<div class="topts">'+opts.map(([v,t,d])=>`<button class="topt${TS[key]===v?' on':''}" onclick="TS['${key}']=${JSON.stringify(v)};tour()"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
+let TOPT={};
+function topts(key,opts){ TOPT[key]=opts.map(o=>o[0]); return '<div class="topts">'+opts.map(([v,t,d],i)=>`<button class="topt${TS[key]===v?' on':''}" onclick="tpick('${key}',${i})"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
+function tpick(key,i){ TS[key]=TOPT[key][i]; if(key==='run') return endTour(TS.run||undefined,true); tour(); }
 function tsteps(){ const st=[
  ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
  ()=>`<div class="em">⚡</div><div class="k">Hands-free repair</div><h2>Repair on its own if nobody can click?</h2><p>Some broken computers have a frozen mouse, no keyboard or a screen too glitchy to use. Then Unbrick counts down 10 seconds and repairs on its own. Touch any key or click to stop it.</p>`+topts('auto_repair',[[false,'Turn it off','Unbrick waits for you every time.'],[true,'Keep it on (recommended)','Works even when the computer can\'t be used.']]),
