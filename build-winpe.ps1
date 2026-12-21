@@ -40,6 +40,7 @@ try {
   $u = "$mnt\Unbrick"; New-Item -ItemType Directory -Force $u | Out-Null
   Copy-Item -Recurse "$Root\ScanAndFix" $u
   if (Test-Path "$Root\Tools\Windows") { New-Item -ItemType Directory -Force "$u\Tools" | Out-Null; Copy-Item -Recurse "$Root\Tools\Windows" "$u\Tools\" }
+  if (Test-Path "$Root\Tools\3rdparty") { New-Item -ItemType Directory -Force "$u\Tools" | Out-Null; Copy-Item -Recurse "$Root\Tools\3rdparty" "$u\Tools\" }
   if (Test-Path "$Root\Tools\clamav-db") { Copy-Item -Recurse "$Root\Tools\clamav-db" "$u\Tools\" }
   @'
 @echo off

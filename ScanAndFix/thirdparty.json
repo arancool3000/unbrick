@@ -1,0 +1,198 @@
+{
+ "note": "Free, well-known Windows repair tools from their makers' own sites. Unbrick fetches them on demand (or ahead of time with thirdparty-fetch.py) into Tools/3rdparty/<id>. 'pe': works inside the Windows boot menu (Windows PE); false = needs the computer's own Windows running.",
+ "tools": [
+  {
+   "id": "testdisk",
+   "name": "TestDisk & PhotoRec",
+   "cat": "Get files back",
+   "what": "Finds lost partitions and makes a disk start again (TestDisk); digs deleted photos and documents out of a disk or memory card (PhotoRec).",
+   "how": [
+    "Run photorec_win.exe to get deleted files back, testdisk_win.exe for a lost or deleted partition.",
+    "Pick the disk, then the partition, then 'Search'.",
+    "Always save recovered files to a DIFFERENT drive (e.g. the Unbrick stick), never the one you are recovering from."
+   ],
+   "url": "https://www.cgsecurity.org/testdisk-7.2.win64.zip",
+   "run": "photorec_win.exe",
+   "pe": true
+  },
+  {
+   "id": "7zip",
+   "name": "7-Zip (command line)",
+   "cat": "Files",
+   "what": "Opens and makes zip, 7z, rar and most other archives.",
+   "how": [
+    "Command line: 7zr.exe x archive.7z to unpack, 7zr.exe a backup.7z C:\\Users\\Name\\Documents to pack."
+   ],
+   "url": "https://www.7-zip.org/a/7zr.exe",
+   "run": "7zr.exe",
+   "pe": true
+  },
+  {
+   "id": "explorerpp",
+   "name": "Explorer++",
+   "cat": "Files",
+   "what": "A normal-looking file manager, so you can copy files off a computer that won't start (Windows PE has no File Explorer).",
+   "how": [
+    "Browse to C:\\Users\\<name> and copy Documents, Desktop and Pictures to the Unbrick stick or another drive."
+   ],
+   "github": "derceg/explorerplusplus",
+   "asset": "explorerpp_x64\\.zip$",
+   "run": "Explorer++.exe",
+   "pe": true
+  },
+  {
+   "id": "autoruns",
+   "name": "Autoruns (Microsoft Sysinternals)",
+   "cat": "Slow / won't start / viruses",
+   "what": "Shows EVERYTHING that starts with Windows: programs, services, drivers, scheduled tasks. Untick the bad one.",
+   "how": [
+    "In the boot menu: File > Analyze Offline System, pick C:\\Windows and C:\\Users\\<name>.",
+    "Pink rows = no publisher, yellow = file missing. Untick (don't delete) anything suspicious, then restart.",
+    "Options > Hide Microsoft Entries makes the list short."
+   ],
+   "url": "https://download.sysinternals.com/files/Autoruns.zip",
+   "run": "Autoruns64.exe",
+   "pe": true
+  },
+  {
+   "id": "procexp",
+   "name": "Process Explorer (Sysinternals)",
+   "cat": "Slow / won't start / viruses",
+   "what": "A much better Task Manager: what's using the CPU, memory and disk, and which programs are unsigned or flagged by VirusTotal.",
+   "how": [
+    "Options > VirusTotal.com > Check VirusTotal.com: any red number is worth a look.",
+    "Right-click > Kill Process to stop something that's frozen."
+   ],
+   "url": "https://download.sysinternals.com/files/ProcessExplorer.zip",
+   "run": "procexp64.exe",
+   "pe": false
+  },
+  {
+   "id": "tcpview",
+   "name": "TCPView (Sysinternals)",
+   "cat": "Internet",
+   "what": "Shows every program talking to the internet right now and where to.",
+   "how": [
+    "Sort by Process. Something unknown sending lots of data is a red flag."
+   ],
+   "url": "https://download.sysinternals.com/files/TCPView.zip",
+   "run": "tcpview64.exe",
+   "pe": false
+  },
+  {
+   "id": "rammap",
+   "name": "RAMMap (Sysinternals)",
+   "cat": "Slow / won't start / viruses",
+   "what": "Explains where the memory went when a PC is slow and memory is full.",
+   "how": [
+    "Look at the Use Counts tab: big 'Driver Locked' or 'Nonpaged Pool' points at a bad driver."
+   ],
+   "url": "https://download.sysinternals.com/files/RAMMap.zip",
+   "run": "RAMMap64.exe",
+   "pe": false
+  },
+  {
+   "id": "bluescreenview",
+   "name": "BlueScreenView (NirSoft)",
+   "cat": "Crashes",
+   "what": "Reads the crash files Windows saves on a blue screen and names the driver that caused it.",
+   "how": [
+    "In the boot menu: Options > Advanced Options > Load from: C:\\Windows\\Minidump.",
+    "The red rows at the bottom name the guilty driver: update or remove that driver."
+   ],
+   "url": "https://www.nirsoft.net/utils/bluescreenview-x64.zip",
+   "run": "BlueScreenView.exe",
+   "pe": true
+  },
+  {
+   "id": "eventlog",
+   "name": "FullEventLogView (NirSoft)",
+   "cat": "Crashes",
+   "what": "Reads Windows' event logs (also from a Windows that won't start) to see what went wrong and when.",
+   "how": [
+    "Options > Advanced Options > Load from external disk, pick C:\\Windows\\System32\\winevt\\Logs.",
+    "Filter by Level = Error around the time it broke."
+   ],
+   "url": "https://www.nirsoft.net/utils/fulleventlogview-x64.zip",
+   "run": "FullEventLogView.exe",
+   "pe": true
+  },
+  {
+   "id": "usbdeview",
+   "name": "USBDeview (NirSoft)",
+   "cat": "Devices",
+   "what": "Lists every USB device ever plugged in; uninstall stale ones when a USB device stops being recognised.",
+   "how": [
+    "Select the broken device > Uninstall Selected Devices, then plug it back in."
+   ],
+   "url": "https://www.nirsoft.net/utils/usbdeview-x64.zip",
+   "run": "USBDeview.exe",
+   "pe": false
+  },
+  {
+   "id": "msert",
+   "name": "Microsoft Safety Scanner",
+   "cat": "Viruses",
+   "what": "Microsoft's free one-off virus scanner (same engine as Defender), for a second opinion.",
+   "how": [
+    "Run it inside the PC's own Windows, choose Full scan. It expires after 10 days: fetch a fresh one each time."
+   ],
+   "url": "https://go.microsoft.com/fwlink/?LinkId=212732",
+   "save": "msert.exe",
+   "run": "msert.exe",
+   "pe": false
+  },
+  {
+   "id": "kvrt",
+   "name": "Kaspersky Virus Removal Tool",
+   "cat": "Viruses",
+   "what": "Free on-demand virus scanner and cleaner; doesn't install anything.",
+   "how": [
+    "Run inside the PC's own Windows, accept, Start scan. Choose Quarantine rather than Delete when unsure."
+   ],
+   "url": "https://devbuilds.s.kaspersky-labs.com/devbuilds/KVRT/latest/full/KVRT.exe",
+   "run": "KVRT.exe",
+   "pe": false
+  },
+  {
+   "id": "adwcleaner",
+   "name": "Malwarebytes AdwCleaner",
+   "cat": "Viruses",
+   "what": "Removes adware, browser hijackers and junk toolbars (pop-ups, a changed homepage or search engine).",
+   "how": [
+    "Run inside the PC's own Windows, Scan now, review the list, Quarantine, restart."
+   ],
+   "url": "https://adwcleaner.malwarebytes.com/adwcleaner?channel=release",
+   "save": "adwcleaner.exe",
+   "run": "adwcleaner.exe",
+   "pe": false
+  },
+  {
+   "id": "systeminformer",
+   "name": "System Informer",
+   "cat": "Slow / won't start / viruses",
+   "what": "Advanced process, service and driver viewer; can stop stubborn programs Task Manager can't.",
+   "how": [
+    "Run inside Windows as administrator; right-click a process > Terminate tree."
+   ],
+   "github": "winsiderss/systeminformer",
+   "asset": "-bin\\.zip$",
+   "run": "amd64\\SystemInformer.exe",
+   "pe": false
+  },
+  {
+   "id": "rufus",
+   "name": "Rufus",
+   "cat": "Before you reinstall",
+   "what": "Makes a bootable Windows or Linux USB from an ISO (also bypasses Windows 11's hardware checks for old PCs).",
+   "how": [
+    "Pick the USB stick (NOT the Unbrick stick), SELECT the ISO, START. Everything on that USB is erased."
+   ],
+   "github": "pbatard/rufus",
+   "asset": "rufus-[0-9.]+p\\.exe$",
+   "save": "rufus.exe",
+   "run": "rufus.exe",
+   "pe": false
+  }
+ ]
+}
