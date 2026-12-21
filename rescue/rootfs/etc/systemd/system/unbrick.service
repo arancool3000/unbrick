@@ -1,8 +1,8 @@
 # Unbrick rescue system: shows the repair countdown and menu on screen 1 (replaces the login prompt there).
 [Unit]
 Description=Unbrick repair
-After=systemd-user-sessions.service systemd-udev-settle.service NetworkManager.service
-Wants=NetworkManager.service
+After=systemd-user-sessions.service systemd-udev-settle.service NetworkManager.service seatd.service
+Wants=NetworkManager.service seatd.service
 Conflicts=getty@tty1.service
 Before=getty@tty1.service
 

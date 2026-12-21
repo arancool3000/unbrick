@@ -1,8 +1,11 @@
 #!/bin/bash
 # Unbrick rescue system: what the screen shows after a computer starts from the Unbrick stick.
-# Runs as root on screen 1 (unbrick.service). First start: Unbrick's hands-free repair with its 10-second
-# countdown (ScanAndFix/offline-repair.sh on the stick). Afterwards, or if it is cancelled: a simple menu
-# (repair, check only, Wi-Fi, reports, recover files, command line, restart, switch off).
+# Runs as root on screen 1 (unbrick.service). Normally it opens the Unbrick app itself (ScanAndFix/gui.py on the
+# stick), full screen, in a small kiosk (cage + cog): the app's 10-second countdown then starts the hands-free
+# repair (offline-repair.sh), and Wi-Fi, restart and switch off are in its left bar.
+# If the graphical screen can't start within about 15 s, or "simple screen mode" was chosen (nomodeset), the text
+# version takes over: the hands-free repair with its countdown, then a simple menu (repair, check only, Wi-Fi,
+# reports, recover files, command line, restart, switch off).
 export LC_ALL=C.UTF-8 TERM=${TERM:-linux} HOME=/root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN=/run/unbrick; mkdir -p "$RUN"
@@ -178,6 +181,72 @@ main_menu() {
   done
 }
 
+# ---------- the graphical screen ----------
+GUI_PID=""; KIOSK_PID=""
+stop_graphical() {
+  [ -n "$KIOSK_PID" ] && { kill "$KIOSK_PID"; pkill -x cage; pkill -f WPEWebProcess; sleep 1; pkill -9 -x cage; pkill -9 -f '^cog '; } 2>/dev/null
+  [ -n "$GUI_PID" ] && kill "$GUI_PID" 2>/dev/null
+  KIOSK_PID=""; GUI_PID=""
+  chvt 1 2>/dev/null; printf '\033c'; screen_setup
+}
+graphics_possible() {
+  grep -qwE 'nomodeset|unbrick\.text' /proc/cmdline && return 1   # "simple screen mode", or asked for text
+  command -v cage >/dev/null && command -v cog >/dev/null && command -v seatd >/dev/null || return 1
+  [ -f "$STICK/ScanAndFix/gui.py" ] && [ -f "$STICK/ScanAndFix/gui.html" ] || return 1
+  local i; for i in $(seq 1 20); do ls /dev/dri/card* >/dev/null 2>&1 && [ -S /run/seatd.sock ] && return 0; sleep 0.25; done   # a screen driver
+  return 1
+}
+# $1 = 1 for software drawing only (second try). Returns 0 once the app has shown and then closed, 1 if it never showed.
+start_graphical() {
+  local shown="$RUN/gui-shown" port=8765 tok url i
+  rm -f "$shown"
+  tok=$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')
+  url="http://127.0.0.1:$port/?t=$tok"
+  if [ -z "$GUI_PID" ] || ! kill -0 "$GUI_PID" 2>/dev/null; then
+    UNBRICK_STICK="$STICK" UNBRICK_TOKEN="$tok" UNBRICK_PORT=$port UNBRICK_SHOWN="$shown" UNBRICK_USER_HOME=/root \
+      setsid python3 "$STICK/ScanAndFix/gui.py" --no-browser </dev/null >>"$RUN/gui.log" 2>&1 &
+    GUI_PID=$!; echo "$tok" > "$RUN/gui-token"
+    for i in $(seq 1 50); do   # the app answers within a few seconds
+      curl -fs -o /dev/null "http://127.0.0.1:$port/settings?t=$tok" && break
+      kill -0 "$GUI_PID" 2>/dev/null || { GUI_PID=""; return 1; }
+      sleep 0.2
+    done
+  else tok=$(cat "$RUN/gui-token"); url="http://127.0.0.1:$port/?t=$tok"; fi
+  mkdir -p -m 700 "$RUN/xdg"
+  ( export XDG_RUNTIME_DIR="$RUN/xdg" WLR_LIBINPUT_NO_DEVICES=1 XCURSOR_SIZE=24 \
+           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1
+    [ "${1:-0}" = 1 ] && export WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
+    exec cage -d -s -- cog -P wl "$url" ) </dev/null >>"$RUN/kiosk.log" 2>&1 &
+  KIOSK_PID=$!
+  for i in $(seq 1 60); do   # about 15 s for the app to appear
+    [ -e "$shown" ] && break
+    kill -0 "$KIOSK_PID" 2>/dev/null || break
+    sleep 0.25
+  done
+  if [ ! -e "$shown" ]; then
+    echo "graphical screen did not appear (software=${1:-0})" >&2; stop_graphical
+    [ "$WRITABLE" = yes ] && cat "$RUN/kiosk.log" "$RUN/gui.log" > "$STICK/Reports/graphics-problem.txt" 2>/dev/null   # for whoever helps
+    return 1
+  fi
+  : > "$RUN/started"          # the app's own countdown runs the hands-free repair
+  wait "$KIOSK_PID"           # the app stays until the computer restarts or switches off
+  echo "graphical screen closed ($?)" >&2; KIOSK_PID=""
+  return 0
+}
+graphical() {
+  local tries=0
+  graphics_possible || return 1
+  clear
+  printf '\n  UNBRICK\n\n  Starting Unbrick'"'"'s screen. This takes a few seconds...\n\n'
+  printf '  (If nothing appears, the simple version starts by itself.)\n'
+  start_graphical 0 && tries=1 || { printf '\n  Trying again in simple drawing mode...\n'; start_graphical 1 || return 1; tries=1; }
+  while [ $tries -lt 3 ]; do   # it closed unexpectedly: open it again (the repair keeps running in the app)
+    tries=$((tries+1)); clear; printf '\n  UNBRICK\n\n  Opening Unbrick'"'"'s screen again...\n'
+    start_graphical 1 || break
+  done
+  return 1
+}
+
 # ---------- start ----------
 screen_setup
 clear
@@ -195,6 +264,12 @@ EOF
 else
   [ -d "$STICK/System files/ScanAndFix" ] && STICK="$STICK/System files"   # beginner layout: everything in one folder
   make_writable
+fi
+
+# the graphical app (it runs the hands-free repair itself); the text screens below are the fallback
+if [ "$STICK" != /run/unbrick/none ] && [ ! -e "$RUN/no-graphics" ]; then
+  graphical
+  : > "$RUN/no-graphics"; stop_graphical; clear
 fi
 
 # the hands-free repair runs once per start; after that (or if it was cancelled) the menu takes over

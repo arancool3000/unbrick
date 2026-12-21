@@ -24,6 +24,9 @@ def _find_stick():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")
 TOKEN = os.environ.get("UNBRICK_TOKEN") or secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
+# Inside the stick's own rescue system (rescue/rootfs/usr/local/sbin/unbrick-start): already root, and the
+# computer's own systems are repaired from outside by offline-repair.sh. Wi-Fi and restart/switch off are offered too.
+RESCUE = OS == "Linux" and os.environ.get("UNBRICK_RESCUE") == "1"
 PY = "python3" if getattr(sys, "frozen", False) else sys.executable
 JOBS = {}   # job id -> {"q": Queue, "proc": Popen, "done": bool, "rc": int}
 
@@ -60,6 +63,8 @@ def py(script, *args, env=None, stdin=None):
     return [PY, need(script), *args], env, stdin
 
 def scan_cmd(mode):
+    if RESCUE and os.path.isfile(os.path.join(HERE, "offline-repair.sh")):
+        return sh("offline-repair.sh", env={"MODE": mode, "STICK": STICK, "NOREBOOT": "1", "HANDSFREE": "0"})
     if OS == "Windows": return ps("windows-scan-fix.ps1", "-Mode", mode)
     script = "Mac - Scan and Fix.command" if OS == "Darwin" else "Linux and Pi - Scan and Fix.sh"
     return sh(script, env={"MODE": mode})
@@ -388,7 +393,7 @@ def run(job, cmd, env, stdin, action=""):
     Whatever happens, the job ends with a plain line, never a crash."""
     q = JOBS[job]["q"]; rc = 1
     try:
-        if action != "auto":
+        if action != "auto" or RESCUE:      # the offline repair does its own checking: one pass
             rc, _, last = run_once(job, cmd, env, stdin)
             if rc != 0 and not JOBS[job].get("stopped"): q.put(f"[[fail {last or FAIL}]]")
             return
@@ -621,7 +626,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if qs.get("t") != TOKEN: self.send_error(403); return
         if u.path == "/":
             html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
+            html = html.replace("__RESCUE__", "1" if RESCUE else "")
             self.ok(html, "text/html; charset=utf-8")
+            if os.environ.get("UNBRICK_SHOWN"):   # tells the rescue system's start-up that the screen is showing
+                try: open(os.environ["UNBRICK_SHOWN"], "w").close()
+                except OSError: pass
+        elif u.path == "/wifi":
+            self.js(wifi_list())
         elif u.path == "/drives":
             self.js(drives())
         elif u.path == "/folders":
@@ -704,9 +715,58 @@ class H(http.server.BaseHTTPRequestHandler):
                         try: os.chown(n, int(uid), -1)
                         except (OSError, ValueError): pass
             self.js({"dir": dest, "name": name, "copied": copied})
+        elif u.path == "/wifi":
+            self.js(wifi_connect(p))
+        elif u.path == "/power":
+            if not RESCUE: raise Nope("Restart and switch off are only offered when the computer started from the stick.")
+            what = choice(p, "what", ("reboot", "poweroff"))
+            self.js({}); subprocess.run(["sync"]); subprocess.Popen(["systemctl", what])
         elif u.path == "/quit":
+            if RESCUE: self.js({}); return     # the rescue system's screen is the app: it stays open
             self.js({}); threading.Thread(target=self.server.shutdown, daemon=True).start()
         else: self.send_error(404)
+
+# ---- Wi-Fi (Linux with NetworkManager: the rescue system, and most Linux desktops) ----
+def _nmcli(*a, timeout=40):
+    if OS != "Linux" or not shutil.which("nmcli"): raise Nope("Wi-Fi can be chosen here only on Linux with NetworkManager. Use the computer's own Wi-Fi menu.")
+    return subprocess.run(["nmcli", *a], capture_output=True, text=True, errors="replace", timeout=timeout)
+
+def _nm_split(line):
+    """One line of nmcli -t output: fields split on ":", where a backslash escapes the next character."""
+    out, cur, esc = [], "", False
+    for c in line:
+        if esc: cur += c; esc = False
+        elif c == "\\": esc = True
+        elif c == ":": out.append(cur); cur = ""
+        else: cur += c
+    return out + [cur]
+
+def wifi_list():
+    """Wi-Fi networks in range, strongest first, and what is connected now."""
+    if OS != "Linux" or not shutil.which("nmcli"): return {"error": "Wi-Fi can be chosen here only on Linux with NetworkManager."}
+    if "wifi" not in _nmcli("-t", "-f", "TYPE", "device").stdout.split():
+        return {"nets": [], "error": "No Wi-Fi was found on this computer (or it needs a driver the stick doesn't have). Plug in a network cable: it connects by itself."}
+    _nmcli("radio", "wifi", "on")
+    r = _nmcli("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes")
+    nets = {}
+    for l in r.stdout.splitlines():
+        f = _nm_split(l)
+        if len(f) < 4 or not f[1]: continue
+        sig = int(f[2]) if f[2].isdigit() else 0
+        if f[1] not in nets or sig > nets[f[1]]["signal"]:
+            nets[f[1]] = {"ssid": f[1], "signal": sig, "secure": f[3] not in ("", "--"), "on": f[0] == "*" or nets.get(f[1], {}).get("on", False)}
+    return {"nets": sorted(nets.values(), key=lambda n: (not n["on"], -n["signal"]))}
+
+def wifi_connect(p):
+    ssid = clean_text(p.get("ssid"), 64); pw = str(p.get("password") or "")[:128]
+    if not ssid: raise Nope("Pick a Wi-Fi network first.")
+    a = ["device", "wifi", "connect", ssid] + (["password", pw] if pw else [])
+    r = _nmcli("--wait", "30", *a)
+    if r.returncode == 0: return {"ok": True, "text": f"Connected to {ssid}."}
+    m = (r.stderr or r.stdout).lower()
+    if "secrets were required" in m or "password" in m or "802-11-wireless-security" in m:
+        return {"error": f"{ssid} didn't accept that password. Check it (capital letters count) and try again."}
+    return {"error": f"Couldn't connect to {ssid}. Move closer to the router, or plug in a network cable."}
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
@@ -727,10 +787,12 @@ def main():
         tmp = portfile + ".tmp"; open(tmp, "w").write(str(srv.server_address[1])); os.chmod(tmp, 0o644); os.replace(tmp, portfile)
         srv.serve_forever()
     elif "--no-browser" in sys.argv or "--browser" in sys.argv:
-        if OS != "Windows" and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
+        if OS != "Windows" and os.geteuid() != 0 and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
         srv = S(("127.0.0.1", int(os.environ.get("UNBRICK_PORT", "0") or 0)), H); url = f"http://127.0.0.1:{srv.server_address[1]}/?t={TOKEN}"
         if "--browser" in sys.argv: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-        else: open(os.path.join(STICK, ".gui-url"), "w").write(url)
+        else:
+            try: open(os.path.join(STICK, ".gui-url"), "w").write(url)
+            except OSError: print(url, flush=True)   # a read-only stick: whoever started us reads it here
         srv.serve_forever()
     else:
         import tempfile, time, shlex

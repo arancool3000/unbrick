@@ -19,6 +19,21 @@ whiptail
 less
 nano
 
+# the graphical screen: the Unbrick app itself, full screen (mouse, keyboard, touch).
+# cage = a one-window Wayland "kiosk" screen, cog = a small web view (WPE WebKit), seatd = screen/input access (its service runs by itself).
+# Mesa draws with the graphics chip (Intel, AMD, NVIDIA via nouveau, virtio) or, without one, in software (llvmpipe),
+# also on the plain firmware screen (simpledrm). The text menu stays as the fallback ("simple screen mode").
+cage
+cog
+seatd
+libegl-mesa0
+libgl1-mesa-dri
+libgles2
+fonts-dejavu-core
+xkb-data
+firmware-intel-graphics [amd64]
+firmware-amd-graphics [amd64]
+
 # internet: cable connects by itself, Wi-Fi is picked on screen (nmtui)
 network-manager
 wpasupplicant

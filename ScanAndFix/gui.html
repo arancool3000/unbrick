@@ -113,6 +113,9 @@ h1 .tag{margin-left:8px}
  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
  <symbol id="i-browse" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2"/><path d="M3.5 7.5v10a2 2 0 0 0 2 2h5"/><circle cx="16.5" cy="16" r="3"/><path d="m18.7 18.2 2 2"/></symbol>
  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+ <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9a13 13 0 0 1 18 0M6 12.5a8.5 8.5 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 19.5h.01"/></symbol>
+ <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4.5h-4.5"/></symbol>
+ <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
 </svg>
 
@@ -122,6 +125,14 @@ h1 .tag{margin-left:8px}
   <p id="countp">Disk check, system files, services, network, virus scan. Risky steps still ask first.</p>
   <div class="line"><i id="arc"></i></div>
   <div class="row"><button class="pill dark" onclick="stopCount();go('auto')">Start now</button><button class="pill" onclick="choose()">Let me choose</button></div>
+</section>
+
+<section class="overlay hide" id="wifi">
+  <div class="h">Connect to Wi-Fi</div>
+  <p id="wifip">Looking for Wi-Fi networks...</p>
+  <div id="wifilist" style="max-width:520px;max-height:40vh;overflow:auto;margin-bottom:14px"></div>
+  <div class="row" id="wifipw" style="max-width:520px;margin-bottom:14px"><input type="password" id="wifipass" placeholder="Wi-Fi password" style="flex:1;font:inherit;padding:9px 14px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink)"></div>
+  <div class="row"><button class="pill dark" id="wificon" onclick="wifiConnect()" disabled>Connect</button><button class="pill" onclick="wifiOpen()">Look again</button><button class="pill" onclick="q('#wifi').classList.add('hide')">Back</button></div>
 </section>
 
 <div class="app">
@@ -139,7 +150,10 @@ h1 .tag{margin-left:8px}
     <button class="rb" data-v="reports" data-tip="Reports"><svg class="i"><use href="#i-clock"/></svg></button>
     <div class="spacer"></div>
     <button class="rb" data-v="settings" data-tip="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
-    <button class="rb" data-tip="Close Unbrick" onclick="quit()"><svg class="i"><use href="#i-x"/></svg></button>
+    <button class="rb rescue-only" data-tip="Connect to Wi-Fi" onclick="wifiOpen()"><svg class="i"><use href="#i-wifi"/></svg></button>
+    <button class="rb rescue-only" data-tip="Restart" onclick="power('reboot')"><svg class="i"><use href="#i-restart"/></svg></button>
+    <button class="rb rescue-only" data-tip="Switch off" onclick="power('poweroff')"><svg class="i"><use href="#i-power"/></svg></button>
+    <button class="rb not-rescue" data-tip="Close Unbrick" onclick="quit()"><svg class="i"><use href="#i-x"/></svg></button>
   </nav>
 
   <div class="bar left"><span class="t" id="ftitle">Activity</span><span class="sp"></span><span class="chip" id="fstate"></span><button class="pill hide" id="stopbtn" onclick="stopJob()">Stop</button></div>
@@ -289,6 +303,25 @@ window.addEventListener('error',e=>{ e.preventDefault(); soft(); });
 window.addEventListener('unhandledrejection',e=>{ e.preventDefault(); soft(); });
 
 document.querySelectorAll(OS==='Windows'?'.nix-only':'.win-only').forEach(e=>e.classList.add('hide'));
+// the stick's own rescue system: this screen is the whole computer, so it offers Wi-Fi, restart and switch off
+const RESCUE='__RESCUE__'==='1';
+document.querySelectorAll(RESCUE?'.not-rescue':'.rescue-only').forEach(e=>e.classList.add('hide'));
+let wifiPick=null;
+async function wifiOpen(){ q('#wifi').classList.remove('hide'); q('#wifilist').innerHTML=''; q('#wifip').textContent='Looking for Wi-Fi networks...'; wifiPick=null; q('#wificon').disabled=true;
+  const r=await api('/wifi'); if(!r||r.error){ q('#wifip').textContent=(r&&r.error)||LOST; return; }
+  if(!r.nets.length){ q('#wifip').textContent='No Wi-Fi networks found. Move closer to the router and press Look again, or plug in a network cable.'; return; }
+  q('#wifip').textContent='Pick your network, type its password, then Connect. A network cable connects by itself.';
+  r.nets.forEach(n=>{ const b=el('button','pill',(n.on?'Connected: ':'')+n.ssid+'  '+(n.secure?'(password)':'(open)')+'  '+n.signal+'%');
+    b.style.cssText='display:block;width:100%;text-align:left;margin-bottom:6px';
+    b.onclick=()=>{ wifiPick=n; document.querySelectorAll('#wifilist .pill').forEach(x=>x.classList.remove('dark')); b.classList.add('dark'); q('#wificon').disabled=false; q('#wifipw').style.display=n.secure?'':'none'; if(n.secure) q('#wifipass').focus(); };
+    q('#wifilist').append(b); }); }
+async function wifiConnect(){ if(!wifiPick) return; q('#wificon').disabled=true; q('#wifip').textContent='Connecting to '+wifiPick.ssid+'...';
+  const r=await api('/wifi',{ssid:wifiPick.ssid,password:v('wifipass')}); q('#wificon').disabled=false;
+  q('#wifip').textContent=(r&&(r.error||r.text))||LOST; if(r&&r.ok){ q('#wifipass').value=''; setTimeout(()=>q('#wifi').classList.add('hide'),1500); } }
+q('#wifipass').addEventListener('keydown',e=>{ e.stopPropagation(); if(e.key==='Enter') wifiConnect(); });
+async function power(what){ if(running&&!confirm('A repair is still running. '+(what==='reboot'?'Restart':'Switch off')+' anyway?')) return;
+  if(!running&&!confirm(what==='reboot'?'Restart the computer now? Take the stick out first if you want it to start normally.':'Switch the computer off now?')) return;
+  await api('/power',{what}); document.body.innerHTML='<p style="padding:40px;color:#888">'+(what==='reboot'?'Restarting...':'Switching off...')+'</p>'; }
 document.querySelectorAll('.rb[data-v]').forEach(b=>b.onclick=()=>show(b.dataset.v));
 function show(n){document.querySelectorAll('.rb[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===n));
   document.querySelectorAll('.view').forEach(x=>{x.classList.toggle('hide',x.dataset.v!==n); if(x.dataset.v===n) q('#dtitle').innerHTML=x.dataset.t;});
