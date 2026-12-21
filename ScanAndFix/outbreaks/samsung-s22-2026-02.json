@@ -1,0 +1,34 @@
+{
+ "id": "samsung-s22-2026-02",
+ "title": "Samsung Galaxy S22 February 2026 update boot loop",
+ "date": "2026-02-20",
+ "platforms": [
+  "android"
+ ],
+ "summary": "After the February 2026 security update, owners of Galaxy S22 / S22+ / S22 Ultra reported logo boot loops, freezing and overheating. As of the last reports Samsung had not issued a public statement or fix, the update is not proven to be the cause, and some service centres diagnosed board failures. Guide only.",
+ "detect": {
+  "type": "android",
+  "model": "^SM-S90[168]"
+ },
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Force restart: hold Volume Down + Power for about 10 seconds.",
+    "Try Safe Mode (hold Volume Down while the Samsung logo shows). If it stays up, copy photos off at once and check for any newer update.",
+    "Not confirmed by Samsung: some users reported that updating One UI Home helped.",
+    "If it still loops: Samsung Smart Switch (PC/Mac) > More > Emergency software recovery, or a Samsung service centre. Ask whether the repair is covered, since the fault followed an update.",
+    "Factory reset (recovery mode) only as a last resort: it erases the phone, then asks for the Google account that was on it."
+   ]
+  }
+ ],
+ "undo": [],
+ "notes": [
+  "If the phone hasn't installed the February 2026 update yet, Android Authority advised waiting."
+ ],
+ "sources": [
+  "https://www.androidauthority.com/galaxy-s22-boot-loop-issue-after-february-2026-update-3643129/",
+  "https://piunikaweb.com/2026/02/22/s22-users-report-bootloop-issues-after-feb-patch/",
+  "https://www.notebookcheck.net/Software-update-renders-popular-Samsung-Galaxy-smartphone-unusable-leaving-customers-with-potentially-high-repair-bills.934972.0.html"
+ ]
+}

@@ -132,7 +132,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ('reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop')
+TOOLS = ('reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'outbreak', 'bootloop')
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -221,6 +221,14 @@ def tool_cmd(t, what, p):
     if t == "report": return py("report_html.py", env=env)
     if t == "usbguard": return py("badusb_guard.py", env=env)
     if t == "hwdetective": return py("hwdetective.py", env=env)
+    if t == "outbreak":
+        if what == "update": return py("outbreak.py", "update", env=env)
+        rid = clean_text(p.get("name"), 80).strip().lower() or "matched"
+        if not re.fullmatch(r"[a-z0-9-]{3,61}", rid): raise Nope("Type a recipe id from the list (or leave it empty).")
+        if what == "fix": return py("outbreak.py", "fix", rid, "--confirm", "FIX", env=env)   # the page asked first
+        if what == "undo": return py("outbreak.py", "undo", rid, env=env)
+        return py("outbreak.py", "scan", env=env)
+    if t == "bootloop": return py("bootloop.py", "backup" if what == "fix" else "doctor", env=env)
     if t == "phonereviver": return py("phonereviver.py", "undo" if what == "undo" else "doctor", env=env)
     if t == "disksurgeon":   # check explains, fix also tests every repair on a copy; writing needs --apply and a typed word in a terminal
         d = clean_text(p.get("name"), 300)
@@ -316,7 +324,7 @@ def build(action, p):
         if OS == "Windows": return ps("autostart-install.ps1", what, *(["-Yes"] if what != "status" else []))
         return sh("autostart-install.sh", what, *(["--yes"] if what != "status" else []))
     if action == "tool":
-        return tool_cmd(choice(p, "id", TOOLS), choice(p, "what", ("check", "fix", "undo"), "check"), p)
+        return tool_cmd(choice(p, "id", TOOLS), choice(p, "what", ("check", "fix", "undo", "update"), "check"), p)
     if action == "disks":
         if OS == "Windows": return ["powershell", "-NoProfile", "-Command", "Get-Disk | Format-Table -AutoSize; Get-Volume | Format-Table -AutoSize"], None, None
         return (["diskutil", "list"] if OS == "Darwin" else ["lsblk", "-o", "NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL"]), None, None
@@ -656,6 +664,10 @@ def facts():
     try:
         f["os_version"] = platform.mac_ver()[0] if OS == "Darwin" else (platform.version() if OS == "Windows" else
                           next((l.split("=", 1)[1].strip().strip('"') for l in open("/etc/os-release") if l.startswith("PRETTY_NAME=")), platform.release()))
+    except Exception: pass
+    try:   # the last outbreak scan, for the main screen
+        o = json.load(open(os.path.join(STICK, "Reports", "outbreak-last.json")))
+        f["outbreak"] = "; ".join(m["title"] for m in o.get("matches", [])[:3]) or None
     except Exception: pass
     try:
         du = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\" if OS == "Windows" else "/")

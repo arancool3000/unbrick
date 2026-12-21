@@ -1,0 +1,33 @@
+{
+ "id": "pixel-2026-03",
+ "title": "Google Pixel March 2026 update boot loop (Pixel 6 to Pixel 10)",
+ "date": "2026-03-10",
+ "platforms": [
+  "android"
+ ],
+ "summary": "The March 2026 Pixel update (Android 16 QPR3) left some Pixel 6 to Pixel 10 phones stuck on the G logo or rebooting into recovery. Google paused the rollout; the April patch didn't fix it; a data-keeping fix was tested and later updates and a Google web recovery tool were reported. (Asked for as 'March 2025': the verified incident is March 2026.)",
+ "detect": {
+  "type": "android",
+  "model": "^Pixel (6|7|8|9|10)"
+ },
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Force restart: hold Power for 30 seconds.",
+    "Some owners got Safe Mode to start while plugged in long enough to back up: do that first.",
+    "If the phone reaches recovery: sideload Google's FULL OTA for your exact model from developers.google.com/android/ota with 'Apply update from ADB'. A full OTA keeps your data.",
+    "Otherwise use Google's Android Flash Tool (flash.android.com) with your official factory image. Untick 'Wipe' where offered; a full flash with wipe erases the phone.",
+    "Contact Google Support: replacements were offered to some affected owners.",
+    "Factory reset only as a last resort; the phone then asks for the Google account that was on it."
+   ]
+  }
+ ],
+ "undo": [],
+ "sources": [
+  "https://www.androidauthority.com/google-pixel-march-update-boot-loop-3655031/",
+  "https://9to5google.com/2026/04/10/google-pixel-bootloop-issue-march-update/",
+  "https://www.androidcentral.com/phones/google-pixel/caught-in-a-loop-googles-march-update-causes-booting-issues-for-its-pixels",
+  "https://developers.google.com/android/ota"
+ ]
+}

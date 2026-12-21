@@ -1,0 +1,30 @@
+{
+ "id": "chromecast-cert-2025-03",
+ "title": "Chromecast (2nd gen) and Chromecast Audio 'untrusted device' (March 2025)",
+ "date": "2025-03-09",
+ "platforms": [
+  "router"
+ ],
+ "summary": "A Google intermediate certificate expired on 9 March 2025, so 2nd-gen Chromecasts and Chromecast Audio stopped casting or setting up. Google asked owners NOT to factory reset and rolled out a firmware fix that moves them to a new certificate.",
+ "detect": {
+  "type": "router_model",
+  "model": "Chromecast 2nd gen / Chromecast Audio"
+ },
+ "ask_if_unknown": true,
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Do NOT factory reset it: reset devices were left out of the first fix.",
+    "Leave it plugged in and on Wi-Fi so Google's fix can install; unplug and replug once.",
+    "Already reset? Check Google's Nest help pages for the current status; reset devices were not covered by the first fix."
+   ]
+  }
+ ],
+ "undo": [],
+ "sources": [
+  "https://www.theregister.com/2025/03/10/google_chromecast_outage/",
+  "https://www.theregister.com/2025/03/13/google_chromecast_fix/",
+  "https://www.androidauthority.com/chromecast-device-authentication-error-3533424"
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "id": "win10-kb5021233-2022-12",
+ "title": "Windows 10 KB5021233 (December 2022): blue screen 0xc000021a at start",
+ "date": "2022-12-13",
+ "platforms": [
+  "windows"
+ ],
+ "summary": "Microsoft confirmed that after KB5021233 some Windows 10 PCs (20H2-22H2) can't start and show 0xc000021a, because hidparse.sys in System32 and System32\\drivers no longer match. Microsoft's workaround copies the drivers version into System32 from the recovery environment; KB5022282 fixed it.",
+ "detect": {
+  "type": "all",
+  "checks": [
+   {
+    "type": "os",
+    "is": "windows"
+   },
+   {
+    "type": "kb_installed",
+    "kb": "KB5021233"
+   },
+   {
+    "type": "bugcheck",
+    "codes": [
+     "0xc000021a"
+    ]
+   }
+  ]
+ },
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "Microsoft's workaround, from the Unbrick boot menu (8 Command prompt) or Windows Recovery > Command Prompt:",
+    "xcopy C:\\Windows\\System32\\drivers\\hidparse.sys C:\\Windows\\System32\\hidparse.sys   (use the real drive letter of Windows)",
+    "Restart. Then install KB5022282 or later from Windows Update.",
+    "Microsoft says not to delete hidparse.sys and not to use other workarounds."
+   ]
+  },
+  {
+   "action": "uninstall_kb",
+   "kb": "KB5021233"
+  }
+ ],
+ "undo": [],
+ "notes": [
+  "The second step (removing KB5021233) is only needed if the copy doesn't help."
+ ],
+ "sources": [
+  "https://support.microsoft.com/en-us/kb/5021233",
+  "https://www.theregister.com/2022/12/20/microsoft_windows_10_crash/"
+ ]
+}

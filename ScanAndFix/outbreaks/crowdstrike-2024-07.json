@@ -1,0 +1,63 @@
+{
+ "id": "crowdstrike-2024-07",
+ "title": "CrowdStrike July 2024 crash loop (channel file 291)",
+ "date": "2024-07-19",
+ "platforms": [
+  "windows"
+ ],
+ "summary": "A faulty CrowdStrike Falcon content update (channel file 291, released 04:09 UTC on 19 July 2024) made Windows PCs with the Falcon sensor blue-screen on every start. About 8.5 million devices were hit. The fix is to remove the C-00000291*.sys file stamped 04:09 UTC; Unbrick renames it instead of deleting it.",
+ "detect": {
+  "type": "all",
+  "checks": [
+   {
+    "type": "os",
+    "is": "windows"
+   },
+   {
+    "type": "file_glob",
+    "path": "C:\\Windows\\System32\\drivers\\CrowdStrike\\C-00000291*.sys",
+    "mtime_utc_range": [
+     "2024-07-19T04:09:00Z",
+     "2024-07-19T05:26:59Z"
+    ]
+   }
+  ]
+ },
+ "fix": [
+  {
+   "action": "guide",
+   "steps": [
+    "If the drive is BitLocker-encrypted, the boot menu needs the 48-digit recovery key first (aka.ms/myrecoverykey for personal Microsoft accounts; work PCs: ask IT). Unlock with: manage-bde -unlock C: -RecoveryPassword <key>"
+   ]
+  },
+  {
+   "action": "rename_file",
+   "glob": "C:\\Windows\\System32\\drivers\\CrowdStrike\\C-00000291*.sys",
+   "mtime_utc_range": [
+    "2024-07-19T04:09:00Z",
+    "2024-07-19T05:26:59Z"
+   ]
+  }
+ ],
+ "after": [
+  "Restart normally. The Falcon sensor downloads the corrected channel file (stamped 05:27 UTC or later) by itself."
+ ],
+ "undo": [
+  {
+   "action": "guide",
+   "steps": [
+    "Undo only puts the renamed file back; the bad 04:09 version will crash Windows again. Normally you never need it."
+   ]
+  }
+ ],
+ "notes": [
+  "Only the version stamped 04:09 UTC is bad; the 05:27 UTC and later versions are fine, so a healthy CrowdStrike PC does not match.",
+  "Microsoft's recovery tool and CrowdStrike's own guidance delete the file; renaming does the same job and can be undone.",
+  "If Windows lost the file's date (copied files), rename by hand: ren C-00000291*.sys *.sys.unbrick-disabled in that folder."
+ ],
+ "sources": [
+  "https://www.crowdstrike.com/blog/falcon-update-for-windows-hosts-technical-details/",
+  "https://www.crowdstrike.com/falcon-content-update-remediation-and-guidance-hub/",
+  "https://blogs.microsoft.com/blog/2024/07/20/helping-our-customers-through-the-crowdstrike-outage/"
+ ]
+}
