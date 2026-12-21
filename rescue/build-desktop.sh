@@ -32,7 +32,11 @@ PKGS=$(sed 's/#.*//' "$HERE/desktop-packages.txt" | awk -v a="[$ARCH]" -v o="$OF
   'NF==1{print $1} NF==2 && $2==a{print $1} NF==2 && $2=="[office]" && o=="1"{print $1}')
 
 echo "== desktop 1/3 installing the desktop on top of the rescue system"
-mount -t overlay overlay -o "lowerdir=$BASE,upperdir=$U,workdir=$D/work" "$M"
+if ! mount -t overlay overlay -o "lowerdir=$BASE,upperdir=$U,workdir=$D/work" "$M" 2>/dev/null; then
+  # inside a container /var/tmp is itself an overlay, which can't hold another one: work in memory instead
+  mount -t tmpfs -o size=8G tmpfs "$D"; mkdir -p "$U" "$D/work" "$M"
+  mount -t overlay overlay -o "lowerdir=$BASE,upperdir=$U,workdir=$D/work" "$M"
+fi
 mount -t proc proc "$M/proc"; mount --rbind /sys "$M/sys"; mount --make-rslave "$M/sys"
 mount --rbind /dev "$M/dev"; mount --make-rslave "$M/dev"; mount -t tmpfs tmpfs "$M/run"; mount -t tmpfs tmpfs "$M/tmp"
 cp /etc/resolv.conf "$M/etc/resolv.conf" 2>/dev/null || true

@@ -159,7 +159,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the rescue system (Debian 13, amd64) inside a Debian container
         run: |
-          docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie bash -c '
+          sudo mkdir -p /mnt/unbrick-work
+          docker run --rm --privileged -v "$PWD:/src" -v /mnt/unbrick-work:/var/tmp -w /src debian:trixie bash -c '
             set -e
             apt-get update -qq
             apt-get install -y -qq mmdebstrap squashfs-tools dpkg-dev ca-certificates >/dev/null
