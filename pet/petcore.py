@@ -217,6 +217,6 @@ def run_script(gen, on_done):
 Walker = Stash
 try:                                    # the quadruped motion system (motion.py + frames3/), when its frames are there
     import motion as _motion
-    if os.environ.get("STASH_QUAD") == "1" and _motion.available(): Walker = _motion.Walker   # 4-leg version: opt-in until it looks better
+    if os.environ.get("STASH_QUAD", "1") == "1" and _motion.available(): Walker = _motion.Walker   # the scenes need its API
 except Exception as _ex:
     print("motion.py unavailable, using the old walker:", _ex)

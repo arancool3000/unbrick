@@ -164,6 +164,13 @@ class FX(NSView):
 
 
 # ------------------------------------------------------------------------------------------------ water on the glass
+CLEAN = [None, 1.0]
+def snap_clean():
+    try:
+        img = Quartz.CGWindowListCreateImage(Quartz.CGRectInfinite, Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID, Quartz.kCGWindowImageDefault)
+        if img: CLEAN[0] = img; CLEAN[1] = Quartz.CGImageGetWidth(img) / NSScreen.screens()[0].frame().size.width
+    except Exception: pass
+
 class Splat:
     """A splash that hit the screen glass. Each drop is a clear lens: the screen behind it (captured once, our own
     windows excluded) is bulged through Core Image - magnified in the middle, squeezed at the rim, with red/green/blue
@@ -190,8 +197,8 @@ class Splat:
         if bg is None:
             try:
                 H = NSScreen.screens()[0].frame().size.height; bx, by, bw, bh = self.box
-                cg = Quartz.CGWindowListCreateImage(Quartz.CGRectMake(bx, H - by - bh, bw, bh), Quartz.kCGWindowListOptionOnScreenBelowWindow,
-                                                    fx.window().windowNumber(), Quartz.kCGWindowImageDefault)
+                # crop from the clean picture taken before any fighter appeared, so a fighter never gets "frozen" into a drop
+                cg = Quartz.CGImageCreateWithImageInRect(CLEAN[0], Quartz.CGRectMake(bx * CLEAN[1], (H - by - bh) * CLEAN[1], bw * CLEAN[1], bh * CLEAN[1])) if CLEAN[0] else None
                 if cg and Quartz.CGImageGetWidth(cg) > 2: self.bg = NSImage.alloc().initWithCGImage_size_(cg, (bw, bh))
             except Exception: self.bg = None
         self.cache = {}; self.ci = None; self.k = 1.0
@@ -297,6 +304,7 @@ class Splat:
 class Fight(NSObject):
     @objc.python_method
     def start(self):
+        snap_clean()
         scr = NSScreen.mainScreen().frame(); vis = NSScreen.mainScreen().visibleFrame()
         self.W = scr.size.width; cx = scr.origin.x + self.W / 2; gy = vis.origin.y + vis.size.height * 0.36
         self.sx, self.rx, self.gy = cx - self.W / 8, cx + self.W / 8, gy          # 1/4 screen width apart, centred
