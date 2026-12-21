@@ -676,7 +676,7 @@ def capabilities():
     """What this computer and this stick can do, so the page can label tools that aren't here yet."""
     has = lambda f: os.path.isfile(os.path.join(HERE, f))
     nix = OS != "Windows"
-    return {"os": OS, "live": OS == "Linux", "migrate": OS == "Linux", "recover": nix, "protect": nix,
+    return {"os": OS, "live": has({"Darwin": "behaviour-mac.py", "Windows": "behaviour-windows.ps1"}.get(OS, "live.py")), "migrate": OS == "Linux", "recover": nix, "protect": nix,
             "drivetools": has("drivetools.py"), "guardian_unix": nix and has("guardian-unix.sh"),
             "selfcheck": has("selfcheck.py"), "servermode": nix and has("servermode.sh"),
             "scenes": OS == "Darwin" and os.path.isfile(SCENES)}
