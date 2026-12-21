@@ -1551,14 +1551,24 @@ def earlier_versions(s, folders):
         s.place("versions", "Earlier versions: none kept on this computer"); return
     s.place("versions", f"Earlier versions: {len(snaps)} found")
     roots = []   # (label, root of snapshot, base path it mirrors)
+    asked = False
     if not is_admin():
-        s.place("versions", "Earlier versions need admin rights to open: start Unbrick with Start Here"); return
+        if OS == "Darwin" and any(k == "tm" for _, k, _ in snaps):
+            asked = True   # ask once with the normal macOS password box; the snapshots are only mounted read-only
+            say("  Opening Time Machine snapshots needs your Mac password: macOS will ask for it in its own window.")
+        else:
+            s.place("versions", "Earlier versions need admin rights to open: start Unbrick with Start Here"); return
+    def mount_snap(info, vol, mp):
+        if not asked: return run(["mount_apfs", "-o", "ro,nobrowse", "-s", info, vol, mp], 120)
+        q = lambda x: "'" + x.replace("'", "'\\''") + "'"
+        cmd = f"/sbin/mount_apfs -o ro,nobrowse -s {q(info)} {q(vol)} {q(mp)}"
+        return run(["osascript", "-e", f"do shell script {json.dumps(cmd)} with administrator privileges"], 180)
     for label, kind, info in snaps:
         if s.time_left() < 0: break
         if kind == "tm":
             vol = "/System/Volumes/Data" if os.path.isdir("/System/Volumes/Data") else "/"
             mp = os.path.join(s.mnt, str(len(s.mounts) + 1)); os.makedirs(mp, exist_ok=True)
-            rc, _ = run(["mount_apfs", "-o", "ro,nobrowse", "-s", info, vol, mp], 120)
+            rc, _ = mount_snap(info, vol, mp)
             if rc == 0: s.mounts.append(mp); roots.append((label, mp, "/"))
             else: s.place("versions", f"{label}: couldn't be opened")
         elif kind == "tmbackup":
@@ -2309,9 +2319,14 @@ def cmd_search(args):
         if not os.path.exists(args.carve) and not re.fullmatch(r"[A-Za-z]:|\\\\\.\\\w+", args.carve):
             say(f"The drive {args.carve} wasn't found. Pick one from the drive list and try again."); return 2
         theirs |= whole_disks(args.carve)
-    if mine & theirs:
-        say("The stick is on the same drive as the files you want back, and saving here could overwrite them. "
+    same = bool(mine & theirs)
+    if same and args.carve:
+        say("The stick is on the same drive as the files you want back, and searching free space while saving here could overwrite them. "
             "Run Deep Recovery from the Unbrick stick (or save to another drive with --stick)."); return 1
+    if same:   # snapshots, backups and app copies are frozen, intact copies: saving next to them can't harm them
+        say("Saving on the same drive, so only the safe steps run: earlier versions (snapshots, backups) and app/cloud copies. "
+            "For a deeper search of free space, run it from the Unbrick stick.")
+        args.no_memory = True
     if not os.path.isdir(stick) or not os.access(stick, os.W_OK):
         say("The stick can't be written to. Check it isn't locked or full, then try again."); return 1
     try: s = Session(stick, want, args)
