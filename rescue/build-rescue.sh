@@ -112,7 +112,7 @@ cp "$ROOT/usr/share/unbrick-packages.txt" "$OUT/unbrick/$LIVE/packages.txt"
 big=$(find "$OUT" -type f -size +4194303k)
 [ -z "$big" ] || { echo "Too big for a FAT32 stick: $big"; exit 1; }
 # the optional "Use this computer anyway" desktop layer (desktop.squashfs); DESKTOP=0 leaves it out
-if [ "${DESKTOP:-1}" = 1 ]; then WORK="$WORK" "$HERE/build-desktop.sh" "$ARCH" "$OUT"
+if [ "${DESKTOP:-1}" = 1 ]; then WORK="$WORK" bash "$HERE/build-desktop.sh" "$ARCH" "$OUT"
 else echo "filesystem.squashfs" > "$OUT/unbrick/$LIVE/filesystem.module"; fi
 big=$(find "$OUT" -type f -size +4194303k); [ -z "$big" ] || { echo "Too big for a FAT32 stick: $big"; exit 1; }
 echo "Rescue system ($ARCH) ready in $OUT: $(du -sh "$OUT/unbrick/$LIVE" | cut -f1) for the system, $(du -sh "$OUT/EFI" | cut -f1) for start-up."
