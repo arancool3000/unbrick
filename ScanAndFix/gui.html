@@ -97,7 +97,19 @@ h1 .tag{margin-left:8px}
 .overlay .n{font-size:clamp(120px,22vw,260px);font-weight:600;letter-spacing:-.06em;line-height:.9;font-variant-numeric:tabular-nums;margin-left:-.05em}
 .overlay .h{font-size:20px;font-weight:600;margin:16px 0 4px}
 .overlay p{color:var(--ink2);margin:0 0 22px;max-width:50ch}
-.tdots{display:flex;gap:6px;margin-bottom:28px}.tdots i{width:22px;height:4px;border-radius:2px;background:var(--line)}.tdots i.on{background:var(--ink)}
+#tour{justify-content:flex-start;padding:0}
+.tbody{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 10vw;animation:tin .35s ease}
+@keyframes tin{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.tbody .em{font-size:64px;line-height:1;margin-bottom:18px}.tbody .k{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:6px}
+.tbody h2{font-size:clamp(28px,4vw,44px);letter-spacing:-.03em;margin:0 0 8px;text-transform:none;color:var(--ink);font-weight:650}.tbody p{max-width:56ch}
+.topts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;max-width:720px}
+.topt{text-align:left;border:1.5px solid var(--line);border-radius:14px;padding:14px 16px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit;transition:border-color .15s,transform .15s}
+.topt:hover{transform:translateY(-2px)}.topt.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}.topt b{display:block;font-size:15px;margin-bottom:4px}.topt span{color:var(--ink2);font-size:13px}
+.tfeat{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;max-width:760px}.tfeat div{background:var(--soft);border-radius:14px;padding:14px 16px}.tfeat b{display:block;margin-bottom:4px}.tfeat span{color:var(--ink2);font-size:13px}
+.tskip{position:absolute;top:18px;right:22px;background:none;border:0;color:var(--ink3);font:inherit;cursor:pointer}
+.tnav{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:0 10vw 16px;color:var(--ink3);font-size:13px}
+.tarrow{width:48px;height:48px;border-radius:50%;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font-size:20px;cursor:pointer}.tarrow.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}.tarrow:disabled{opacity:.3;cursor:default}
+.tbar{height:6px;background:var(--line)}.tbar i{display:block;height:100%;width:0;background:var(--ink);transition:width .4s ease}
 .overlay .row{display:flex;gap:8px}.overlay .pill{padding:9px 18px;font-size:14px}
 .overlay .line{height:2px;background:var(--line);max-width:420px;margin-bottom:22px}.overlay .line i{display:block;height:100%;background:var(--ink);width:100%;transition:width 1s linear}
 @media (max-width:820px){.app{grid-template-columns:52px 1fr;grid-template-rows:44px auto 1fr}.feed{grid-column:2;border-right:0;border-bottom:1px solid var(--line);max-height:45vh}.bar.left{display:none}.detail{grid-column:2;padding:20px 16px}.step .body{margin-left:0}}
@@ -134,11 +146,10 @@ h1 .tag{margin-left:8px}
 </section>
 
 <section class="overlay hide" id="tour">
-  <div class="tdots" id="tdots"></div>
-  <div class="n" id="tbig" style="font-size:clamp(64px,10vw,120px)"></div>
-  <div class="h" id="th"></div>
-  <p id="tp"></p>
-  <div class="row" id="trow"></div>
+  <button class="tskip" onclick="endTour()">Skip setup</button>
+  <div class="tbody" id="tbody"></div>
+  <div class="tnav"><button class="tarrow" id="tback" aria-label="Back" onclick="tmove(-1)">&#8592;</button><span id="tcount"></span><button class="tarrow dark" id="tnext" aria-label="Next" onclick="tmove(1)">&#8594;</button></div>
+  <div class="tbar"><i id="tfill"></i></div>
 </section>
 
 <section class="overlay hide" id="wifi">
@@ -285,6 +296,8 @@ h1 .tag{margin-left:8px}
     <div class="page view hide" data-v="settings" data-t="Settings">
       <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
       <h2>When Unbrick opens</h2>
+      <div class="tool"><div class="h"><b>Offer a repair when Unbrick opens</b><button class="sw" id="swauto" role="switch" aria-checked="true" aria-label="Offer a repair when Unbrick opens" onclick="saveSetting('auto_repair',!SET.auto_repair)"><i></i></button></div>
+        <p>A 10-second countdown, then the automatic repair. Any key cancels. <a href="#" onclick="tstep=0;tour();return false">Run setup again</a></p></div>
       <div class="tool" data-need="live"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
       <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Desktop animations</b><button class="sw" id="swscenes" role="switch" aria-checked="true" aria-label="Desktop animations" onclick="saveSetting('desktop_animations',!SET.desktop_animations)"><i></i></button></div>
@@ -360,22 +373,30 @@ function startCount(){ q('#count').classList.remove('hide');
   document.addEventListener('keydown',()=>{ if(!q('#count').classList.contains('hide')) choose(); },{once:true}); }
 function stopCount(){clearInterval(timer); q('#count').classList.add('hide');}
 function choose(){ const was=!q('#count').classList.contains('hide'); stopCount(); if(was&&pendingLive){ pendingLive=false; go('live'); } }
-// First time on this stick: a short tour instead of the countdown. Nothing runs until the person chooses.
-const TOUR=[
- ['Hi','Welcome to Unbrick','Your repair kit for computers that won\'t start, are slow, keep crashing or have lost files. This quick tour takes under a minute.'],
- ['1','Repair','One button checks the disk, system files, services and network, and scans for viruses. Safe fixes happen on their own; anything risky asks you first, and removed files are kept in quarantine so you can undo.'],
- ['2','Tools','Down the left: recover deleted files, fix drives, printers, Wi-Fi, touch boards, TVs, consoles and more. The Tool shop has over 100 trusted free tools, each with what it does and how to run it.'],
- ['3','Ask for a fix','Not sure where to start? Type the problem in plain words, like "laptop won\'t connect to Wi-Fi", and Unbrick finds the right guide and tool.'],
- ['4','When a computer won\'t start','Start the computer from this stick and Unbrick\'s own rescue system opens with the same tools, even if Windows or macOS is broken.'],
- ['Go','You\'re set','From next time, Unbrick offers an automatic repair as soon as it opens, which you can always cancel. What now?']];
+// First time on this stick: a short setup instead of the countdown. Nothing runs until the person chooses.
+const TS={auto_repair:true,live:false,scenes:true,plug:false,run:null};
+function topts(key,opts){ return '<div class="topts">'+opts.map(([v,t,d])=>`<button class="topt${TS[key]===v?' on':''}" onclick="TS['${key}']=${JSON.stringify(v)};tour()"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
+function tsteps(){ const st=[
+ ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
+ ()=>`<div class="em">⚡</div><div class="k">When Unbrick opens</div><h2>Start repairing straight away?</h2><p>Handy when you're fixing lots of computers.</p>`+topts('auto_repair',[[true,'Offer a repair','A 10-second countdown, then an automatic repair. Any key cancels.'],[false,'Just open','Show the tools and let me choose.']]),
+ ()=>`<div class="em">🛡️</div><div class="k">Live protection</div><h2>Keep watching after the repair?</h2><p>While Unbrick is open, it spots malware by what it does and fixes damage as it happens.</p>`+topts('live',[[true,'Yes, watch','Starts right after the automatic repair.'],[false,'Not now','You can turn it on in Settings any time.']])];
+ if(!CAN.live) st.pop();
+ if(CAN.scenes) st.push(()=>`<div class="em">🐿️</div><div class="k">Meet Stash</div><h2>Let Stash run around the screen?</h2><p>Unbrick's squirrel plays little animations on the desktop while it works. Purely for fun: it never gets in the way of clicks.</p>`+topts('scenes',[[true,'Yes, bring Stash','Animations on.'],[false,'Keep it serious','No animations.']]));
+ st.push(()=>`<div class="em">🔌</div><div class="k">Plug and go</div><h2>Open Unbrick when this stick is plugged in?</h2><p>Saves finding the Start file each time, on this computer only.</p>`+topts('plug',[[true,'Yes, on this computer','Installed when you finish setup.'],[false,'No thanks','Open it myself.']]),
+ ()=>`<div class="em">🧰</div><div class="k">What's inside</div><h2>Everything is down the left</h2><div class="tfeat"><div><b>Repair</b><span>Disk, system files, network, viruses. Risky steps ask first; removed files can be undone.</span></div><div><b>Ask for a fix</b><span>Type the problem in plain words and Unbrick finds the guide and tool.</span></div><div><b>Tool shop</b><span>Over 100 trusted free tools, with what each does and how to run it.</span></div><div><b>Won't start?</b><span>Start the computer from this stick: the rescue system has the same tools.</span></div></div>`,
+ ()=>`<div class="em">🎉</div><div class="k">All set</div><h2>What first?</h2>`+topts('run',[['auto','Repair this computer','The full automatic repair.'],['scan','Just check it','Find problems, change nothing.'],[null,'Look around','Close setup and explore.']]));
+ return st; }
 let tstep=0;
-function tour(){ q('#tour').classList.remove('hide'); const [big,h,p]=TOUR[tstep], last=tstep===TOUR.length-1;
-  q('#tbig').textContent=big; q('#th').textContent=h; q('#tp').textContent=p;
-  q('#tdots').innerHTML=TOUR.map((_,i)=>'<i class="'+(i<=tstep?'on':'')+'"></i>').join('');
-  const row=q('#trow'); row.innerHTML=''; const b=(t,dark,f)=>{ const x=el('button','pill'+(dark?' dark':''),t); x.onclick=f; row.append(x); };
-  if(last){ b('Repair this computer',1,()=>endTour('auto')); b('Just check it, change nothing',0,()=>endTour('scan')); b('Look around first',0,()=>endTour()); }
-  else { b(tstep?'Next':'Start the tour',1,()=>{tstep++;tour();}); if(tstep) b('Back',0,()=>{tstep--;tour();}); b('Skip',0,()=>endTour()); } }
-function endTour(run){ q('#tour').classList.add('hide'); saveSetting('toured',true); if(run) go(run); }
+function tour(){ const st=tsteps(); tstep=Math.max(0,Math.min(tstep,st.length-1)); const last=tstep===st.length-1;
+  q('#tour').classList.remove('hide'); const body=q('#tbody'); const html=st[tstep]();
+  if(body.dataset.s!==String(tstep)){ body.style.animation='none'; body.offsetHeight; body.style.animation=''; body.dataset.s=tstep; }
+  body.innerHTML=html; q('#tback').disabled=!tstep; q('#tnext').innerHTML=last?'&#10003;':'&#8594;'; q('#tnext').setAttribute('aria-label',last?'Finish':'Next');
+  q('#tcount').textContent=(tstep+1)+' of '+st.length; q('#tfill').style.width=((tstep+1)/st.length*100)+'%'; }
+function tmove(d){ const n=tsteps().length; if(d>0&&tstep===n-1) return endTour(TS.run||undefined, true); tstep+=d; tour(); }
+document.addEventListener('keydown',e=>{ if(q('#tour').classList.contains('hide')) return; if(e.key==='ArrowRight'||e.key==='Enter') tmove(1); else if(e.key==='ArrowLeft') tmove(-1); });
+async function endTour(run, apply){ q('#tour').classList.add('hide');
+  if(apply){ await api('/settings',{auto_repair:TS.auto_repair, live_at_startup:TS.live, desktop_animations:TS.scenes}); if(TS.plug) go('autostart',{what:'install'}); }
+  await saveSetting('toured',true); if(apply&&TS.live&&CAN.live&&run==='auto') pendingLive=true; if(run) setTimeout(()=>go(run), TS.plug?1500:0); }
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
   activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
   drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick'};
@@ -560,9 +581,9 @@ function expertUnlock(){ if(!v('denc')){ startFeed('decrypt',{}); say('Fill in t
   go('decrypt',{encrypted:v('denc'),original:v('dorig'),folder:v('dfold'),binary:v('dbin')}); }
 
 // ---- Settings (kept in settings.json on the stick) ----
-let SET={live_at_startup:false,server_mode:false,desktop_animations:true}, CAN={}, pendingLive=false;
+let SET={auto_repair:true,live_at_startup:false,server_mode:false,desktop_animations:true}, CAN={}, pendingLive=false;
 function setSw(id,on){ const s=q('#'+id); if(s) s.setAttribute('aria-checked',on?'true':'false'); }
-function drawSettings(){ setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); setSw('swscenes',SET.desktop_animations); }
+function drawSettings(){ setSw('swauto',SET.auto_repair!==false); setSw('swlive',SET.live_at_startup); setSw('swserver',SET.server_mode); setSw('swscenes',SET.desktop_animations); }
 async function loadSceneTests(){ const box=q('#scenetests'); if(!box) return; const r=await api('/scene-test',{list:1}); box.innerHTML='';
   ((r&&r.scenes)||[]).forEach(([k,label])=>{ const b=el('button','pill',label); b.onclick=async()=>{ const x=await api('/scene-test',{name:k}); q('#setnote').textContent=(x&&x.error)||('Playing: '+label); }; box.append(b); });
   if(!box.children.length) box.append(el('p','note','No animations on this stick yet.')); }
@@ -772,5 +793,5 @@ setTimeout(async()=>{ const r=await api('/update-check'); if(r&&r.available){
   const x=el('button','pill dark','Update the stick'); x.onclick=()=>go('selfcheck',{what:'update'}); b.append(x); q('#feed').prepend(b);
   voice("There's a newer version of me. One click and I'm upgraded."); } }, 4000);
 loadSettings().then(()=>{ if(SET.live_at_startup && CAN.live && !PREVIEW){ pendingLive=true; q('#countp').textContent+=' Then Live protection starts.'; }
-  if(SET.toured===false) tour(); else startCount(); });
+  if(SET.toured===false) tour(); else if(SET.auto_repair!==false) startCount(); });
 </script></body></html>

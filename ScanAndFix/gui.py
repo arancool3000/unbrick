@@ -641,7 +641,7 @@ def browse(path):
 
 # ---- settings, kept on the stick so they travel with it ----
 SETTINGS = os.path.join(STICK, "settings.json")
-DEFAULTS = {"live_at_startup": False, "server_mode": False, "desktop_animations": True, "toured": False}
+DEFAULTS = {"live_at_startup": False, "server_mode": False, "desktop_animations": True, "toured": False, "auto_repair": True}
 
 def _read_settings_file():
     try:
@@ -731,7 +731,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def js(self, obj): self.ok(json.dumps(obj))
     def oops(self):
         """Any unexpected failure while answering the page: a plain JSON line, never a Python error page."""
-        try: self.js({"error": "Something went wrong inside Unbrick. Try again; if it keeps happening, close Unbrick and open it again."})
+        import traceback; tb = traceback.format_exc()
+        try:
+            with open(os.path.join(tempfile_dir(), "unbrick-error.log"), "a") as f: f.write(tb + "\n")
+        except Exception: pass
+        ex = sys.exc_info()[1]; why = f" ({type(ex).__name__}: {str(ex)[:200]})" if ex else ""
+        try: self.js({"error": "Something went wrong inside Unbrick" + why + ". Try again; if it keeps happening, close Unbrick and open it again."})
         except Exception: pass
     def do_GET(self):
         try: self._get()
@@ -913,6 +918,9 @@ def wifi_connect(p):
     if "secrets were required" in m or "password" in m or "802-11-wireless-security" in m:
         return {"error": f"{ssid} didn't accept that password. Check it (capital letters count) and try again."}
     return {"error": f"Couldn't connect to {ssid}. Move closer to the router, or plug in a network cable."}
+
+def tempfile_dir():
+    import tempfile; return tempfile.gettempdir()
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
