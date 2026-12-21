@@ -9,7 +9,7 @@
 
 Purely visual: click-through windows that draw and go away. Nothing here touches a setting or a file.
 """
-import math, os, random, sys
+import json, math, os, random, sys
 import objc
 from AppKit import (NSApplication, NSApp, NSApplicationActivationPolicyAccessory, NSWorkspace, NSColor, NSFont, NSBezierPath,
                     NSBitmapImageRep, NSGraphicsContext, NSDeviceRGBColorSpace, NSAffineTransform, NSFontAttributeName,
@@ -202,8 +202,8 @@ SCARES = ["5 VIRUSES found on your PC!", "Your PC is INFECTED. Call now!", "TROJ
           "Your files will be DELETED in 5:00", "Memory is 97% INFECTED"]
 
 class Popup:
-    def __init__(self, x, y, msg):
-        self.x, self.y, self.msg = x, y, msg; self.w, self.h = 320, 150; self.t = 0; self.alpha = 1.0
+    def __init__(self, x, y, msg, img=None, w=320, h=150):
+        self.x, self.y, self.msg = x, y, msg; self.w, self.h = w, h; self.img = img; self.t = 0 if img is None else 99; self.alpha = 1.0
         self.dy = self.vy = self.vx = self.dx = self.ang = self.spin = 0.0; self.falling = False
         self.pivot = random.choice((0, 1)); self.gone = False
     def knock(self, vx=0.0, vy=0.0, spin=None):
@@ -222,6 +222,9 @@ class Popup:
         tr = NSAffineTransform.transform()
         px, py = self.x + self.dx + (self.w if self.pivot else 0), self.y + self.dy + self.h
         tr.translateXBy_yBy_(px, py); tr.rotateByDegrees_(self.ang); tr.scaleBy_(s); tr.translateXBy_yBy_(-(self.w if self.pivot else 0), -self.h); tr.concat()
+        if self.img is not None:                       # a pixel copy of a real window the virus opened
+            self.img.drawInRect_fromRect_operation_fraction_(NSMakeRect(0, 0, self.w, self.h), NSMakeRect(0, 0, 0, 0), 2, 1.0)
+            NSGraphicsContext.restoreGraphicsState(); return
         sh = NSShadow.alloc().init(); sh.setShadowBlurRadius_(14); sh.setShadowOffset_((0, -6)); sh.setShadowColor_(NSColor.blackColor().colorWithAlphaComponent_(.45)); sh.set()
         rgb(250, 250, 245).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(0, 0, self.w, self.h), 6, 6).fill()
         NSShadow.alloc().init().set()
@@ -242,14 +245,20 @@ class Popup:
 class Popups(Scene):
     def paint(self):
         for it in reversed(self.items): it.paint()          # the first pop-up on top
-    def run(self, n):
-        n = max(1, min(8, n)); msgs = random.sample(SCARES, n)
-        base_x, base_y = self.W * 0.30, 150
-        pops = [Popup(base_x + i * 46 + random.uniform(-14, 14), base_y + i * 52 + random.uniform(-10, 10), m) for i, m in enumerate(msgs)]
+    def run(self, n, real=None):
+        if real:   # real pop-ups: copies already sit exactly where the closed windows were
+            from AppKit import NSImage
+            pops = [Popup(r["x"], r["y"], "", NSImage.alloc().initWithContentsOfFile_(r["png"]), r["w"], r["h"]) for r in real[:8]]
+        else:
+            n = max(1, min(8, n)); msgs = random.sample(SCARES, n)
+            base_x, base_y = self.W * 0.30, 150
+            pops = [Popup(base_x + i * 46 + random.uniform(-14, 14), base_y + i * 52 + random.uniform(-10, 10), m) for i, m in enumerate(msgs)]
         st = Stash(self.F, 190, (-220, 25))
-        for p in reversed(pops):                               # they show up, the last one first, so the first ends on top
-            self.items.append(p); self.items.sort(key=lambda q: pops.index(q))
-            for _ in range(random.randint(5, 11)): self.tick_items(); yield
+        if real: self.items.extend(pops)                       # already on screen: no pop-in
+        else:
+            for p in reversed(pops):                           # they show up, the last one first, so the first ends on top
+                self.items.append(p); self.items.sort(key=lambda q: pops.index(q))
+                for _ in range(random.randint(5, 11)): self.tick_items(); yield
         first = pops[0]; u, v = st.F.foot["kick4.png"]
         hit = (first.x + 6, first.y + 34)
         b = (hit[0] - u * st.size, max(4, hit[1] - v * st.size))
@@ -285,6 +294,8 @@ def main(argv):
             else: names.append(a)
         if not names and not notes: print("unlock: give at least one name"); return 2
         g = Unlock(frames).run(names, [n for n in notes if n])
+    elif rest and rest[0] == "--windows":
+        g = Popups(frames).run(0, json.load(open(rest[1])))
     else:
         try: n = int(rest[0]) if rest else 3
         except ValueError: n = 3
