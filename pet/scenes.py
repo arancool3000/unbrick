@@ -17,7 +17,7 @@ from AppKit import (NSApplication, NSApp, NSApplicationActivationPolicyAccessory
                     NSMakeRect, NSRectFill)
 from Foundation import NSString
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from petcore import Frames, Stash, make_canvas, screen, run_script, ease_out
+from petcore import Frames, Walker as Stash, make_canvas, screen, run_script, ease_out
 
 GLYPH = "▓▒░#%&@$?!*+=<>/\\|{}[]~^"
 scramble = lambda n: "".join(random.choice(GLYPH) for _ in range(n))
@@ -126,7 +126,7 @@ class Recover(Scene):
             while not a.step():
                 st.live(); st.show(); self.redraw(); yield
             self.redraw()
-            for _ in st.react(): self.redraw(); yield
+            for _ in st.react("pleased"): self.redraw(); yield
         yield from self.wait(st, 50)
         yield from st.glance(16, back=True)
         yield from self.wait(st, 30)
@@ -190,7 +190,7 @@ class Unlock(Scene):
                 self.items.append(a)
                 while not a.step():
                     st.live(); st.show(); self.redraw(); yield
-                for _ in st.react(): self.redraw(); yield
+                for _ in st.react("pleased"): self.redraw(); yield
             yield from self.wait(st, random.randint(4, 14))
         yield from self.wait(st, 60)
         yield from self.fade_out(st)
@@ -263,9 +263,9 @@ class Popups(Scene):
             nxt -= 1
             if nxt <= 0 and rest:
                 rest.pop(0).knock(random.uniform(-1.5, 1.5), random.uniform(0, 3)); nxt = random.randint(9, 18)
-                if random.random() < .5: st.look = "u"
+                st.look = "u"
             self.tick_items(); st.live(); st.show(); yield
-        yield from st.react()
+        yield from st.react("pleased")
         yield from st.leave(1)
 
 def main(argv):

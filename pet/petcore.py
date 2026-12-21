@@ -127,7 +127,7 @@ class Stash:
     # ---- behaviours ----
     def walk_to(self, target, speed=None, idle_stops=True):
         base = speed or random.uniform(3.8, 5.6)
-        target = (float(target[0]), float(target[1])); went = 0.0; stopped = False; self.mood += random.uniform(1, 5)
+        target = (float(target[0]), float(target[1])); went = 0.0; stopped = False; curv = random.uniform(-0.004, 0.004); off = random.choice((-1, 1)) * random.uniform(0.2, 0.5); self.mood += random.uniform(1, 5)
         while True:
             self.live()
             dx, dy = target[0] - self.pos[0], target[1] - self.pos[1]; d = math.hypot(dx, dy)
@@ -140,7 +140,10 @@ class Stash:
                 self.pos = list(target); self.pose = ("idle", 0); self.look = "c"; self.show(); return
             # never a straight line: the heading swings off the direct line by a slowly changing angle, which
             # fades out on arrival so he still ends exactly on the target
-            bend = (0.55 * math.sin(went / 140 + self.mood) + 0.25 * math.sin(went / 57 + 2 * self.mood)) * min(1, d / 180)
+            curv += random.gauss(0, 0.0009); curv = max(-0.006, min(0.006, curv * 0.995))   # curvature drifts, never periodic
+            off = max(-0.9, min(0.9, off + curv * sp))
+            if abs(off) < 0.12: off += 0.01 if off >= 0 else -0.01                          # never settles into a straight line
+            bend = off * min(1, d / 180)
             ang = math.atan2(dy, dx) + bend; mx, my = math.cos(ang), math.sin(ang)
             self.pos[0] += mx * sp; self.pos[1] += my * sp; self.dist += sp; went += sp
             self.look = "u" if dy > abs(dx) * 1.5 else ("r" if self.facing > 0 else "l") if self.F.n == 12 else "c"
@@ -173,7 +176,7 @@ class Stash:
             self.live(); self.lift = h * math.sin(math.pi * i / ticks); self.show(); yield
         self.lift = 0; self.show()
 
-    def react(self):
+    def react(self, emotion=None):
         """A small, never-the-same reaction when something good happens."""
         r = random.random()
         if r < .4: yield from self.hop()
@@ -208,3 +211,7 @@ def run_script(gen, on_done):
     d.t = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1 / 30, d, "tick:", None, True)
     run_script._keep = d          # keep it alive
     return d
+
+# The motion system the scenes talk to: walk_to(point), idle(ticks), glance(), look_at(x), hop(), react(emotion), kick(), leave().
+# Swap this name for another class with the same methods to change how Stash moves without touching the scenes.
+Walker = Stash
