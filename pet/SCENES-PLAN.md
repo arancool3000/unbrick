@@ -34,3 +34,16 @@ Use these as the plan for each beat's expression and body language, and keep it 
    button, presses it; they all pop like bubbles.
 10. **The tickle** (robot-type malware): the scary robot turns out to be ticklish; Stash tickles it until it laughs
     so hard it falls apart (and Stash catches the laugh: emotional contagion).
+
+## Windows versions of every scene (Windows looks different, so each scene is adapted, not just ported)
+- Drawing layer: petcore gets a Windows backend (transparent, click-through, always-on-top layered windows via
+  Win32 `UpdateLayeredWindow` through ctypes, or tkinter with a transparent colour as a fallback), so the same
+  scene scripts run on both systems.
+- Where things are: the Wi-Fi icon is in the **taskbar's system tray, bottom-right** (find it with UI Automation),
+  so Stash walks *down* to it instead of up to a menu bar; the copy of the icon is captured with a screen grab and
+  Wi-Fi is switched off with `netsh` (and back on in demo mode).
+- Whack-a-virus uses the **taskbar** app icons instead of the Dock; the Recycle Bin scene uses the desktop
+  **Recycle Bin** icon; recovered files land on the Windows desktop with their real Explorer icons.
+- Fake pop-ups look like Windows-style scareware boxes (still clearly fake, no real brands).
+- Full-screen apps: leave full screen / show the taskbar before the scene starts.
+- "Test the animations" buttons work on Windows too.
