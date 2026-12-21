@@ -789,6 +789,15 @@ class H(http.server.BaseHTTPRequestHandler):
                 m = re.search(r"UPDATE AVAILABLE (\S+)", r.stdout or "")
                 self.js({"available": m.group(1) if m else None})
             except Exception: self.js({"available": None})
+        elif u.path == "/stash":
+            # Stash animation frames for the setup screen: /stash?set=wave -> frame count, &n=3 -> that frame
+            st = qs.get("set", ""); d = os.path.join(STICK, "pet", "fight", "s_" + st)
+            if not re.fullmatch(r"[a-z]{2,12}", st) or not os.path.isdir(d): self.js({"n": 0}); return
+            fs = sorted(f for f in os.listdir(d) if f.endswith(".png") and not f.startswith("."))
+            if "n" not in qs: self.js({"n": len(fs)}); return
+            i = int(qs["n"]) if qs["n"].isdigit() else -1
+            if 0 <= i < len(fs): self.ok(open(os.path.join(d, fs[i]), "rb").read(), "image/png")
+            else: self.send_error(404)
         elif u.path in ("/logo.svg", "/logo.png"):
             f = os.path.join(STICK, "brand", "unbrick-icon-1024.png")
             if os.path.isfile(f): self.ok(open(f, "rb").read(), "image/png")

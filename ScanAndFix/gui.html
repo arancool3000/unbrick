@@ -106,6 +106,7 @@ h1 .tag{margin-left:8px}
 .topt{text-align:left;border:1.5px solid var(--line);border-radius:14px;padding:14px 16px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit;transition:border-color .15s,transform .15s}
 .topt:hover{transform:translateY(-2px)}.topt.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}.topt b{display:block;font-size:15px;margin-bottom:4px}.topt span{color:var(--ink2);font-size:13px}
 .tfeat{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;max-width:760px}.tfeat div{background:var(--soft);border-radius:14px;padding:14px 16px}.tfeat b{display:block;margin-bottom:4px}.tfeat span{color:var(--ink2);font-size:13px}
+.tstage{position:relative;height:240px;max-width:720px;overflow:hidden;margin-bottom:14px}.tstage img{position:absolute}#tsw{left:50%;margin-left:-200px;width:400px;height:400px;bottom:-93px;z-index:2}#tsr{left:0;width:367px;height:367px;bottom:-95px}
 .tskip{position:absolute;top:18px;right:22px;background:none;border:0;color:var(--ink3);font:inherit;cursor:pointer}
 .tnav{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:0 10vw 16px;color:var(--ink3);font-size:13px}
 .tarrow{width:48px;height:48px;border-radius:50%;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font-size:20px;cursor:pointer}.tarrow.dark{background:var(--ink);color:var(--bg);border-color:var(--ink)}.tarrow:disabled{opacity:.3;cursor:default}
@@ -384,7 +385,7 @@ function tsteps(){ const st=[
  ()=>`<div class="em">⚡</div><div class="k">Hands-free repair</div><h2>Repair on its own if nobody can click?</h2><p>Some broken computers have a frozen mouse, no keyboard or a screen too glitchy to use. Then Unbrick counts down 10 seconds and repairs on its own. Touch any key or click to stop it.</p>`+topts('auto_repair',[[false,'Turn it off','Unbrick waits for you every time.'],[true,'Keep it on (recommended)','Works even when the computer can\'t be used.']]),
  ()=>`<div class="em">🛡️</div><div class="k">Live protection</div><h2>Keep watching after the repair?</h2><p>While Unbrick is open, it spots malware by what it does and fixes damage as it happens.</p>`+topts('live',[[false,'Not now','You can turn it on in Settings any time.'],[true,'Yes, watch','Starts right after the automatic repair.']])];
  if(!CAN.live) st.pop();
- if(CAN.scenes) st.push(()=>`<div class="em">🐿️</div><div class="k">Meet Stash</div><h2>Let Stash run around the screen?</h2><p>Unbrick's squirrel plays little animations on the desktop while it works. Purely for fun: it never gets in the way of clicks.</p>`+topts('scenes',[[false,'Keep it serious','No animations.'],[true,'Yes, bring Stash','Animations on.']]));
+ if(CAN.scenes) st.push(()=>`<div class="k">Meet Stash</div><div class="tstage" id="tstage"><img id="tsw" alt=""><img id="tsr" alt=""></div><h2>Let Stash run around the screen?</h2><p>Unbrick's squirrel plays little animations on the desktop while it works. Purely for fun: it never gets in the way of clicks.</p>`+topts('scenes',[[false,'Keep it serious','No animations.'],[true,'Yes, bring Stash','Animations on.']]));
  st.push(()=>`<div class="em">🔌</div><div class="k">Plug and go</div><h2>Open Unbrick when this stick is plugged in?</h2><p>Saves finding the Start file each time, on this computer only.</p>`+topts('plug',[[false,'No thanks','Open it myself.'],[true,'Yes, on this computer','Installed when you finish setup.']]),
  ()=>`<div class="em">🧰</div><div class="k">What's inside</div><h2>Everything is down the left</h2><div class="tfeat"><div><b>Repair</b><span>Disk, system files, network, viruses. Risky steps ask first; removed files can be undone.</span></div><div><b>Ask for a fix</b><span>Type the problem in plain words and Unbrick finds the guide and tool.</span></div><div><b>Tool shop</b><span>Over 100 trusted free tools, with what each does and how to run it.</span></div><div><b>Won't start?</b><span>Start the computer from this stick: the rescue system has the same tools.</span></div></div>`,
  ()=>`<div class="em">🎉</div><div class="k">All set</div><h2>What first?</h2>`+topts('run',[['auto','Repair this computer','The full automatic repair.'],['scan','Just check it','Find problems, change nothing.'],[null,'Look around','Close setup and explore.']]));
@@ -394,7 +395,22 @@ function tour(){ const st=tsteps(); tstep=Math.max(0,Math.min(tstep,st.length-1)
   q('#tour').classList.remove('hide'); const body=q('#tbody'); const html=st[tstep]();
   if(body.dataset.s!==String(tstep)){ body.style.animation='none'; body.offsetHeight; body.style.animation=''; body.dataset.s=tstep; }
   body.innerHTML=html; q('#tback').disabled=!tstep; q('#tnext').innerHTML=last?'&#10003;':'&#8594;'; q('#tnext').setAttribute('aria-label',last?'Finish':'Next');
-  q('#tcount').textContent=(tstep+1)+' of '+st.length; q('#tfill').style.width=((tstep+1)/st.length*100)+'%'; }
+  q('#tcount').textContent=(tstep+1)+' of '+st.length; stashAnim(); q('#tfill').style.width=((tstep+1)/st.length*100)+'%'; }
+// Stash on the setup screen: waving in the middle, and running across behind
+let SANIM=null;
+async function stashAnim(){ const box=q('#tstage'); if(!box){ if(SANIM){cancelAnimationFrame(SANIM.raf);SANIM=null;} return; } if(SANIM&&SANIM.box===box) return;
+  if(SANIM) cancelAnimationFrame(SANIM.raf);
+  const cnt=async n=>((await api('/stash?set='+n))||{}).n||0;
+  let w='wave', r='run', nw=await cnt(w), nr=await cnt(r);
+  if(!nw){ w='dance'; nw=await cnt(w); } if(!nr){ r='strut'; nr=await cnt(r); }
+  const pre=(set,n)=>Array.from({length:n},(_,i)=>{ const im=new Image(); im.src='/stash?set='+set+'&n='+i+'&t='+T; return im; });
+  const W=pre(w,nw), R=pre(r,nr), iw=q('#tsw'), ir=q('#tsr'); const t0=performance.now();
+  const S={box,raf:0}; SANIM=S;
+  const step=t=>{ if(!box.isConnected){SANIM=null;return;} const k=(t-t0)/1000;
+    if(nw){ iw.src=W[Math.floor(k*14)%nw].src; }
+    if(nr){ ir.src=R[Math.floor(k*16)%nr].src; const span=box.clientWidth+300; ir.style.transform='translateX('+(((k*260)%span)-330)+'px)'; }
+    S.raf=requestAnimationFrame(step); };
+  S.raf=requestAnimationFrame(step); }
 function tmove(d){ const n=tsteps().length; if(d>0&&tstep===n-1) return endTour(TS.run||undefined, true); tstep+=d; tour(); }
 document.addEventListener('keydown',e=>{ if(q('#tour').classList.contains('hide')) return; if(e.key==='ArrowRight'||e.key==='Enter') tmove(1); else if(e.key==='ArrowLeft') tmove(-1); });
 async function endTour(run, apply){ q('#tour').classList.add('hide');
