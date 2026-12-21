@@ -1,0 +1,20 @@
+#!/bin/bash
+# First sign-in on the Unbrick desktop: shortcuts on the desktop (marked as trusted), big readable text.
+D=$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop"); mkdir -p "$D"
+[ -e "$HOME/.config/unbrick-firstrun-done" ] && exit 0
+apps="firefox-esr thunar unbrick-help"
+[ -f /run/live/medium/unbrick/unbrick-stick.txt ] && apps="$apps unbrick-install unbrick-back"
+for a in $apps; do
+  f=/usr/share/applications/$a.desktop; [ -f "$f" ] || f=/usr/share/applications/$a.desktop
+  [ -f "$f" ] || continue
+  cp "$f" "$D/"; chmod +x "$D/$a.desktop"
+  gio set -t string "$D/$a.desktop" metadata::xfce-exe-checksum "$(sha256sum "$D/$a.desktop" | cut -d' ' -f1)" 2>/dev/null
+done
+xfconf-query -c xsettings -p /Xft/DPI -n -t int -s 120
+xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s Greybird
+xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s elementary-Xfce
+xfconf-query -c xsettings -p /Gtk/FontName -n -t string -s "Sans 12"
+xfconf-query -c xfwm4 -p /general/theme -n -t string -s Greybird
+xfconf-query -c xfce4-desktop -p /desktop-icons/icon-size -n -t uint -s 64
+mkdir -p "$HOME/.config"; : > "$HOME/.config/unbrick-firstrun-done"
+xfdesktop --reload >/dev/null 2>&1 &

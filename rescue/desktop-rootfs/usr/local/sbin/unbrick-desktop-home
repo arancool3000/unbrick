@@ -1,0 +1,21 @@
+#!/bin/bash
+# Files saved in the "Use this computer anyway" desktop are kept in one file on the Unbrick stick,
+# unbrick/desktop-home.img (a small Linux disk inside a file; FAT32 sticks can't keep Linux file details).
+# Made the first time, up to 3.8 GB or a third of the stick's free space. Without room, files last until restart.
+M=/run/live/medium; IMG=$M/unbrick/desktop-home.img
+[ -f "$M/unbrick/unbrick-stick.txt" ] || exit 0
+mount -o remount,rw "$M" 2>/dev/null
+if [ ! -s "$IMG" ]; then
+  free=$(df --output=avail -BM "$M" | tail -1 | tr -dc 0-9)
+  size=$(( free / 3 )); [ "$size" -gt 3800 ] && size=3800
+  [ "$size" -ge 300 ] || { echo "not enough room on the stick for saved files ($free MB free)"; exit 0; }
+  echo "making room for saved files on the stick: $size MB"
+  fallocate -l "${size}M" "$IMG" 2>/dev/null || dd if=/dev/zero of="$IMG" bs=1M count="$size" status=none || { rm -f "$IMG"; exit 0; }
+  mkfs.ext4 -q -F -L unbrick-home -m 0 "$IMG" || { rm -f "$IMG"; exit 0; }
+fi
+fsck.ext4 -p "$IMG" >/dev/null 2>&1
+T=/run/unbrick-home; mkdir -p "$T"
+mount -o loop,noatime "$IMG" "$T" || exit 0
+[ -d "$T/unbrick" ] || cp -a /home/. "$T"/
+umount "$T"
+mount -o loop,noatime "$IMG" /home && echo "saved files: on the stick ($IMG)"

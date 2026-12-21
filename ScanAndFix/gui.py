@@ -699,6 +699,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 except OSError: pass
         elif u.path == "/wifi":
             self.js(wifi_list())
+        elif u.path == "/desktop":
+            self.js(desktop_status())
         elif u.path == "/drives":
             self.js(drives())
         elif u.path == "/folders":
@@ -796,10 +798,24 @@ class H(http.server.BaseHTTPRequestHandler):
             if not RESCUE: raise Nope("Restart and switch off are only offered when the computer started from the stick.")
             what = choice(p, "what", ("reboot", "poweroff"))
             self.js({}); subprocess.run(["sync"]); subprocess.Popen(["systemctl", what])
+        elif u.path == "/desktop":
+            if not RESCUE: raise Nope("The simple desktop is offered only when the computer started from the stick.")
+            r = subprocess.run(["unbrick-desktop", "on", "--no-reboot"], capture_output=True, text=True, errors="replace")
+            if r.returncode: raise Nope((r.stdout or r.stderr).strip() or "The desktop could not be chosen.")
+            self.js({}); subprocess.run(["sync"]); subprocess.Popen(["systemctl", "reboot"])
         elif u.path == "/quit":
             if RESCUE: self.js({}); return     # the rescue system's screen is the app: it stays open
             self.js({}); threading.Thread(target=self.server.shutdown, daemon=True).start()
         else: self.send_error(404)
+
+# ---- "Use this computer anyway": the simple desktop on the stick (rescue system only) ----
+def desktop_status():
+    if not RESCUE or not shutil.which("unbrick-desktop"): return {"available": False}
+    r = subprocess.run(["unbrick-desktop", "status"], capture_output=True, text=True, errors="replace")
+    why = ""
+    try: why = open("/run/unbrick/install-why.txt", errors="replace").read()   # the installer's "why not the internal disk"
+    except OSError: pass
+    return {"available": r.stdout.startswith("available"), "why": why}
 
 # ---- Wi-Fi (Linux with NetworkManager: the rescue system, and most Linux desktops) ----
 def _nmcli(*a, timeout=40):

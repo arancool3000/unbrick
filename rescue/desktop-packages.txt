@@ -1,0 +1,45 @@
+# The "Use this computer anyway" desktop: an extra layer (unbrick/live*/desktop.squashfs) stacked on the rescue
+# system. Same format as packages.txt. Xfce: light, plain, familiar (a bar at the bottom, a start menu).
+xserver-xorg-core
+xserver-xorg-input-libinput
+x11-xserver-utils
+lightdm
+lightdm-gtk-greeter
+xfce4-session
+xfwm4
+xfce4-panel
+xfdesktop4
+xfce4-settings
+xfce4-notifyd
+xfce4-terminal
+xfce4-pulseaudio-plugin
+thunar
+thunar-volman
+gvfs
+udisks2
+dbus-user-session
+dbus-x11
+libpam-systemd
+polkitd
+sudo
+xdg-user-dirs
+greybird-gtk-theme
+elementary-xfce-icon-theme
+adwaita-icon-theme
+fonts-liberation2
+firefox-esr
+ristretto
+atril
+mousepad
+network-manager-applet
+pipewire-audio
+# LibreOffice Writer only (about 300 MB unpacked, about 90 MB compressed); DESKTOP_OFFICE=0 leaves it out
+libreoffice-writer [office]
+libreoffice-gtk3 [office]
+# to install this desktop onto a disk or memory card, with Secure Boot (shim signed by Microsoft)
+grub2-common
+grub-efi-amd64-bin [amd64]
+grub-efi-amd64-signed [amd64]
+grub-efi-arm64-bin [arm64]
+grub-efi-arm64-signed [arm64]
+shim-signed

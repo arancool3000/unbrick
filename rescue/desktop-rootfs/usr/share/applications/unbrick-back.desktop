@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Back to Unbrick repair
+Comment=Restart into Unbrick's repair screen
+Exec=xfce4-terminal --hide-menubar --font="Monospace 14" -x sudo /usr/local/sbin/unbrick-desktop off
+Icon=system-reboot
+Categories=System;

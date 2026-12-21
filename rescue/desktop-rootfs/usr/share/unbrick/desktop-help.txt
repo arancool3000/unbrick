@@ -1,0 +1,18 @@
+USE THIS COMPUTER ANYWAY
+
+This is a simple desktop that runs from the Unbrick stick, so the computer can still be used while its own
+system can't be repaired. Your own files on the computer are not changed.
+
+  Internet     click the network icon at the bottom right, then pick your Wi-Fi.
+  Web          "Firefox" on the desktop.
+  Files        "Home" (the file manager). USB sticks and memory cards appear there when plugged in.
+  Documents    LibreOffice Writer is in the start menu (Office), if this stick has it.
+
+Saving: files you save in your Home folder are kept on the Unbrick stick and are there after a restart.
+Leave the stick plugged in while you use this desktop.
+
+Keep it without the stick: double-click "Install onto this computer or a memory card". It can put this
+desktop onto the computer's own disk (this ERASES that disk) or onto a memory card or second USB stick of
+16 GB or more, which then stays plugged in.
+
+Back to repairing: double-click "Back to Unbrick repair". The computer restarts into Unbrick.

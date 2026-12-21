@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=How this desktop works
+Exec=mousepad /usr/share/unbrick/desktop-help.txt
+Icon=help-browser
+Categories=System;

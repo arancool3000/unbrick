@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the desktop's files on the Unbrick stick
+Before=lightdm.service display-manager.service
+After=local-fs.target
+ConditionPathExists=/run/live/medium/unbrick/unbrick-stick.txt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/unbrick-desktop-home
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

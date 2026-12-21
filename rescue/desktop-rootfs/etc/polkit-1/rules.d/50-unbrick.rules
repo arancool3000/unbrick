@@ -1,0 +1,4 @@
+// Unbrick desktop: Wi-Fi, USB sticks, restart and switch off without a password prompt
+polkit.addRule(function(action, subject) {
+  if (subject.user == "unbrick" && subject.local && subject.active) return polkit.Result.YES;
+});
