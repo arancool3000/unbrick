@@ -126,7 +126,7 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
 ADMIN_PY |= {"scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective")
+TOOLS = ("passwords", "network", "shield", "scamcheck", "diskhealth", "grab", "encryption", "undo", "apps", "hardware", "gadgets", "selfhosted", "brokenfiles", "deeprecover", "kindle", "phones", "explain", "report", "usbguard", "phonereviver", "hwdetective", "disksurgeon", "disksurgeon.py", "Disk surgeon", "phones.sh", "Phones", "explain.py", "Explain what went wrong", "report_html.py", "Report", "badusb_guard.py", "USB guard", "phonereviver.py", "Phone reviver", "bootdoctor.py", "Boot doctor", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "bootdoctor", "tinyos", "printer", "car", "paperprinter", "bambu", "hwdetective.py", "Hardware detective", "slowpc")
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -134,6 +134,7 @@ def tool_cmd(t, what, p):
     per_os = lambda lin, mac, win: (win if OS == "Windows" else mac if OS == "Darwin" else lin)
     if t == "passwords": return py("passwordhelp.py", env=env)
     if t == "network": return py("netdoctor.py", env=env)
+    if t == "slowpc": return py("slowpc.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "car": return py("cardoctor.py", env=env)
     if t == "paperprinter": return py("paperprinter.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "shield":
