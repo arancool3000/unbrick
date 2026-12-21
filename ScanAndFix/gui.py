@@ -988,8 +988,9 @@ def main():
             # No system web engine for Python (common on Linux and Raspberry Pi OS): an app window from the
             # installed Chromium/Chrome/Edge, with no tabs or address bar, and its own profile so it stays separate.
             prof = os.path.join(tempfile.gettempdir(), "unbrick-window")
-            for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser"):
-                if shutil.which(b):
+            macs = [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium")]
+            for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser", *macs):
+                if shutil.which(b) or os.path.isfile(b):
                     subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); bye(); break
             else:
