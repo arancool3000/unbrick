@@ -5,8 +5,9 @@
 #   WIN_ISO=~/Win11.iso sudo ./build.sh 32 /dev/sdX   also add a Windows install image you downloaded
 #   sudo GPT=1 ./build.sh 16 /dev/sdX   GPT partition style (try it if an old Mac's Option-key menu shows no "EFI Boot")
 #
-#  16 GB  (~8 GB used)  covers almost everything: both rescue systems, RAM test, disk imaging,
-# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
+#  16 GB  (~7 GB used)  covers almost everything: both rescue systems, RAM test, disk imaging,
+#                       antivirus, phone tools and the Pi reflash image.
+#  32 GB  (~10 GB + your Windows image)  adds room for a Windows 11 image
 #                       (offline DISM repair and reinstall) plus essential driver packs.
 #  64 GB  adds room for the full offline driver library and iPhone firmware.
 set -euo pipefail
@@ -38,12 +39,7 @@ for os in windows linux darwin; do get https://dl.google.com/android/repository/
 get https://downloads.raspberrypi.com/raspios_lite_arm64_latest raspios_lite_arm64.img.xz   # reflash a dead Pi card
 get https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip                  # runs the GUI on Windows
 get https://www.glenn.delahoy.com/downloads/sdio/SDIO_Update.zip                          # Windows driver installer
-for b in win-cpu-x64.zip ubuntu-x64.tar.gz ubuntu-arm64.tar.gz macos-arm64.tar.gz; do
 # (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
-# ---- 32 GB and up ----
-if [ "$SIZE" -ge 32 ]; then
-# (offline AI model removed: too small to give reliable repair advice; explain.py uses built-in rules)
-fi
 # the Mac virus scanner in Tools/Mac/clamav needs macOS 14.8+; older Intel Macs (10.15, 11) get ClamAV built from source
 # for them by .github/workflows/clamav-legacy.yml, checked and unpacked into Tools/Mac/clamav-legacy (copied onto the stick)
 get https://github.com/arancool3000/unbrick/releases/download/$APP/clamav-legacy-macos-x86_64.tar.gz \
