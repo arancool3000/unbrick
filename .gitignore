@@ -28,3 +28,4 @@ Tools/Windows/python/
 /Unbrick.exe
 /Unbrick-Mac*.zip
 abusech-key.txt
+__pycache__/

@@ -46,7 +46,7 @@ try: import brain_hook               # optional ESP32 status light / screen on t
 except Exception: brain_hook = None
 TOOL_NAMES = {"drivetools.py": "Drive tools", "guardian-unix.sh": "Guardian", "selfcheck.py": "Stick check",
               "servermode.sh": "Server mode", "recover.sh": "Recover files", "protect-heal.sh": "Protect & heal",
-              "live-migrate.sh": "Live Migrate", "activerepair.sh": "ActiveRepair", "live.py": "Live protection",
+              "live-migrate.sh": "Live Migrate", "activerepair.sh": "ActiveRepair", "privacy.py": "Privacy check", "live.py": "Live protection",
               "unlock.py": "Unlock", "analyze-ransomware.py": "Unlock (expert)", "guardian.ps1": "Guardian",
               "ransomware.ps1": "Ransomware check"}
 ADMIN_PY = {"drivetools.py"}          # python tools that need admin rights in dev mode (bash tools always get them)
@@ -137,9 +137,10 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "fixers/gadgets/gadgets.py": "Gadget memory cards", "fixers/selfhosted/selfhosted.py": "Home server fixes",
                    "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
                    "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
+TOOL_NAMES.update({"revive.py": "Back from the dead", "louder.py": "Louder speakers", "morememory.py": "Stretch the memory"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
-ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py"}   # basenames
-TOOLS = ('reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'kioskguard', 'touchboard', 'formatter', 'projector', 'meetingroom', 'netdrivers', 'tvrescue', 'consolerescue', 'biosrescue', 'outbreak', 'bootloop')
+ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py", "privacy.py", "revive.py", "morememory.py"}   # basenames
+TOOLS = ('revive', 'nopower', 'louder', 'morememory', 'reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'kioskguard', 'touchboard', 'formatter', 'projector', 'meetingroom', 'netdrivers', 'tvrescue', 'consolerescue', 'biosrescue', 'outbreak', 'bootloop')
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
@@ -152,6 +153,8 @@ def tool_cmd(t, what, p):
         m = clean_text(p.get("name"), 80)
         if not m: return py("chromeos.py", "guide", env=env)
         return py("chromeos.py", "find" if what == "check" else "make", m, env=env)
+    if t == "nopower": return py("revive.py", "nopower", *clean_text(p.get("name"), 80).split(), env=env)
+    if t in ("revive", "louder", "morememory"): return py(t + ".py", *(["undo"] if what == "undo" else []), env=env)
     if t == "lifesupport": return py("lifesupport.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "cardkeeper":
         if OS != "Linux": raise Nope("Card keeper runs on the Raspberry Pi or Linux computer whose card it protects. Run Unbrick there.")
@@ -327,6 +330,8 @@ def build(action, p):
         return sh("servermode.sh", choice(p, "what", ("on", "off", "status"), "status"))
     if action == "selfcheck":
         return py("selfcheck.py", choice(p, "what", ("verify", "update"), "verify"))
+    if action == "privacy":
+        return py("privacy.py", "watch", env={"UNBRICK_STICK": STICK, "UNBRICK_APP_PID": str(os.getpid())})
     if action == "drivetools":
         sub = choice(p, "what", DRIVE_SUBS)
         need("drivetools.py")
@@ -686,7 +691,7 @@ def capabilities():
     nix = OS != "Windows"
     return {"os": OS, "live": has({"Darwin": "behaviour-mac.py", "Windows": "behaviour-windows.ps1"}.get(OS, "live.py")), "migrate": OS == "Linux", "recover": nix, "protect": nix,
             "drivetools": has("drivetools.py"), "guardian_unix": nix and has("guardian-unix.sh"),
-            "selfcheck": has("selfcheck.py"), "servermode": nix and has("servermode.sh"),
+            "selfcheck": has("selfcheck.py"), "privacy": has("privacy.py"), "servermode": nix and has("servermode.sh"),
             "scenes": OS == "Darwin" and os.path.isfile(SCENES)}
 
 def facts():
@@ -780,6 +785,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.js(browse(qs.get("path")))
         elif u.path == "/settings":
             self.js({"settings": load_settings(), "can": capabilities()})
+        elif u.path == "/privacy":
+            # what Unbrick contacts, reads and keeps: read from the stick's own privacy.py, never a second copy here
+            import importlib.util
+            sp = importlib.util.spec_from_file_location("unbrick_privacy", need("privacy.py")); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+            self.js(m.facts())
         elif u.path == "/info":
             self.js(facts())
         elif u.path == "/update-check":

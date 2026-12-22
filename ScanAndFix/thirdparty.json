@@ -1019,6 +1019,23 @@
    "manual": true,
    "run": "HWiNFO64.exe",
    "pe": true
+  },
+  {
+   "id": "equalizerapo",
+   "name": "Equalizer APO",
+   "cat": "Devices",
+   "what": "Free sound driver add-on that can make quiet laptop speakers louder. Unbrick's 'Louder speakers' sets it up.",
+   "how": [
+    "Run the installer. When it lists your devices, tick only Speakers, not headphones.",
+    "Restart Windows.",
+    "In Unbrick, press Fix on 'Louder speakers' again: it sets a safe 125%.",
+    "Remove it any time in Settings > Apps."
+   ],
+   "url": "https://downloads.sourceforge.net/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe",
+   "save": "EqualizerAPO-x64-1.4.2.exe",
+   "sha256": "7403be7427bbe1936a40dded082829b6e217fc4f5990fee5cba501f0ae055afa",
+   "run": "EqualizerAPO-x64-1.4.2.exe",
+   "pe": false
   }
  ]
 }
