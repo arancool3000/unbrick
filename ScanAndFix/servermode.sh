@@ -237,6 +237,9 @@ ar_on() {
     [ -n "$(getst ar)" ] || setst ar was-on
     say "  already on"; return
   fi
+  # it moves logs and temp files into memory and switches swap off: right for an SD card, harmful on a server with a real disk
+  case "$(lsblk -nrspo NAME "$(findmnt -n -o SOURCE --target / | sed 's/\[.*//')" 2>/dev/null)" in *mmcblk*) ;; *)
+    say "  not needed: this computer doesn't run from an SD card"; return;; esac
   local ar=$SRC/ScanAndFix/activerepair.sh; [ -f "$ar" ] || ar=$OPT/ScanAndFix/activerepair.sh
   [ -f "$ar" ] || { warn "activerepair.sh is missing from the stick, so SD card care was skipped."; return; }
   bash "$ar" on 2>>"$LOG" | sed 's/^/    /'
@@ -569,7 +572,7 @@ EOF
 plan() {
   key_check
   say "Server mode would (nothing is changed now):"
-  say "  1. turn on ActiveRepair (SD card care)"
+  say "  1. turn on ActiveRepair (SD card care, only if this computer runs from an SD card)"
   say "  2. run Unbrick Live as a service from $OPT"
   say "  3. prepare every night at 03:30"
   command -v apt-get >/dev/null 2>&1 && say "  4. install security updates automatically" || say "  4. (no apt: automatic updates skipped)"

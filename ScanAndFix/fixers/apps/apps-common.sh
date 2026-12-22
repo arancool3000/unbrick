@@ -214,6 +214,15 @@ do_undo() {  # do_undo [last|<run id>]
   dir="$base/$id"
   if [ ! -f "$dir/restore.log" ]; then _ln "  WARNING: undo: run $id was not found on this stick."; return 2; fi
   if [ -f "$dir/UNDONE" ]; then _ln "  OK undo: run $id was already undone."; return 0; fi
+  # a browser that is open would write its own settings over the ones put back, so ask for it to be closed first
+  local b_open=""
+  browser_open() { ps -A -o comm= 2>/dev/null | sed 's#.*/##' | grep -qiE "^($1)\$"; }
+  grep -qE '^MOVED.*/(google-chrome|Google/Chrome|com.google.Chrome)/' "$dir/restore.log" && browser_open 'chrome|google chrome' && b_open="$b_open Chrome"
+  grep -qE '^MOVED.*/(microsoft-edge|Microsoft Edge)/' "$dir/restore.log" && browser_open 'msedge|microsoft edge' && b_open="$b_open Edge"
+  grep -qE '^MOVED.*/Brave-Browser/' "$dir/restore.log" && browser_open 'brave|brave browser' && b_open="$b_open Brave"
+  grep -qE '^MOVED.*/(chromium|Chromium)/' "$dir/restore.log" && browser_open 'chromium|chromium-browse|chromium-browser' && b_open="$b_open Chromium"
+  grep -qE '^MOVED.*/(\.mozilla/firefox|Firefox)/' "$dir/restore.log" && browser_open 'firefox|firefox-bin|firefox-esr|GeckoMain' && b_open="$b_open Firefox"
+  if [ -n "$b_open" ]; then _ln "  WARNING: undo: close this browser first (all its windows), then run undo again:$b_open. Nothing was changed."; return 2; fi
   local bad0 ln prog="$dir/undo.progress"
   # resumable: lines already reversed (an undo that was cut short or partly failed) are not done twice,
   # so a print job is never printed twice and a retry only does what is left
@@ -270,6 +279,8 @@ EOF
 }
 
 # ---------------------------------------------------------------- internet time (for the clock check)
+
+is_local() { case "$1" in localhost|127.*|::1|"[::1]") return 0;; esac; return 1; }   # a proxy program on this very computer
 
 http_epoch() {  # prints the UTC time from a web server's Date header, or nothing when offline
   local d

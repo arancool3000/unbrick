@@ -8,7 +8,7 @@ tells you exactly which file to pick, then lays out the file you downloaded (it 
   e.g.  tvrescue.py samsung UE55TU7100   |   tvrescue.py lg OLED55C14LB   |   tvrescue.py philips 55PUS8506/12
 MODE=scan (Show steps) explains only. MODE=auto (Prepare) lays out the downloaded file into a folder.
 """
-import os, re, sys, urllib.parse
+import os, re, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rescuekit import *  # noqa
 
@@ -100,7 +100,15 @@ def prepare(b, model, a):
         steps(b, model)
         raise Stop(f"No {d['name']} firmware file in Downloads yet. Open the official page above, download the file it names, then press Prepare again.")
     say(f"  Using {src}")
+    say(f"  CHECK THIS YOURSELF: it must be the file for {model} exactly. Unbrick can't tell the model from the file, and firmware for")
+    say("  another model can stop the TV working for good.")
     out = a.out or default_out("tv", f"{b}-{model}")
+    if os.path.isdir(out) and os.listdir(out):   # firmware from an earlier try must not get mixed with this one
+        if a.out: raise Stop(f"{out} already has files in it. Choose a new, empty folder so old firmware can't get mixed in.")
+        old = f"{out}-old-{time.strftime('%Y%m%d-%H%M%S')}"; os.rename(out, old); say(f"  The folder from an earlier try was renamed to {old} (delete it when you like).")
+    if a.to and not a.format and os.path.isdir(a.to):
+        left = [n for n in os.listdir(a.to) if n.upper().startswith("T-") or n.upper() == "LG_DTV" or n.lower() == "autorun.upg"]
+        if left: raise Stop(f"The stick already has TV firmware on it ({', '.join(left[:3])}). Take that off first so the TV can't pick the wrong file. Nothing was copied.")
     low = src.lower()
     if b == "samsung":
         if low.endswith(".exe"): raise Stop("Older Samsung firmware is a self-extracting .exe: run it on a Windows PC, then copy the T-xxxx folder it makes to the stick's top level.")
@@ -154,6 +162,9 @@ def main(argv):
         prepare(b, model, a) if MODE == "auto" else steps(b, model)
     except Stop as e:
         say(f"\nSTOPPED: {e}"); return 1
+    except Exception as e:   # a full disk, a broken zip
+        say(f"\nSTOPPED: this didn't finish ({getattr(e, 'strerror', None) or e.__class__.__name__}). The download may be damaged or the disk full: "
+            "check the free space, download the file again and retry. Nothing on the TV was changed."); return 1
     return 0
 
 

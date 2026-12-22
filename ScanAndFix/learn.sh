@@ -15,7 +15,8 @@ STICK="$(cd "$(dirname "$0")/.." && pwd)"; DB="$STICK/Learned/cases.jsonl"; mkdi
 # (model, CPU/graphics maker, disk type, system build; never serial numbers) and its exact error signature,
 # and recalls same-hardware + same-error cases first. The jq code below stays as the fallback.
 case "$1" in recall|record)
-  if command -v python3 >/dev/null 2>&1 && [ -f "$STICK/ScanAndFix/learnhw.py" ]; then
+  # (on a Mac without Apple's developer tools, python3 is only a placeholder that pops up an install box)
+  if command -v python3 >/dev/null 2>&1 && { [ "$(uname -s)" != Darwin ] || [ "$(command -v python3)" != /usr/bin/python3 ] || xcode-select -p >/dev/null 2>&1; } && [ -f "$STICK/ScanAndFix/learnhw.py" ]; then
     UNBRICK_STICK="$STICK" python3 "$STICK/ScanAndFix/learnhw.py" "$@" 2>/dev/null && exit 0
   fi;;
 esac

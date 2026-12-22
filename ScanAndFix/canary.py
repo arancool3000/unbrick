@@ -53,18 +53,31 @@ def homes():
         return []
 
 
+def pixels(b):   # what a reference picture holds, however this Python's zlib happens to pack it
+    i = b.find(b"IDAT")
+    if not b.startswith(b"\x89PNG") or i < 4: return None
+    try: return b[:i - 4] + zlib.decompress(b[i + 4:i + 4 + struct.unpack(">I", b[i - 4:i])[0]])
+    except (zlib.error, struct.error): return None
+
+
 def same(path, data):
     try:
-        with open(path, "rb") as f: return hashlib.sha256(f.read()).digest() == hashlib.sha256(data).digest()
+        with open(path, "rb") as f: got = f.read()
     except OSError: return None
+    return got == data or (pixels(got) is not None and pixels(got) == pixels(data))
 
 
 def write(path, data):
-    try:
-        with open(path, "xb") as f: f.write(data)          # "x": never replaces a file that's already there
-        return True
+    try: f = open(path, "xb")          # "x": never replaces a file that's already there
     except FileExistsError: return True
     except OSError: return False
+    try:
+        with f: f.write(data)
+        return True
+    except OSError:                    # full disk: a half-written one would look tampered with next time
+        try: os.remove(path)
+        except OSError: pass
+        return False
 
 
 def main(stick):

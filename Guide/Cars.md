@@ -1,6 +1,7 @@
 # Cars: the Car doctor
 
-Unbrick can check a car through its diagnostic (OBD-II) socket. You need a cheap adapter that sits between
+Unbrick can check a car through its diagnostic (OBD-II) socket. It has been tested with a pretend adapter, not yet on a real
+car, so check anything important with a garage. Never use it while driving. You need a cheap adapter that sits between
 the car and this computer. Then run **Car doctor** in Unbrick (or `python3 ScanAndFix/cardoctor.py`).
 
 It checks, in order, and stops where something is wrong:
@@ -41,8 +42,8 @@ Almost every cheap adapter uses (or copies) the ELM327 chip.
 | Works well | Avoid |
 |---|---|
 | USB ELM327 **v1.5** with a **PIC18F25K80** chip (often sold as "v1.5 PIC18F25K80", with an on/off switch on some) | Adapters saying **v2.1**: usually a poor clone missing commands; many can't talk to older cars |
-| Bluetooth ELM327 v1.5 (classic Bluetooth, PIN 1234 or 0000) on Windows, Linux and Android | Bluetooth **LE**-only adapters (iPhone-only types): a computer can't use them as a serial port |
-| Wi-Fi ELM327 (join its network "WiFi_OBDII", address 192.168.0.10 port 35000) on Mac and iPhone | Anything that needs an app subscription to work |
+| Bluetooth ELM327 v1.5 (classic Bluetooth, PIN 1234 or 0000) on Windows and Linux | Bluetooth **LE**-only adapters (iPhone-only types): Unbrick can't use them |
+| Wi-Fi ELM327 (join its network "WiFi_OBDII", address 192.168.0.10 port 35000), best for a Mac | Anything that needs an app subscription to work |
 | Branded ELM-compatible adapters (OBDLink SX/EX, Vgate vLinker FS USB) if you want reliable | "Free tuning" or "chip tuning" boxes: not diagnostic adapters |
 
 - USB adapters on Windows may need the chip maker's driver: **CH340** (wch-ic.com) or **CP210x** (silabs.com).

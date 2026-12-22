@@ -61,6 +61,7 @@ function Add-UbUndo([string]$what, [string]$how) {
 function Test-UbBitLockerKeyShape([string]$s) {
   # A BitLocker recovery password is 8 blocks of 6 digits, each divisible by 11. Returns @{Key; Problem; Numeric}.
   if ("$s".Trim() -notmatch '^[\d\s-]+$') { return @{ Key = $s; Problem = ''; Numeric = $false } }   # a password
+  if ("$s".Trim() -match '^\d{8,35}$') { return @{ Key = $s; Problem = ''; Numeric = $false } }   # digits in one run, far from 48: a password made of digits
   $d = $s -replace '[\s-]', ''
   if ($d.Length -ne 48) { return @{ Key = $null; Numeric = $true; Problem = "A BitLocker recovery key has 48 digits; that was $($d.Length). Check it and try again." } }
   $blocks = @(); for ($i = 0; $i -lt 48; $i += 6) { $blocks += $d.Substring($i, 6) }
@@ -145,6 +146,8 @@ function Get-UbBitLockerState([string]$Volume) {
   }
   $r = Invoke-UbNative $mb @('-status', $vol)
   if ($r.Code -ne 0 -and -not ($r.Out -match 'Lock Status')) { $st.Error = 'manage-bde-failed'; Write-UbNote "manage-bde -status $vol -> $($r.Code)"; return $st }
+  # manage-bde answers in Windows' own language: if its answer can't be read, that is "couldn't check", never "not encrypted"
+  if (-not ($r.Out -match '(Conversion|Lock) Status:')) { $st.Error = 'manage-bde-unreadable'; return $st }
   $p = ConvertFrom-UbManageBde $r.Out
   if ($p.HasRecovery) {
     $g = Invoke-UbNative $mb @('-protectors', '-get', $vol, '-Type', 'RecoveryPassword')
@@ -156,12 +159,13 @@ function Get-UbBitLockerState([string]$Volume) {
 
 function Test-UbKeyBackedUp([object]$St) {
   # Has Windows itself recorded saving this recovery key to a Microsoft / work account or Active Directory?
-  # The event's text names the key's ID, which is the same in every language. 'yes' or 'unknown'.
+  # The event's text names the key's ID, which is the same in every language. 'yes' or 'unknown'. Only event 845 ("backed up
+  # successfully") counts: Windows also names the key when it is merely created (775) or when saving it failed (846).
   if (-not $St.RecoveryIds -or -not $St.RecoveryIds.Count) { return 'unknown' }
   try {
     $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-BitLocker/BitLocker Management'; Level = 4 } -MaxEvents 500 -ErrorAction Stop
     foreach ($e in $ev) {
-      foreach ($id in $St.RecoveryIds) { if ("$($e.Message)" -like "*$($id.Trim('{}'))*" -and $e.Id -ne 846) { return 'yes' } }
+      foreach ($id in $St.RecoveryIds) { if ("$($e.Message)" -like "*$($id.Trim('{}'))*" -and $e.Id -eq 845) { return 'yes' } }
     }
   } catch {}
   return 'unknown'

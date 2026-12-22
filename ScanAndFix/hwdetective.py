@@ -76,6 +76,8 @@ def num(path):
 def bad(what, todo): FIND.append(("bad", what, todo)); say(f"  PROBLEM: {what}"); say(f"     What to do: {todo}")
 def warn(what, todo): FIND.append(("warn", what, todo)); say(f"  WORTH KNOWING: {what}"); say(f"     What to do: {todo}")
 def ok(s): say(f"  ok: {s}")
+UNREAD = []
+def cant(what, s): UNREAD.append(what); say(f"  NOT CHECKED: {s}")
 def how(s): say(f"  (How it works: {s})")
 
 def is_admin():
@@ -111,6 +113,8 @@ def memory_errors():
                     label = rd(f"{cs}/{n}_dimm_label") or f"{os.path.basename(cs)} {n}"
                     if not any(s[0] == label for s in sticks): sticks.append((label, num(ch) or 0, 0))
             if not sticks: sticks = [(os.path.basename(mc), num(mc + "/ce_count") or 0, num(mc + "/ue_count") or 0)]
+            lost = (num(mc + "/ue_count") or 0) - sum(x[2] for x in sticks)
+            if lost > 0: sticks.append((f"{os.path.basename(mc)} (stick not named)", 0, lost))
             for label, ce, ue in sticks:
                 log(f"EDAC {mc}: {label} ce={ce} ue={ue}")
                 if ue:
@@ -135,10 +139,10 @@ def memory_errors():
                     found = True
                     warn(f"the hardware error recorder (rasdaemon) logged {n} '{what.strip()}' errors.", "run 'sudo ras-mc-ctl --errors' to see which part; a memory stick named there should be replaced.")
         kl = kernel_log()
-        mce = [l for l in kl.splitlines() if re.search(r"Machine check|mce: \[Hardware Error\]|\[Hardware Error\]|EDAC .*(CE|UE) |Memory failure|uncorrectable", l, re.I)]
+        mce = [l for l in kl.splitlines() if re.search(r"Machine check|mce: \[Hardware Error\]|\[Hardware Error\]|EDAC .*\b\d+ (CE|UE)\b|Memory failure:|uncorrect\w+ .*(memory|DIMM|ECC)", l, re.I)]
         log("kernel hardware-error lines:\n" + "\n".join(mce[-40:]))
         if mce:
-            mem = [l for l in mce if re.search(r"memory|DIMM|EDAC|MC\d|bank", l, re.I)]
+            mem = [l for l in mce if re.search(r"\bmemory\b|DIMM|EDAC", l, re.I)]
             if mem and not found:
                 found = True
                 bad(f"the processor reported {len(mce)} hardware error(s) ('machine checks'), {len(mem)} of them pointing at memory.",
@@ -147,7 +151,8 @@ def memory_errors():
                 found = True
                 warn(f"the processor reported {len(mce)} hardware error(s) ('machine checks') in the system log.",
                      "these can come from memory, the processor or overheating; test memory with memtest86+ and check step 4 (heat).")
-        if not found: ok("no memory errors on record")
+        if not found and not mcs and not kl.strip(): cant("memory errors", "the system log can't be read here (it may need administrator rights)")
+        elif not found: ok("no memory errors on record" + ("" if mcs else " (this memory has no error counters, so only a memory test can prove it's good)"))
         return
     if OS == "Windows":
         how("Windows writes a 'WHEA' event every time the hardware reports an error it caught (memory, processor, PCIe).")
@@ -171,14 +176,18 @@ def memory_errors():
     for d in ("/Library/Logs/DiagnosticReports", "/Library/Logs/DiagnosticReports/Retired"):
         files += glob.glob(P(d) + "/*.panic") + glob.glob(P(d) + "/Kernel*.ips") + glob.glob(P(d) + "/panic-full*.ips")
     files = sorted(files, key=lambda f: os.path.getmtime(f), reverse=True)[:30]
+    if files and not any(rd(f) for f in files): cant("crash reports", "there are crash reports, but they can't be read without administrator rights"); return
     mem, tot = [], 0
     for f in files:
         t = rd(f)[:200000]
         if '"bug_type":"210"' not in t.replace(" ", "") and "panic" not in t.lower(): continue
         tot += 1
-        if re.search(r"ECC|memory controller|DRAM|DCS|AMCC|uncorrectable|memory error|bad memory", t, re.I): mem.append(os.path.basename(f))
+        # only the reason at the top counts: further down come thousands of addresses and driver names, where 'ecc' or 'dcs' means nothing
+        why = (re.search(r'"panicString"\s*:\s*"((?:[^"\\]|\\.)*)', t) or re.search(r"(panic\(.*)", t, re.S) or [0, ""])[1]
+        why = re.split(r"Debugger message|Backtrace|Panicked task|Kernel Extensions", why)[0][:1000]
+        if re.search(r"\bECC\b|\bDRAM\b|\bDCS\b|\bAMCC\d*\b|\buncorrectable\b.*\bmemory\b|\bmemory (controller |parity )?error|\bbad memory\b", why): mem.append(os.path.basename(f))
     log(f"panic reports {tot}; memory-related: {mem}")
-    if mem: bad(f"{len(mem)} of the last {tot} crash reports blame the memory ({', '.join(mem[:3])}).",
+    if mem: bad(f"{len(mem)} of the last {tot} crash reports point at the memory ({', '.join(mem[:3])}).",
                 "on Macs with removable memory, reseat or replace it; on Apple-silicon Macs the memory is part of the chip, so book a repair (Apple Diagnostics: hold the power button at start-up, then Cmd-D).")
     elif tot: warn(f"this Mac crashed (kernel panic) {tot} time(s) recently; none of the reports blame memory.", "the 'what broke' tool reads the reports in detail; unplug USB devices and update macOS.")
     else: ok("no crash reports (kernel panics) on record")
@@ -220,7 +229,7 @@ def memory_slots():
     fitted = [s for s in sticks if s[1] != "empty"]
     kinds = {re.sub(r"\s+", " ", s[2]) for s in fitted}
     if len(fitted) > 1 and len({s[1] for s in fitted}) > 1:
-        warn("the memory sticks are different sizes. That works, but mismatched pairs are a common cause of random crashes.", "if the computer crashes, try with only the matching sticks fitted.")
+        say("  The memory sticks are different sizes. That's normal in many computers; only if it crashes, try with just the matching sticks fitted.")
 
 # ============================================================ 3 disks
 def disks():
@@ -236,7 +245,7 @@ def disks():
     else: o = ""
     log("diskguard:\n" + o)
     lines = [l.strip() for l in o.splitlines() if re.search(r"\b(healthy|worn|failing)\b", l, re.I) and len(l) < 300]
-    if not lines: say("  couldn't read disk health here; the Disk health tool has more detail"); return
+    if not lines: cant("disks", "couldn't read disk health here; the Disk health tool has more detail"); return
     for l in lines[:8]: say("  " + l)
     if any(re.search(r"\bfailing\b", l, re.I) for l in lines):
         bad("a disk is failing.", "copy your files off first (the 'Copy my files off' tool), then replace the disk.")
@@ -252,26 +261,29 @@ PI_BITS = {0: "the power supply voltage is too low right now (under-voltage)", 1
 def heat():
     if OS == "Linux":
         how("the chip has temperature sensors; Linux shows them in /sys/class/thermal and /sys/class/hwmon, with the maker's 'critical' limit next to them.")
-        hot = []
+        hot = []; seen = 0
         for z in sorted(glob.glob(P("/sys/class/thermal/thermal_zone*"))):
             t = num(z + "/temp")
             if t is None: continue
             c = t / 1000 if abs(t) > 200 else t
+            if not -40 < c < 125 or c == 0: log(f"zone {z}: {c} is not a real reading"); continue
+            seen += 1
             crit = None
             for tp in glob.glob(z + "/trip_point_*_type"):
                 if rd(tp) == "critical": v = num(tp.replace("_type", "_temp")); crit = v / 1000 if v else None
             say(f"  {rd(z + '/type') or os.path.basename(z)}: {c:.0f}°C" + (f" (critical at {crit:.0f}°C)" if crit else ""))
-            if (crit and c >= crit - 10) or c >= 90: hot.append((rd(z + "/type"), c))
+            if c >= (crit - 5 if crit and crit > 40 else 95): hot.append((rd(z + "/type"), c))
         for h in sorted(glob.glob(P("/sys/class/hwmon/hwmon*"))):
             name = rd(h + "/name")
             for ti in sorted(glob.glob(h + "/temp*_input")):
                 v = num(ti)
                 if v is None: continue
                 c = v / 1000; base = ti[:-6]
-                crit = num(base + "_crit") or num(base + "_max")
-                lab = rd(base + "_label") or name
+                crit = num(base + "_crit") or 0; lab = rd(base + "_label") or name
+                if not -40 < c < 125 or c == 0 or num(base + "_fault") or re.search(r"AUXTIN|PCH_", lab): continue     # unconnected sensor inputs read nonsense
+                seen += 1
                 log(f"hwmon {name} {lab} {c} crit {crit}")
-                if (crit and c >= crit / 1000 - 5) or c >= 95: hot.append((lab, c))
+                if c >= (crit / 1000 - 5 if crit > 40000 else 95): hot.append((lab, c))
             for fi in sorted(glob.glob(h + "/fan*_input")):
                 rpm = num(fi); lab = rd(fi[:-6] + "_label") or f"{name} {os.path.basename(fi)[:-6]}"
                 say(f"  fan {lab}: {rpm} rpm")
@@ -283,6 +295,7 @@ def heat():
         if tc > 100: warn(f"the processor slowed itself down {tc} times because it got too hot.", "clean the fan and vents; this is why it feels slow when busy.")
         if have("vcgencmd") or os.path.exists(P("/proc/device-tree/model")) and "raspberry" in rd(P("/proc/device-tree/model")).lower():
             pi_power()
+        elif not seen: cant("temperatures", "couldn't read any temperature sensor on this computer")
         elif not hot: ok("temperatures are normal")
         return
     if OS == "Windows":
@@ -291,21 +304,23 @@ def heat():
         any_ = False
         for r in rows:
             if not isinstance(r, dict) or not r.get("CurrentTemperature"): continue
-            any_ = True
             c = r["CurrentTemperature"] / 10 - 273.15
+            if not 0 < c < 125: continue
+            any_ = True
             crit = (r.get("CriticalTripPoint") or 0) / 10 - 273.15
             say(f"  {str(r.get('InstanceName'))[-20:]}: {c:.0f}°C")
-            if c >= 90 or (crit > 0 and c >= crit - 10): bad(f"a temperature sensor reads {c:.0f}°C.", "clean the vents and fan; check the fan spins.")
+            if c >= (crit - 5 if crit > 40 else 95): bad(f"a temperature sensor reads {c:.0f}°C.", "clean the vents and fan; check the fan spins.")
         tp = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Processor-Power';Id=37} -MaxEvents 50).Count | ConvertTo-Json")
         if tp and isinstance(tp[0], int) and tp[0] > 0:
             warn(f"Windows logged {tp[0]} times that the processor was slowed by the firmware (often heat or a weak charger).", "clean the fan and vents; use the original charger.")
-        if not any_: say("  this PC doesn't report temperatures to Windows")
+        if not any_: cant("temperatures", "this PC doesn't report temperatures to Windows")
         return
     how("macOS records when it slows the processor to protect it from heat ('CPU speed limit' below 100).")
     o = run(["pmset", "-g", "therm"]); log("pmset therm:\n" + o)
     m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", o)
-    if m and int(m.group(1)) < 100: bad(f"the Mac is slowing its processor to {m.group(1)}% because of heat.", "clean the vents, use it on a hard surface; a fan that never spins up needs a repair.")
+    if m and int(m.group(1)) < 100: warn(f"the Mac is slowing its processor to {m.group(1)}% right now, usually because of heat.", "clean the vents, use it on a hard surface; a fan that never spins up needs a repair.")
     elif re.search(r"thermal warning level.*(\d+)", o) and "No thermal warning" not in o: warn("macOS has recorded a thermal warning.", "clean the vents and check the fan.")
+    elif not o.strip(): cant("heat", "macOS didn't answer")
     else: ok("no heat slow-downs recorded")
     if is_admin() and have("powermetrics"):
         o = run(["powermetrics", "-n", "1", "-i", "1000", "--samplers", "smc,thermal"], 30); log("powermetrics:\n" + o)
@@ -363,7 +378,7 @@ def battery():
     else:
         o = run(["ioreg", "-rn", "AppleSmartBattery"]); log("ioreg battery:\n" + o[:3000])
         g = lambda k: (lambda m: int(m.group(1)) if m else None)(re.search(rf'"{k}" = (-?\d+)', o))
-        des = g("DesignCapacity"); full = g("AppleRawMaxCapacity") or g("NominalChargeCapacity") or g("MaxCapacity")
+        des = g("DesignCapacity"); mx = g("MaxCapacity") or 0; full = g("AppleRawMaxCapacity") or g("NominalChargeCapacity") or (mx if mx > 100 else None)   # Apple silicon: MaxCapacity is a percentage
         cells = [int(x) for x in re.findall(r'"CellVoltage"=\(([\d,]+)\)', o)[0].split(",") if int(x) > 0] if re.search(r'"CellVoltage"=\(([\d,]+)\)', o) else []
         if des and full:
             b.append(("battery", des, full, g("CycleCount"), cells,
@@ -382,14 +397,17 @@ def battery():
         mc = ex.get("maxcycles")
         if cyc and mc and cyc >= mc: warn(f"the battery has done {cyc} charge cycles, its rated life is {mc}.", "expect it to wear quickly from here; plan a replacement.")
         if len(cells) > 1 and max(cells) - min(cells) > 150:
-            bad(f"the battery's cells are out of balance ({min(cells) / 1000:.2f} V vs {max(cells) / 1000:.2f} V); one cell is failing.", "replace the battery. If it is swollen (case bulging, trackpad lifting), stop using the computer and don't charge it.")
-        if ex.get("health") in ("Dead", "Overheat", "Over voltage", "Unspecified failure", "Cold", "Overheat"):
+            bad(f"the battery's cells are out of balance ({min(cells) / 1000:.2f} V vs {max(cells) / 1000:.2f} V); one cell is failing.", "replace the battery. If it is swollen (case bulging, trackpad lifting), stop using the computer, don't charge it and never press or pierce it: it can catch fire.")
+        if ex.get("health") in ("Cold", "Overheat", "Hot"):
+            warn(f"the battery reports it is too {'cold' if ex['health'] == 'Cold' else 'hot'} right now.", "switch off, unplug the charger and let it come to room temperature. If it gets hot or swollen without being used, stop using it.")
+        if ex.get("health") in ("Dead", "Over voltage", "Unspecified failure"):
             bad(f"Linux reports the battery's health as '{ex['health']}'.", "replace the battery.")
         if ex.get("v") and ex.get("vmin") and ex["v"] < ex["vmin"] * 0.9 and ex.get("status") != "Charging":
             warn("the battery's voltage is below its rated minimum.", "charge it fully; if it won't hold a charge, replace it.")
 
 # ============================================================ 6 charger
-MAC_NEED = [(r"MacBook Air", 30), (r"MacBook Pro.*16", 140), (r"MacBook Pro.*14", 70), (r"MacBook Pro", 61), (r"MacBook", 29)]
+# the smallest charger Apple shipped with each (as macOS reports it), so an original charger is never called weak
+MAC_NEED = [(r"MacBook Air", 29), (r"MacBook Pro.*16", 94), (r"MacBook Pro.*14", 60), (r"MacBook Pro", 58), (r"MacBook", 27)]
 
 def charger():
     how("a charger says how many watts it can give; if that's less than the computer uses, the battery drains while plugged in or charges very slowly.")
@@ -421,9 +439,10 @@ def charger():
             v = num(d + "/voltage_max") or num(d + "/voltage_now"); a = num(d + "/current_max")
             w = round(v * a / 1e12) if v and a else None
             say(f"  {os.path.basename(d)} ({tp}) is plugged in" + (f", offering about {w} W" if w else ""))
-            bats = [x for x in glob.glob(P("/sys/class/power_supply/*")) if rd(x + "/type") == "Battery"]
+            bats = [x for x in glob.glob(P("/sys/class/power_supply/*")) if rd(x + "/type") == "Battery" and rd(x + "/scope") != "Device"]   # not the mouse's battery
             if any(rd(x + "/status") == "Discharging" for x in bats):
-                bad("the charger is plugged in but the battery is still draining. The charger is too weak or the cable/port is faulty.", "try the original charger and cable; for USB-C laptops use at least 45-65 W.")
+                full = all((num(x + "/capacity") or 0) >= 50 for x in bats)      # charge limits let a fuller battery drain on purpose
+                (warn if full else bad)("the charger is plugged in but the battery is still draining. " + ("That can be a charge limit doing its job, or a weak charger." if full else "The charger is probably too weak, or the cable or port is faulty."), "try the original charger and cable; for USB-C laptops use at least 45-65 W.")
             elif w and w < 30 and bats: warn(f"the charger only offers about {w} W; most laptops want 45 W or more.", "use the original charger; a phone charger only trickle-charges a laptop.")
         if not found: say("  no charger reported as plugged in" + (" (a Pi's supply is checked in step 4 via under-voltage)" if os.path.exists(P("/proc/device-tree/model")) else ""))
         return
@@ -433,13 +452,14 @@ def charger():
     if not rows: say("  no battery; charger check is for laptops"); return
     st = rows[0].get("BatteryStatus") if isinstance(rows[0], dict) else None
     if pw and pw[0] is True and st == 1:
-        bad("the charger is plugged in but the battery is draining. The charger is too weak or faulty.", "use the original charger; on USB-C laptops at least 45-65 W.")
-    else: ok("the charger keeps the battery charged" if st in (2, 6, 7, 8, 9) else "on battery right now; plug in the charger to test it")
+        full = (rows[0].get("EstimatedChargeRemaining") or 0) >= 50
+        (warn if full else bad)("the charger is plugged in but the battery is draining. " + ("That can be a charge limit doing its job, or a weak charger." if full else "The charger is probably too weak or faulty."), "use the original charger; on USB-C laptops at least 45-65 W.")
+    else: ok("the charger keeps the battery charged" if st in (2, 3, 6, 7, 8, 9) else "on battery right now; plug in the charger to test it")
 
 # ============================================================ 7 USB over-current
 def usb():
     how("each USB port has a fuse-like limit; if a device draws too much the port switches off and the computer logs 'over-current'.")
-    if OS == "Linux": lines = [l for l in kernel_log().splitlines() if re.search(r"over-?current", l, re.I)]
+    if OS == "Linux": lines = [l for l in kernel_log().splitlines() if re.search(r"over-?current", l, re.I) and re.search(r"usb|hub|port", l, re.I) and not re.search(r"protection|no over-?current", l, re.I)]
     elif OS == "Windows":
         r = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -LogName System -MaxEvents 3000 | Where-Object { $_.Message -match 'over-?current|surge on the USB port' }).Count | ConvertTo-Json", 120)
         lines = ["x"] * (r[0] if r and isinstance(r[0], int) else 0)
@@ -452,6 +472,7 @@ def usb():
         ports = sorted(set(re.findall(r"(usb [\w.-]+|port \d+)", " ".join(lines[-30:]), re.I)))[:5]
         bad(f"a USB port switched off {len(lines)} time(s) because a device drew too much power" + (f" ({', '.join(ports)})" if ports else "") + ".",
             "unplug USB devices one by one to find the culprit; power hard disks and phones-to-charge from a powered USB hub. A port that keeps doing it with nothing plugged in has a damaged socket.")
+    elif OS == "Linux" and not kernel_log().strip(): cant("USB power", "the system log can't be read here (it may need administrator rights)")
     else: ok("no USB power cut-outs recorded")
 
 # ============================================================ 8 unexpected power loss
@@ -491,7 +512,7 @@ def power_loss():
         r = ps_json(r"$ErrorActionPreference='SilentlyContinue'; Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Power';Id=41;StartTime=(Get-Date).AddDays(-30)} | ForEach-Object { [pscustomobject]@{T=$_.TimeCreated.ToString('yyyy-MM-dd');B=$_.Properties[0].Value} } | ConvertTo-Json -Compress")
         r = [x for x in r if isinstance(x, dict)]; log(f"kernel-power 41: {r}")
         lost = [x for x in r if not x.get("B")]
-        if len(lost) >= 2: bad(f"the power cut out {len(lost)} time(s) in the last 30 days without a crash (Kernel-Power 41, no blue screen).", "a failing power supply, loose power cable or worn battery; try another socket and cable, then replace the PSU / battery.")
+        if len(lost) >= 2: warn(f"the PC went off suddenly {len(lost)} time(s) in the last 30 days with no blue screen (Kernel-Power 41): the power was lost, or someone held the power button.", "if nobody switched it off that way: a failing power supply, loose power cable or worn battery; try another socket and cable, then replace the PSU / battery.")
         elif r: warn(f"Windows didn't shut down cleanly {len(r)} time(s) in the last 30 days.", "if the screen froze or went blue first, it's a crash, not power; the 'what broke' tool explains crashes.")
         else: ok("no unexpected shutdowns in the last 30 days")
         return
@@ -504,7 +525,7 @@ def power_loss():
         if tail and not re.search(r"Reached target.*(Shutdown|Power-Off|Reboot|Final Step)|reboot: (Power down|Restarting)|Journal stopped|systemd-shutdown|Shutting down", tail, re.I):
             sudden += 1; log(f"boot {i} ended suddenly:\n{tail[-600:]}")
     if not idx: say("  only one start-up is kept in the journal, so earlier shut-downs can't be checked"); return
-    if sudden >= 2: bad(f"{sudden} of the last {len(idx)} start-ups ended with the power just going off.", "on a Pi: the power supply (step 4); on a PC: the power supply, cable or battery; or overheating (step 4).")
+    if sudden >= 2: warn(f"{sudden} of the last {len(idx)} start-ups ended suddenly: the power was lost, it froze, or someone held the power button.", "if nobody switched it off that way: on a Pi: the power supply (step 4); on a PC: the power supply, cable or battery; or overheating (step 4).")
     elif sudden: warn(f"1 of the last {len(idx)} start-ups ended suddenly (power cut, or someone held the power button).", "nothing to do unless it happens again.")
     else: ok(f"the last {len(idx)} start-ups all shut down cleanly")
 
@@ -518,7 +539,7 @@ def save_log():
         try:
             os.makedirs(d, exist_ok=True)
             f = os.path.join(d, f"hwdetective-{time.strftime('%Y%m%d-%H%M%S')}.log")
-            with open(f, "w") as h: h.write("\n".join(LOG))
+            with open(f, "w", encoding="utf-8", errors="replace") as h: h.write("\n".join(LOG))
             return f
         except OSError: continue
     return None
@@ -527,6 +548,8 @@ def main():
     only = [a for a in sys.argv[1:] if not a.startswith("-")]
     say("Hardware detective: reading this computer's own sensors and logs for signs of a failing part.")
     if not is_admin(): say("(Not running as administrator: a few sensors and logs can't be read. Run from the Unbrick app for the full picture.)")
+    if OS == "Windows" and not FAKE and "ready" not in ps("'ready'"):
+        say("PowerShell didn't answer, so NOTHING could be checked (it may be blocked on this computer)."); return 2
     if MODE == "auto": say("(Hardware is repaired by hand, so this tool only reads; each finding says what to do.)")
     for i, (title, fn) in enumerate(STEPS, 1):
         if only and not any(o.lower() in title.lower() for o in only): continue
@@ -534,13 +557,14 @@ def main():
         try: fn()
         except Exception as e:
             import traceback; log(f"step {title} failed:\n{traceback.format_exc()}")
-            say(f"  couldn't check this part here ({type(e).__name__}); the details are in the log")
+            cant(title.lower(), f"this part couldn't be read here ({type(e).__name__}); the details are in the log")
     say("")
     nb = sum(1 for f in FIND if f[0] == "bad"); nw = sum(1 for f in FIND if f[0] == "warn")
-    if not FIND: say("Verdict: nothing points at failing hardware.")
+    if not FIND: say("Verdict: nothing points at failing hardware" + (" in what could be read." if UNREAD else "."))
     else:
         say(f"Verdict: {nb} problem(s), {nw} thing(s) worth knowing:")
         for lvl, what, todo in FIND: say(f"  - {'PROBLEM' if lvl == 'bad' else 'note'}: {what[0].upper() + what[1:]}")
+    if UNREAD: say(f"Not checked: {', '.join(UNREAD)}." + ("" if is_admin() else " Run it from the Unbrick app as administrator to read more."))
     f = save_log()
     if f: say(f"Details saved to {f}")
     return 3 if nb else 1 if nw else 0

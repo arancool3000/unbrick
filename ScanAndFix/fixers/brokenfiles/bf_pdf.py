@@ -7,12 +7,14 @@ it was lost, and write a fresh cross-reference table.
 """
 import os, random, re, zlib
 
-from bf_common import Outcome, Plain, find_tool, read_all, run, write_atomic, pct, inflate_salvage
+from bf_common import Outcome, Plain, NeedsTool, find_tool, read_all, run, write_atomic, pct, inflate_salvage
 
 WS = b" \t\r\n\f\x00"
 OBJ = re.compile(rb"(?<![0-9])(\d{1,10})[ \t\r\n\f\x00]+(\d{1,5})[ \t\r\n\f\x00]+obj(?![A-Za-z])")
 REF = re.compile(rb"(\d{1,10})\s+(\d{1,5})\s+R(?![A-Za-z])")
 SPECIAL = re.compile(rb"<<|>>|[()<%\\]")
+MAX_OBJ = 8388607             # the highest object number PDF allows
+MAX_PART = 256 << 20          # one compressed part unpacking to more than this is a trap, not a page
 
 
 def _skip_ws(d, i):
@@ -84,7 +86,7 @@ def find_objects(d):
     covered = 0
     for m in OBJ.finditer(d):
         s = m.start()
-        if s < covered:
+        if s < covered or int(m.group(1)) > MAX_OBJ:
             continue
         o = Obj(int(m.group(1)), int(m.group(2)), s)
         i = _skip_ws(d, m.end())
@@ -145,10 +147,14 @@ def _filters(dct):
 
 def _inflate(data, partial_ok=False):
     try:
-        return zlib.decompress(data)
+        z = zlib.decompressobj(); out = z.decompress(data, MAX_PART)
+        if z.eof:
+            return out
+        if len(out) >= MAX_PART:
+            raise Plain("a part inside unpacks to an enormous size, which is how a trap file looks, so it was left alone")
     except zlib.error:
         pass
-    out, complete = inflate_salvage(data)
+    out, complete = inflate_salvage(data, limit=MAX_PART)
     if partial_ok:
         return out
     return out if complete else None
@@ -416,12 +422,16 @@ def rebuild(d):
         offsets[num] = (pos, gen)
         out.append(chunk); pos += len(chunk)
     size = max(objs) + 1
-    xref = [b"xref\n0 %d\n" % size, b"0000000000 65535 f \n"]
-    for n in range(1, size):
-        if n in offsets:
-            xref.append(b"%010d %05d n \n" % offsets[n])
-        else:
-            xref.append(b"0000000000 00001 f \n")
+    xref = [b"xref\n0 1\n0000000000 65535 f \n"]
+    nums = sorted(n for n in offsets if n)
+    k = 0
+    while k < len(nums):             # one section per unbroken run, so a stray huge number doesn't make a huge table
+        e = k
+        while e + 1 < len(nums) and nums[e + 1] == nums[e] + 1:
+            e += 1
+        xref.append(b"%d %d\n" % (nums[k], e - k + 1))
+        xref += [b"%010d %05d n \n" % offsets[n] for n in nums[k:e + 1]]
+        k = e + 1
     tr = b"trailer\n<< /Size %d /Root %d 0 R" % (size, root)
     if b"Info" in info and info[b"Info"][0] in objs:
         tr += b" /Info %d %d R" % info[b"Info"]
@@ -442,7 +452,7 @@ def check(path):
     problems = []
     if not d.startswith(b"%PDF-"):
         problems.append("the start of the file is damaged" if b"%PDF-" not in d[:1024] else "")
-    if b"%%EOF" not in d[-2048:]:
+    if b"%%EOF" not in d[-2048:] and b"%%EOF" not in d.rstrip(b"\x00\r\n ")[-2048:]:
         problems.append("the end of the file is missing (it was cut off)")
     m = None
     for m in re.finditer(rb"startxref\s+(\d+)", d[-4096:]):
@@ -472,11 +482,16 @@ def check(path):
             problems.append("the index points to the wrong place")
     if not problems and len(d) < (256 << 20):
         bad = 0
-        for o in find_objects(d):
+        found = find_objects(d)
+        locked = b"Encrypt" in _trailer_info(d, found)       # password-protected: the parts are scrambled on purpose
+        for o in [] if locked else found:
             if o.stream is not None and _filters(o.dct) == [b"FlateDecode"] and not re.search(rb"/DecodeParms", o.dct) \
                     and not re.search(rb"/Encrypt", d[-4096:]) and len(o.stream) < (64 << 20):
-                if _inflate(o.stream) is None:
-                    bad += 1
+                try:
+                    if _inflate(o.stream) is None:
+                        bad += 1
+                except Plain as e:
+                    raise NeedsTool(str(e))
         if bad:
             problems.append("%d part%s inside (page contents, pictures or fonts) %s damaged" % (
                 bad, "" if bad == 1 else "s", "is" if bad == 1 else "are"))

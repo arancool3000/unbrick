@@ -2,7 +2,7 @@
 
 keywords: black screen after login desktop not loading explorer crashed taskbar missing please wait
 os: Windows
-tool: bootdoctor, explain
+tool: undo, explain
 
 ## Symptoms
 - Black screen with only a cursor
@@ -18,7 +18,8 @@ tool: bootdoctor, explain
 4. Create a new user to test whether your profile is damaged.
 
 ## Unbrick tool
-Run: bootdoctor, explain
+- More tools > Undo the last change
+- More tools > Explain what went wrong
 
 ## When to stop and get a pro
 - Profile damaged and files needed: back up first.

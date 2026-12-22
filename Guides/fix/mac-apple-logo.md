@@ -2,7 +2,7 @@
 
 keywords: stuck apple logo progress bar loading bar won't start mac frozen at startup boot loop mac restarting
 os: Mac
-tool: bootdoctor (Boot doctor), reinstall (official macOS installers)
+tool: reinstall
 
 ## Symptoms
 - Apple logo with a bar that never finishes
@@ -20,7 +20,8 @@ tool: bootdoctor (Boot doctor), reinstall (official macOS installers)
 5. Intel Macs only: reset NVRAM (Option+Cmd+P+R for 20 seconds).
 
 ## Unbrick tool
-Run: bootdoctor (Boot doctor), reinstall (official macOS installers)
+- More tools > Reinstall (keeping your files)
+- These only help if the Mac still starts. The stick can't repair macOS from outside: use macOS Recovery as above.
 
 ## When to stop and get a pro
 - First Aid fails, or the disk is missing in Disk Utility. If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.

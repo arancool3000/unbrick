@@ -33,7 +33,7 @@ free_mb() { df -Pm "$STICK" 2>/dev/null | awk 'NR==2{print $4+0}'; }
 net_ok() {   # ping is blocked on some networks, so also try a plain connection
   T 4 ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || T 5 bash -c 'exec 9<>/dev/tcp/1.1.1.1/443' 2>/dev/null || T 5 bash -c 'exec 9<>/dev/tcp/9.9.9.9/443' 2>/dev/null
 }
-NET=""; net_ok && NET=1
+NET=""; net_ok && NET=1; PART=""
 
 say_ "[1/4] Software packages (for offline reinstall)"
 if ! have apt-get || ! have dpkg-query; then say_ "  skipped: not a Debian-family system"
@@ -41,6 +41,11 @@ elif [ -z "$NET" ]; then say_ "  skipped: needs the internet"
 elif ! mkdir -p "$P/debs" 2>/dev/null || ! cd "$P/debs" 2>/dev/null; then say_ "  skipped: could not make a folder on the stick"
 else
   pk=$(dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}=${Version}\n' 2>/dev/null | awk '$1=="ii"{print $2}')
+  # one package that can't be downloaded (installed by hand, or an old version) would stop all the others: leave those out
+  all=$(printf '%s\n' "$pk" | grep -c .)
+  can=$(T 300 apt-cache policy $(printf '%s\n' "$pk" | sed 's/=.*//') 2>/dev/null | awk '/^[^ ]/{n=$1; sub(/:$/,"",n); on=0; next} /^ \*\*\* /{v=$2; on=1; next} /^     [^ ]/{on=0; next} on && $1 ~ /^-?[0-9]+$/ && $2 != "/var/lib/dpkg/status"{print n "=" v; on=0}')
+  [ -n "$can" ] && pk=$can
+  left=$(( all - $(printf '%s\n' "$pk" | grep -c .) )); [ "$left" -gt 0 ] && say_ "  $left package(s) can't be downloaded any more (installed by hand, or updates are waiting): left out"
   need=$(T 300 apt-get --print-uris download $pk 2>/dev/null | awk '{s+=$3} END{print int(s/1048576)}')
   have_mb=$(free_mb); need=${need:-0}; have_mb=${have_mb:-0}
   say_ "  $(printf '%s\n' "$pk" | grep -c .) packages, about ${need} MB; ${have_mb} MB free on the stick"
@@ -52,8 +57,10 @@ else
     T 3600 apt-get download $(dpkg-query -W -f='${binary:Package} ${Priority}\n' 2>/dev/null | awk '$2=="required"||$2=="important"{print $1}') >/dev/null 2>&1
     say_ "  stored $(ls ./*.deb 2>/dev/null | wc -l | tr -d ' ') packages"
   fi
+  ls ./*.deb >/dev/null 2>&1 || PART=1
   cd / 2>/dev/null
 fi
+have apt-get && [ ! -d "$P/debs" ] && PART=1
 
 say_ "[2/4] Disk layout and boot files (for a computer that won't start)"
 RS=$(findmnt -no SOURCE / 2>/dev/null); PK=""; [ -n "$RS" ] && PK=$(lsblk -no PKNAME "$RS" 2>/dev/null | head -1)
@@ -63,7 +70,7 @@ for b in /boot/firmware /boot/efi /boot; do
   if mountpoint -q "$b" 2>/dev/null || { [ "$b" = /boot ] && [ -d /boot ]; }; then
     out="$P/boot-$(printf '%s' "$b" | tr / _).tar.gz"
     if T 600 tar -C "$b" -czf "$out" . 2>/dev/null; then say_ "  boot files from $b saved ($(du -sh "$out" 2>/dev/null | cut -f1))"
-    else rm -f "$out" 2>/dev/null; say_ "  WARNING: could not save the boot files from $b (stick full?)"; fi
+    else rm -f "$out" 2>/dev/null; say_ "  WARNING: could not save the boot files from $b (stick full?)"; PART=1; fi
   fi
 done
 cp /etc/fstab "$P/" 2>/dev/null && say_ "  startup disk list (fstab) saved"
@@ -101,8 +108,8 @@ else
   [ -n "$CONF" ] && rm -f "$CONF"
 fi
 
-date '+%F %T' >/var/lib/unbrick-prepared 2>/dev/null; date '+%F %T' >"$P/prepared-on.txt" 2>/dev/null
-say_ ""; say_ "This computer is prepared. Stored on the stick: $(du -sh "$P" 2>/dev/null | cut -f1)"
-exit 0
 # extra fingerprints on top of ClamAV's own (Apple XProtect rules on a Mac; MalwareBazaar with a free abuse.ch key)
 python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" 2>/dev/null || true
+date '+%F %T' >/var/lib/unbrick-prepared 2>/dev/null; date '+%F %T' >"$P/prepared-on.txt" 2>/dev/null
+say_ ""; say_ "$([ -n "$PART" ] && echo "This computer is only PARTLY prepared (see the lines above; run this again to finish)." || echo "This computer is prepared.") Stored on the stick: $(du -sh "$P" 2>/dev/null | cut -f1)"
+exit 0

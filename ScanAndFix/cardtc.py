@@ -12,6 +12,8 @@ YES, SOON, NO = "yes", "soon", "no"
 DRIVE_TEXT = {YES: "Usually safe to keep driving; get it looked at when convenient.",
               SOON: "Drive gently and get it checked within days; it can get worse or cause damage.",
               NO: "Don't keep driving if you can avoid it: risk of engine/catalyst damage or a safety problem."}
+DRIVE_UNKNOWN = "Unbrick can't tell from this code. If a red warning light is on, or the car drives, brakes, sounds or smells wrong, don't drive it."
+DRIVE_BRAKES = " C codes can mean brakes or steering: have it checked before you rely on them."
 
 T = {}
 def add(code, mean, check, drive): T[code] = (mean, check, drive)
@@ -54,7 +56,7 @@ add("P0193", "Fuel rail pressure sensor signal too high", "Wiring, sensor", SOON
 add("P0200", "Injector circuit fault", "Injector wiring loom", SOON)
 for n in range(1, 13):
     add(f"P02{n:02d}", f"Injector circuit fault, cylinder {n}", f"Cylinder {n} injector plug and wiring", NO)
-add("P0217", "Engine overheating", "Coolant level, fan, water pump. Stop and let it cool", NO)
+add("P0217", "Engine overheating", "Stop and let it cool for an hour; never open the coolant cap while hot, it can scald you. Then coolant level, fan, water pump", NO)
 add("P0219", "Engine over-revved", "Was it revved hard? Otherwise crank sensor", YES)
 add("P0230", "Fuel pump circuit fault", "Fuel pump relay and fuse", SOON)
 add("P0234", "Turbo overboost", "Wastegate/actuator, boost control solenoid and hoses", SOON)
@@ -63,7 +65,7 @@ add("P0299", "Turbo underboost (not enough boost)", "Split boost hose or interco
 # --- misfires ---
 add("P0300", "Random/multiple cylinder misfire", "Spark plugs, coils, vacuum leaks, low fuel pressure; if the light is FLASHING, stop", NO)
 for n in range(1, 13):
-    add(f"P03{n:02d}", f"Misfire in cylinder {n}", f"Swap cylinder {n}'s coil with a neighbour and see if the misfire moves; then spark plug, injector, compression", NO)
+    add(f"P03{n:02d}", f"Misfire in cylinder {n}", f"Petrol: with the engine off and cool, swap cylinder {n}'s coil with a neighbour and see if the misfire moves; then spark plug, injector, compression", NO)
 add("P0313", "Misfire detected with low fuel", "Fill up the tank", SOON)
 add("P0314", "Single cylinder misfire (cylinder not known)", "Plugs and coils", NO)
 add("P0315", "Crank position learn not done", "Usually needs a garage relearn after a crank sensor or ECU job", YES)
@@ -167,7 +169,7 @@ add("P0480", "Cooling fan 1 control circuit fault", "Fan fuse, relay, fan motor.
 add("P0481", "Cooling fan 2 control circuit fault", "Fan fuse, relay", SOON)
 add("P0471", "Exhaust pressure sensor reading doesn't make sense", "Sensor pipe blocked (diesel)", SOON)
 add("P2002", "Diesel particulate filter (DPF) efficiency low", "DPF cracked or sensor hose off", SOON)
-add("P2463", "Diesel particulate filter (DPF) too much soot", "Needs a regeneration: a 20-minute motorway drive, or a garage forced regen", SOON)
+add("P2463", "Diesel particulate filter (DPF) too much soot", "Often clears with a steady 20-minute main-road drive (see your handbook); if the light flashes or stays on, a garage. The exhaust gets very hot: don't park on dry grass", SOON)
 add("P2452", "DPF pressure sensor circuit fault", "Sensor and its rubber pipes", SOON)
 add("P242F", "DPF ash restriction", "DPF full of ash; clean or replace", SOON)
 
@@ -188,7 +190,7 @@ add("P0523", "Oil pressure sensor signal too high", "Sensor, wiring", SOON)
 add("P0524", "Engine oil pressure too low", "Stop the engine and check the oil level", NO)
 add("P0530", "A/C refrigerant pressure sensor fault", "A/C pressure sensor; low gas", YES)
 add("P0562", "System voltage low", "Battery, alternator, belt (see the battery step)", SOON)
-add("P0563", "System voltage high", "Alternator overcharging", SOON)
+add("P0563", "System voltage high", "Possible alternator overcharging; have it tested soon", SOON)
 add("P0571", "Brake switch circuit fault", "Brake light switch at the pedal; check your brake lights work", SOON)
 add("P0560", "System voltage fault", "Battery and charging", SOON)
 add("P0600", "Engine computer (ECU) communication fault", "Battery voltage and earth straps first; then a garage", SOON)
@@ -244,7 +246,7 @@ add("P0868", "Gearbox fluid pressure low", "Fluid level now", NO)
 add("P0087", "Fuel rail pressure too low", "Fuel filter, low-pressure pump, fuel level; diesel: filter and air in the lines", SOON)
 add("P0088", "Fuel rail pressure too high", "Pressure regulator, sensor", SOON)
 add("P0089", "Fuel pressure regulator performance", "Regulator, filter", SOON)
-add("P0093", "Large fuel leak detected", "LOOK AND SMELL for fuel leaks before driving", NO)
+add("P0093", "Large fuel leak detected", "Don't start the engine; look and smell for fuel from a distance, no flames or cigarettes. Never feel for a leak by hand: fuel in the pipes can be at dangerous pressure", NO)
 add("P0068", "Air flow and throttle position disagree", "Intake leak after the throttle, MAF", SOON)
 add("P0069", "Manifold and barometric pressure disagree", "MAP sensor, boost leaks", YES)
 add("P0071", "Outside air temperature sensor reading doesn't make sense", "Sensor behind the front bumper", YES)
@@ -279,15 +281,15 @@ add("U0001", "High-speed CAN network fault", "Battery voltage, then a garage (mo
 add("U0073", "Control module network off", "Battery, CAN wiring", SOON)
 add("U0100", "Lost communication with the engine computer", "Battery voltage and earth, ECU fuse", SOON)
 add("U0101", "Lost communication with the gearbox computer", "Gearbox computer fuse, wiring", SOON)
-add("U0121", "Lost communication with the ABS module", "ABS fuse; brakes still work but ABS may not", SOON)
+add("U0121", "Lost communication with the ABS module", "ABS fuse; normal braking usually still works but the wheels can lock up. Test the brakes gently first, and don't drive if the red brake light is on", SOON)
 add("U0140", "Lost communication with the body module", "Body module fuse", YES)
 add("U0155", "Lost communication with the instrument cluster", "Cluster fuse", YES)
 add("C0035", "Left front wheel speed sensor circuit", "ABS sensor and wiring at that wheel", SOON)
 add("C0040", "Right front wheel speed sensor circuit", "ABS sensor and wiring at that wheel", SOON)
 add("C0045", "Left rear wheel speed sensor circuit", "ABS sensor and wiring at that wheel", SOON)
 add("C0050", "Right rear wheel speed sensor circuit", "ABS sensor and wiring at that wheel", SOON)
-add("B0001", "Driver front airbag circuit fault", "Garage job; the airbag may not fire", SOON)
-add("B0100", "Airbag / restraint system fault", "Garage job; the airbag may not fire", SOON)
+add("B0001", "Driver front airbag circuit fault", "Garage job: the airbag may not fire in a crash. Don't touch or test airbag wiring yourself, it can set the airbag off", SOON)
+add("B0100", "Airbag / restraint system fault", "Garage job: the airbag may not fire in a crash. Don't touch or test airbag wiring yourself, it can set the airbag off", SOON)
 
 FAMILY = {"P": "Powertrain (engine and gearbox)", "C": "Chassis (brakes, ABS, steering, suspension)",
           "B": "Body (airbags, locks, lights, seats)", "U": "Network (computers not talking to each other)"}
@@ -309,6 +311,7 @@ def explain(code):
         return dict(code=code, family=fam, meaning=m, check=c, drive=d, drive_text=DRIVE_TEXT[d], generic=True)
     if code[1:2] in ("1", "3") and code[:1] == "P" or code[:1] in "BCU" and code[1:2] in ("1", "2"):
         m = "Manufacturer-specific code: its meaning depends on the make. Search the code together with your car's make and model"
+    elif fam == "Unknown": m = "Not a code Unbrick knows"
     else:
         m = "Generic code not in Unbrick's table. Search the code with your make and model"
-    return dict(code=code, family=fam, meaning=m, check="See the meaning", drive=SOON, drive_text=DRIVE_TEXT[SOON], generic=generic)
+    return dict(code=code, family=fam, meaning=m, check="Look the code up before driving far", drive=SOON, drive_text=DRIVE_UNKNOWN + (DRIVE_BRAKES if code[:1] == "C" else ""), generic=generic)

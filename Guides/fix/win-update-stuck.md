@@ -2,7 +2,7 @@
 
 keywords: windows update stuck failed error 0x8 update loop undoing changes working on updates pending restart
 os: Windows
-tool: reinstall (repair install keeps apps and files)
+tool: apps, reinstall
 
 ## Symptoms
 - Stuck at a percentage
@@ -16,12 +16,13 @@ tool: reinstall (repair install keeps apps and files)
 ## Fixes (safest first)
 1. Restart and try again.
 2. Settings > System > Troubleshoot > Other troubleshooters > Windows Update.
-3. Run sfc /scannow and DISM /Online /Cleanup-Image /RestoreHealth in Terminal (Admin).
+3. Run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow in Terminal (Admin).
 4. Pause updates, restart, then resume.
 5. Settings > System > Recovery > 'Fix problems using Windows Update' reinstalls the current version keeping files and apps.
 
 ## Unbrick tool
-Run: reinstall (repair install keeps apps and files)
+- More tools > Everyday fixes
+- More tools > Reinstall (keeping your files)
 
 ## When to stop and get a pro
 - Update loop stops it booting: see the 'Windows won't start' guide.

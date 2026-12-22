@@ -2,7 +2,7 @@
 
 keywords: camera not working webcam microphone mic zoom teams no video black camera can't hear me
 os: Both
-tool: peripherals
+tool: peripherals, meetingroom
 
 ## Symptoms
 - Black camera in calls
@@ -19,7 +19,8 @@ tool: peripherals
 4. Update drivers (Windows).
 
 ## Unbrick tool
-Run: peripherals
+- More tools > Peripheral doctor
+- More tools > Meeting-room and video-call doctor
 
 ## When to stop and get a pro
 - Device missing from Device Manager / System Information.

@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $Mode = "$Mode".Trim().ToLower()
 if ($Mode -notin 'auto', 'scan', 'ask') { Write-Host "Unknown mode '$Mode', so using 'ask' (asks before each fix)."; $Mode = 'ask' }
 $env:MODE = $Mode
+try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}   # the PC stays usable: every tool started below inherits this
 $N = 10   # number of [n/N] steps
 
 # ---------- helpers ----------
@@ -73,11 +74,16 @@ function Get-Files([string]$Path, [int]$OlderThanDays = 0) {
     foreach ($k in $kids) {
       if ($k.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
       if ($k -is [IO.DirectoryInfo]) { $stack.Push($k) }
-      elseif ($OlderThanDays -le 0 -or $k.LastWriteTime -lt $cut) { $k }
+      elseif ($OlderThanDays -le 0 -or ($k.LastWriteTime -lt $cut -and $k.CreationTime -lt $cut)) { $k }   # unpacked files keep an old date, so check when they arrived too
     }
   }
 }
 function Size-Of($files) { $s = 0; foreach ($f in $files) { $s += $f.Length }; [double]$s }
+# Does a cloud folder hold online-only files? Opening one downloads it, so a virus scan would fetch them all.
+function Has-OnlineOnly([string]$Path) {
+  try { foreach ($f in (New-Object System.IO.DirectoryInfo $Path).EnumerateFileSystemInfos('*', 'AllDirectories')) { if ([int]$f.Attributes -band 0x441000) { return $true } } } catch {}
+  return $false
+}
 function GB([double]$b) { '{0:N1} GB' -f ($b / 1GB) }
 function Profiles {
   Get-ChildItem -LiteralPath "$env:SystemDrive\Users" -Directory -Force -ErrorAction SilentlyContinue |
@@ -109,11 +115,11 @@ Step 1 'Disk health' {
       if ($r.Wear -ge 90) { Warn "$($d.FriendlyName) is $($r.Wear)% worn out. Back up and plan a replacement." }
     } catch {}
     Say $line
-    if ("$($d.HealthStatus)" -notin 'Healthy', '0', '') { Warn "$($d.FriendlyName) reports its health as '$($d.HealthStatus)'. Back up your files now." }
+    if ("$($d.HealthStatus)" -notin 'Healthy', '0', 'Unknown', '5', '') { $script:DiskBad = $true; Warn "$($d.FriendlyName) reports its health as '$($d.HealthStatus)'. Back up your files now." }
   }
   try {
     $smart = @(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop | Where-Object PredictFailure)
-    if ($smart) { Alert "a disk is warning that it will fail soon (SMART). Copy your files to another drive today." }
+    if ($smart) { $script:DiskBad = $true; Alert "a disk is warning that it will fail soon (SMART). Copy your files to another drive today." }
   } catch {}
 }
 
@@ -123,7 +129,7 @@ Step 2 'Free space' {
   $free = [double]$ld.FreeSpace; $size = [double]$ld.Size
   $pct = if ($size -gt 0) { [math]::Round(100 * $free / $size) } else { 0 }
   Say ("  System drive {0} {1} free of {2} ({3}%)" -f $env:SystemDrive, (GB $free), (GB $size), $pct)
-  if ($free -ge 10GB -and $pct -ge 10) { Say "  OK"; return }
+  if ($free -ge 10GB -and ($pct -ge 10 -or $free -ge 50GB)) { Say "  OK"; return }
   Warn ("the system drive is nearly full ({0} free). Windows slows down and updates fail when it gets this low." -f (GB $free))
 
   # Safe to clear: temporary files and old update downloads (not your files; Windows recreates what it needs).
@@ -151,7 +157,7 @@ Step 2 'Free space' {
     $gone = 0
     foreach ($f in @($tempFiles) + @($wuFiles)) { try { $len = $f.Length; $f.Delete(); $gone += $len } catch {} }   # files in use are skipped
     try { Delete-DeliveryOptimizationCache -Force -ErrorAction Stop; $gone += $doBytes } catch {}
-    Fixed ("cleared {0} of temporary files and old update downloads" -f (GB $gone))
+    if ($gone -gt 0) { Fixed ("cleared {0} of temporary files and old update downloads" -f (GB $gone)) } else { Say "  nothing could be cleared: the files are in use. Restart the PC and run this again." }
     if (Ask "Also let Windows tidy its own component store (safe, takes a few minutes)?") {
       $r = Run 'dism.exe' @('/Online', '/Cleanup-Image', '/StartComponentCleanup')
       if ($r.Code -eq 0) { Fixed "Windows component store tidied" } else { Say "  Windows could not tidy its component store this time (it may be busy). Try again after a restart." }
@@ -163,13 +169,16 @@ Step 2 'Free space' {
 
 # ---------- 3. file system ----------
 Step 3 'File system check (read-only scan)' {
-  $r = Run 'chkdsk.exe' @($env:SystemDrive, '/scan')
+  $r = Run 'chkdsk.exe' $(if ($Mode -eq 'scan') { $env:SystemDrive, '/scan', '/forceofflinefix' } else { $env:SystemDrive, '/scan' })   # scan only: note problems, repair nothing
   # chkdsk exit codes: 0 = no errors, 1 = errors found and fixed, 2 = clean-up done/needed, 3 = errors left or could not check
   if ($r.Code -eq 0) { Say "  OK: no file system problems" }
-  elseif ($r.Code -eq 1 -or $r.Code -eq 2) { Fixed "chkdsk found small file system problems and repaired them" }
+  elseif ($Mode -eq 'scan' -and $r.Code -in 1, 2) { Warn "the file system on $env:SystemDrive has problems. Run again in auto or ask mode to repair them." }
+  elseif ($r.Code -eq 2) { Say "  OK: no errors, only some tidying up that Windows does by itself" }
+  elseif ($r.Code -eq 1) { Fixed "chkdsk found small file system problems and repaired them" }
   elseif ($r.Code -ne 3) { Say "  Windows could not check the file system right now (it may be busy). Restart and run this again." }
   else {
     Warn "the file system on $env:SystemDrive has errors that need a repair at the next restart."
+    if ($script:DiskBad) { Say "  This disk may be failing, and a repair could make that worse. Copy your files to another drive first."; return }
     if (Ask "Schedule a full disk repair at the next restart? (the restart takes longer than usual)") {
       $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
       try { 'Y' | & chkdsk.exe $env:SystemDrive /f 2>&1 | Out-Null } catch {} finally { $ErrorActionPreference = $old }
@@ -183,7 +192,7 @@ Step 3 'File system check (read-only scan)' {
 # ---------- 4. Windows system image ----------
 Step 4 'Windows system image (DISM)' {
   if ($Mode -eq 'scan') {
-    $r = Run 'dism.exe' @('/Online', '/Cleanup-Image', '/CheckHealth')
+    $r = Run 'dism.exe' @('/Online', '/Cleanup-Image', '/CheckHealth', '/English')
     $t = $r.Out -join ' '
     if ($t -match 'No component store corruption') { Say "  OK: no damage recorded" }
     elseif ($t -match 'repairable') { Warn "the Windows system image is damaged but repairable. Run again in auto or ask mode to repair it." }
@@ -226,7 +235,7 @@ Step 5 'Windows system files (SFC)' {
   elseif ($t -match 'unable to fix') { Warn "some damaged Windows system files could not be repaired. Run this again after a restart; if it still fails, use the stick's Windows install image to repair Windows." }
   elseif ($t -match 'repair pending|pending') { Warn "a Windows repair is waiting for a restart. Restart the PC, then run this again." }
   elseif ($t -match 'could not perform') { Warn "the system file check could not run. Restart the PC and run this again." }
-  else { Say "  finished (details in C:\Windows\Logs\CBS\CBS.log)" }
+  else { Say "  finished, but this could not read the answer Windows gave (details in C:\Windows\Logs\CBS\CBS.log)" }
 }
 
 # ---------- 6. system clock ----------
@@ -286,7 +295,7 @@ Step 7 'Windows Update' {
     $s = Get-Service -Name $n -ErrorAction SilentlyContinue
     if (-not $s) { $bad += "the $n service is missing"; continue }
     if ("$($s.StartType)" -eq 'Disabled') { $bad += "the $($s.DisplayName) service is switched off" ; continue }
-    if ($n -ne 'wuauserv' -and $s.Status -ne 'Running') {
+    if ($Mode -ne 'scan' -and $n -ne 'wuauserv' -and $s.Status -ne 'Running') {
       try { Start-Service -Name $n; $s.WaitForStatus('Running', [TimeSpan]::FromSeconds(15)) } catch { $bad += "the $($s.DisplayName) service won't start" }
     }
   }
@@ -373,7 +382,9 @@ Step 0 'Battery and network' {
       Say "  battery: $h% of its original capacity$(if ($cyc) { ", $cyc charge cycles" })"
       if ($h -lt 80 -or $cyc -gt 1000) { Say "  WARNING: the battery is worn. This laptop may shut down suddenly away from the charger. Plan a battery replacement." }
     }
-  } catch { Say "  no battery (desktop PC)" }
+  } catch {
+    if (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue) { Say "  this PC does not report how worn its battery is" } else { Say "  no battery (desktop PC)" }
+  }
 
   $online = $false
   foreach ($ip in '1.1.1.1', '8.8.8.8') { try { if (Test-Connection $ip -Count 1 -Quiet -ErrorAction Stop) { $online = $true; break } } catch {} }
@@ -384,9 +395,9 @@ Step 0 'Battery and network' {
     Run 'ipconfig.exe' @('/flushdns') | Out-Null; Run 'ipconfig.exe' @('/renew') | Out-Null
     Start-Sleep -Seconds 3
     try { $req = [Net.WebRequest]::Create('http://www.msftconnecttest.com/connecttest.txt'); $req.Timeout = 6000; $req.GetResponse().Close(); Fixed "internet connection is back"; return } catch {}
-    if (Ask "Still offline. Reset Windows' network settings too (Winsock and IP; a restart finishes it, and VPN apps may need setting up again)?" -Risky) {
-      Run 'netsh.exe' @('winsock', 'reset') | Out-Null; Run 'netsh.exe' @('int', 'ip', 'reset') | Out-Null
-      Fixed "network settings reset: restart the PC to finish"
+    if (Ask "Still offline. Reset Windows' network settings too (Winsock and IP; a restart finishes it; VPN apps and any fixed IP address will need setting up again)?" -Risky) {
+      $r = Run 'netsh.exe' @('winsock', 'reset'); Run 'netsh.exe' @('int', 'ip', 'reset') | Out-Null
+      if ($r.Code -eq 0) { Fixed "network settings reset: restart the PC to finish" } else { Warn "Windows could not reset its network settings. Restart the PC and run this again." }
     } else { Say "  Check the Wi-Fi or cable, and that the router has internet." }
   }
 }
@@ -406,38 +417,49 @@ Step 10 'Virus scan (ClamAV + Microsoft Defender)' {
     Say "  WARNING: the virus scan could not run: the stick's virus database (Tools\clamav-db) is missing. Rebuild the stick or copy fresh definitions."
   } else {
     Say "  scanning user folders and program data (this can take a long time)..."
-    $hits = 0; $broken = $false; $stale = $false
+    $hits = 0; $broken = $false; $stale = $false; $unread = 0; $skipDirs = @()
+    foreach ($p in Profiles) {
+      foreach ($o in @(Get-ChildItem -LiteralPath $p.FullName -Directory -Force -Filter 'OneDrive*' -ErrorAction SilentlyContinue)) {
+        if (Has-OnlineOnly $o.FullName) { $skipDirs += "--exclude-dir=^$([regex]::Escape($o.FullName))$"; Say "  skipping $($o.FullName): some of its files are only online, and scanning would download them all" }
+      }
+    }
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-      & $clam "--database=$db" -r -i --no-summary "$env:SystemDrive\Users" "$env:ProgramData" "$env:SystemRoot\Temp" 2>&1 | ForEach-Object {
+      & $clam "--database=$db" -r -i --no-summary @skipDirs "$env:SystemDrive\Users" "$env:ProgramData" "$env:SystemRoot\Temp" 2>&1 | ForEach-Object {
         $l = "$_"
         if ($l -match '^(.*): (.+) FOUND$') {
           $hits++; $f = $Matches[1]; $sig = $Matches[2]
+          if ($hits -eq 11) { Say "  more files were found: the rest are listed briefly" }
+          if ($hits -gt 10 -and $Mode -eq 'scan') { return }
           Say "  FOUND: $sig in $f"
-          try { & (Join-Path $PSScriptRoot 'quarantine.ps1') -File $f -Signature $sig -QDir $QDir -Report $Report -Mode $Mode }
+          try { & (Join-Path $PSScriptRoot 'quarantine.ps1') -File $f -Signature $sig -QDir $QDir -Report $Report -Mode $Mode -Brief:($hits -gt 10) }
           catch { Note-Failure $_ 'quarantine'; Say "    could not quarantine this file. Defender will be asked to deal with it." }
-        } elseif ($l -match 'LibClamAV Error|ERROR:|Can.t open') { $broken = $true }
+        } elseif ($l -match 'LibClamAV Error: *(cl_load|cli_load|cl_cvd|cli_cvd|Malformed|Can.t load)|No supported database|Malformed database|ERROR: .*(database|engine)') { $broken = $true }
+        elseif ($l -match 'Can.t (open|access|read)|denied| ERROR$') { $unread++ }   # files in use or private: normal on a running PC
         elseif ($l -match 'older than') { $stale = $true }
       }
-      if ($LASTEXITCODE -eq 2 -and $hits -eq 0) { $broken = $true }
+      if (($LASTEXITCODE -eq 2 -and $hits -eq 0 -and $unread -eq 0) -or $LASTEXITCODE -notin 0, 1, 2) { $broken = $true }
     } catch { $broken = $true } finally { $ErrorActionPreference = $old }
-    if ($broken -and $hits -eq 0) { Say "  WARNING: the virus scan could not run properly: the stick's virus database may be out of date or damaged." }
-    elseif ($hits -eq 0) { Say "  ClamAV: nothing found" }
+    if ($broken) { Say "  WARNING: the virus scan could not run properly or stopped early: the stick's virus database may be out of date or damaged." }
+    elseif ($hits -eq 0) { Say "  ClamAV: nothing found$(if ($unread) { " ($unread files were in use or locked, so ClamAV could not read them)" })" }
+    if ($hits -gt 10) { Say "  FOUND: $hits files in total" }
     if ($stale) { Say "  note: the stick's virus definitions are more than a week old. Refresh them when you can." }
   }
 
   $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch {}
   if (-not $mp -or -not $mp.AntivirusEnabled) { Say "  Microsoft Defender is off on this PC (another antivirus may be in charge), so it was not used."; return }
   $sh = Join-Path $PSScriptRoot 'defender-shield.ps1'
-  if (Test-Path $sh) { if ($Mode -eq 'auto') { & powershell -NoProfile -ExecutionPolicy Bypass -File $sh install | ForEach-Object { Say $_ } } else { & powershell -NoProfile -ExecutionPolicy Bypass -File $sh status | ForEach-Object { Say $_ } } }
+  # only its status: switching it on stays on this PC and removes Defender exclusions added later, so a person chooses that in the app
+  if (Test-Path -LiteralPath $sh) { & powershell -NoProfile -ExecutionPolicy Bypass -File $sh status | ForEach-Object { Say $_ } }
   Say "  Updating Microsoft Defender's virus definitions..."
   try { Update-MpSignature -ErrorAction Stop; Say "  Defender is up to date." } catch { Say "  Defender couldn't update right now (no internet?); scanning with what it has." }
   Say "  Microsoft Defender quick scan..."
   $start = Get-Date
   try { Update-MpSignature -ErrorAction Stop | Out-Null } catch {}   # fine if offline
   try { Start-MpScan -ScanType QuickScan -ErrorAction Stop } catch { Say "  Defender could not start a scan right now."; return }
-  $new = @(); try { $new = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $start.AddMinutes(-1) }) } catch {}
-  if (-not $new) { Say "  Defender: nothing found" }
+  $asked = $true; $new = @(); try { $new = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $start.AddMinutes(-1) }) } catch { $asked = $false }
+  if (-not $asked) { Say "  Defender finished, but did not give its results. Open Windows Security > Virus & threat protection to see them." }
+  elseif (-not $new) { Say "  Defender: nothing found" }
   foreach ($d in $new) {
     $name = "threat $($d.ThreatID)"; try { $name = (Get-MpThreat -ThreatID $d.ThreatID -ErrorAction Stop).ThreatName } catch {}
     if ($d.ActionSuccess) { Fixed "Defender removed $name" }

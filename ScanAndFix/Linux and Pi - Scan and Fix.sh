@@ -6,8 +6,10 @@
 
 # ---- administrator rights. sudo itself may be what's broken, so there is a fallback and a plain message ----
 if [ "$(id -u)" != 0 ]; then
-  if command -v sudo >/dev/null 2>&1 && sudo -v 2>/dev/null; then exec sudo MODE="${MODE:-ask}" bash "$0" "$@" 2>/dev/null; fi
-  if command -v pkexec >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  # a scan never opens a password window: it only asks when someone started it in a terminal
+  askpw=""; [ "${MODE:-ask}" = scan ] && ! [ -t 0 ] && askpw=-n
+  if command -v sudo >/dev/null 2>&1 && sudo $askpw -v 2>/dev/null; then exec sudo MODE="${MODE:-ask}" bash "$0" "$@" 2>/dev/null; fi
+  if [ "${MODE:-ask}" != scan ] && command -v pkexec >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     pkexec env MODE="${MODE:-ask}" bash "$0" "$@" 2>/dev/null; rc=$?
     [ $rc -ne 126 ] && [ $rc -ne 127 ] && exit $rc
   fi
@@ -40,6 +42,8 @@ LBK="/var/backups/unbrick/$STAMP"
 if { : >>"$ERRLOG"; } 2>/dev/null; then exec 2>>"$ERRLOG"; else exec 2>/dev/null; fi
 
 say_() { printf '%s\n' "$*"; printf '%s\n' "$*" >>"$REPORT" 2>/dev/null; }
+# Run from the rescue system on a Linux that isn't running (chroot): its services, network and kernel log aren't there to check.
+CHROOT=""; [ "$(id -u)" = 0 ] && [ -e /proc/1/root/. ] && [ "$(stat -Lc %d:%i /proc/1/root/. 2>/dev/null)" != "$(stat -Lc %d:%i /. 2>/dev/null)" ] && CHROOT=1
 log_() { printf '%s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 T() { local s=$1; shift; if have timeout; then timeout "$s" "$@"; else "$@"; fi; }   # never hang on one command
@@ -56,12 +60,22 @@ ask() {   # $1 question, $2 "safe" (MODE=auto may say yes) or "risky" (only a pe
 }
 STEP=0; TOTAL=13
 step() { STEP=$((STEP+1)); say_ ""; say_ "[$STEP/$TOTAL] $1"; log_ "=== step $STEP: $1"; }
+SAVED=""
+# put new contents into a file that must keep its place and rights; a failed write (full disk) puts the old contents back
+write_over() {   # $1 new contents, $2 file
+  local old; [ -s "$1" ] || return 1
+  old=$(mktemp 2>/dev/null) && cat "$2" >"$old" 2>/dev/null || { rm -f "$old"; return 1; }
+  if cat "$1" >"$2" 2>/dev/null && cmp -s "$1" "$2"; then rm -f "$old"; return 0; fi
+  cat "$old" >"$2" 2>/dev/null; rm -f "$old"; return 1
+}
 # keep a copy of a system file before changing it: on the stick and on the computer. No copy, no change.
 backup_file() {
   local f=$1 ok=1 rel; rel=$(printf '%s' "$f" | sed 's#^/##; s#/#__#g')
   [ -e "$f" ] || [ -L "$f" ] || return 0
+  case "$SAVED" in *"|$f|"*) return 0;; esac   # already saved in this run: that first copy is the original
   mkdir -p "$BK" 2>/dev/null && cp -a "$f" "$BK/$rel" 2>/dev/null && ok=0
   mkdir -p "$LBK" 2>/dev/null && cp -a "$f" "$LBK/$rel" 2>/dev/null && ok=0
+  [ $ok = 0 ] && SAVED="$SAVED|$f|"
   [ $ok = 0 ] || say_ "  WARNING: could not save a copy of $f first, so it was left unchanged"
   return $ok
 }
@@ -80,7 +94,7 @@ pkg_reinstall() {
   [ -n "$pk" ] || return 1
   if ! have apt-get; then say_ "  can't reinstall here: this isn't a Debian-family system"; return 1; fi
   if apt_busy; then say_ "  WARNING: another program is installing updates right now. Try again in a few minutes."; return 1; fi
-  out=$(T 900 apt-get install --reinstall -y -q -o Dpkg::Options::=--force-confold $pk 2>&1); x=$?; log_ "$out"
+  out=$(T 900 apt-get install --reinstall -y -q --no-remove -o Dpkg::Options::=--force-confold $pk 2>&1); x=$?; log_ "$out"
   if [ $x -ne 0 ] || printf '%s' "$out" | grep -q -E '^(E:|Err:)'; then
     if [ -d "$PD" ]; then
       for x in $pk; do f=$(ls "$PD/${x}_"*.deb 2>/dev/null | tail -1); [ -n "$f" ] && T 300 dpkg -i "$f" >&2 2>&1 && say_ "  reinstalled $x offline from the stick"; done
@@ -136,7 +150,7 @@ while read -r src typ size used avail pct mp; do
   case "$size$avail" in *[!0-9]*|"") continue;; esac
   [ "$size" -gt 0 ] || continue
   freep=$((avail*100/size))
-  if [ "$freep" -lt 5 ]; then LOW="$LOW $mp"; say_ "  WARNING: $mp is almost full: ${freep}% free ($((avail/1024)) MB). Programs and updates fail when a disk is full."; fi
+  if [ "$freep" -lt 5 ] && [ "$avail" -lt 10485760 ]; then LOW="$LOW $mp"; say_ "  WARNING: $mp is almost full: ${freep}% free ($((avail/1024)) MB). Programs and updates fail when a disk is full."; fi
 done < <(T 30 df -P -T -k 2>/dev/null | tail -n +2)
 while read -r src itot iused ifree ipct mp; do
   case "$itot$ifree" in *[!0-9]*|"") continue;; esac
@@ -178,7 +192,7 @@ else
     say_ "  Biggest folders and files on $mp (move or delete what you don't need; Unbrick never deletes personal files):"
     T 120 du -x -a -m -d 2 "$mp" 2>/dev/null | sort -rn | awk -v m="$mp" '$2!=m' | head -8 | while read -r s p; do say_ "    $s MB  $(printf '%s' "$p" | clean_)"; done
     now=$(avail_k "$mp"); tot=$(df -P -k "$mp" 2>/dev/null | awk 'NR==2{print $2}')
-    [ -n "$now" ] && [ -n "$tot" ] && [ "$tot" -gt 0 ] && [ $((now*100/tot)) -lt 5 ] && say_ "  WARNING: $mp is still almost full. Move big files from the list above to another drive."
+    [ -n "$now" ] && [ -n "$tot" ] && [ "$tot" -gt 0 ] && [ $((now*100/tot)) -lt 5 ] && [ "$now" -lt 10485760 ] && say_ "  WARNING: $mp is still almost full. Move big files from the list above to another drive."
   done
 fi
 
@@ -186,14 +200,14 @@ fi
 step "Power (Raspberry Pi and laptop battery)"
 if have vcgencmd; then
   t=$(T 10 vcgencmd get_throttled 2>/dev/null); say_ "  ${t:-power state unknown}"
-  [ -n "$t" ] && [ "$t" != "throttled=0x0" ] && say_ "  WARNING: under-voltage or overheating has happened. Check the power supply and cables."
+  case "$t" in throttled=0x0) false;; throttled=0x*) true;; *) false;; esac && say_ "  WARNING: under-voltage or overheating has happened. Check the power supply and cables."
   say_ "  temperature: $(T 10 vcgencmd measure_temp 2>/dev/null || echo unknown)"
 else say_ "  not a Pi"; fi
 for b in /sys/class/power_supply/BAT*; do
   [ -d "$b" ] || continue
   full=$(cat "$b/energy_full" 2>/dev/null || cat "$b/charge_full" 2>/dev/null); des=$(cat "$b/energy_full_design" 2>/dev/null || cat "$b/charge_full_design" 2>/dev/null)
   cyc=$(cat "$b/cycle_count" 2>/dev/null); h=""
-  case "$full$des" in ''|*[!0-9]*) ;; *) [ "$des" -gt 0 ] && h=$((full*100/des));; esac
+  case "$full$des" in ''|*[!0-9]*) ;; *) [ "${des:-0}" -gt 0 ] && [ "${full:-0}" -gt 0 ] && h=$((full*100/des));; esac
   case "$cyc" in ''|*[!0-9]*) cyc="";; esac
   say_ "  battery $(basename "$b"): ${h:-?}% of its original capacity${cyc:+, $cyc charge cycles}"
   [ -n "$h" ] && [ "$h" -lt 80 ] && say_ "  WARNING: the battery is worn. This laptop may shut down suddenly away from the charger. Plan a battery replacement."
@@ -201,14 +215,23 @@ done
 
 # =====================================================================================================
 step "File system errors in the kernel log"
-KLOG=$(T 20 dmesg 2>/dev/null)
-printf '%s\n' "$KLOG" | grep -i -E "ext4-fs error|i/o error|mmc.*(error|timeout)|corrupt" | tail -10 | sed 's/^/  /' | tee -a "$REPORT"
+# (the kernel's routine "low memory corruption" check and empty DVD or floppy drives are not disk errors)
+KRAW=""; [ -n "$CHROOT" ] || KRAW=$(T 20 dmesg 2>/dev/null)
+KLOG=$(printf '%s\n' "$KRAW" | grep -v -i -E 'memory corruption|bios corruption|dev (sr|fd)[0-9]')
+KERR=$(printf '%s\n' "$KLOG" | grep -i -E "ext[234]-fs error|i/o error|mmc.*(error|timeout)|corrupt")
+[ -n "$KERR" ] && printf '%s\n' "$KERR" | tail -10 | sed 's/^/  /' | tee -a "$REPORT"
 # repair every damaged file system that isn't in use (the running system's own disk is checked at next boot)
 for d in $(printf '%s\n' "$KLOG" | grep -o -i -E "ext[234]-fs error \(device [a-z0-9]+\)" | grep -o -E "device [a-z0-9]+" | awk '{print $2}' | sort -u); do
   dev=/dev/$d; [ -b "$dev" ] || continue
   case "$d" in loop*|ram*|zram*) say_ "  $dev is a disk image, not a disk: it has errors but was left alone"; continue;; esac
   if findmnt -n -S "$dev" -o TARGET 2>/dev/null | grep -q -x /; then
-    touch /forcefsck 2>/dev/null; say_ "  $dev is the running system: full check scheduled for the next restart"; continue; fi
+    if [ "$MODE" = scan ]; then say_ "  WARNING: $dev is the running system's disk and has errors: it needs a full check at a restart (scan only: not scheduled)"
+    elif touch /forcefsck 2>/dev/null; then say_ "  $dev is the running system: full check scheduled for the next restart"
+    else say_ "  WARNING: $dev is the running system's disk and has errors, but a check could not be scheduled. Start the computer from the Unbrick stick to check it."; fi
+    continue; fi
+  pd=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -1)
+  if printf '%s\n' "$KLOG" | grep -q -i -E "i/o error.*dev (${pd:-$d}|$d)\b" || T 30 smartctl -H "$dev" 2>/dev/null | grep -q -i -E 'result: *FAILED|FAILING_NOW'; then
+    say_ "  WARNING: $dev may be failing (it can't read or write some places), so it was not repaired: repairing can finish it off. Copy your files off first."; continue; fi
   if ask "  Repair the file system on $dev?" safe; then
     mp=$(findmnt -n -S "$dev" -o TARGET 2>/dev/null | head -1)
     if [ -n "$mp" ] && ! umount "$dev" 2>/dev/null; then say_ "  $dev is in use, so it can't be checked now. Close what's using it (or restart) and run this again."; continue; fi
@@ -216,10 +239,13 @@ for d in $(printf '%s\n' "$KLOG" | grep -o -i -E "ext[234]-fs error \(device [a-
     T 3600 e2fsck -f -y "$dev" >"$tf" 2>&1; rc=$?; cat "$tf" >&2
     if [ $rc -le 2 ]; then say_ "  $dev repaired"; else say_ "  $dev: repair incomplete (code $rc). Copy it with ddrescue before trying more."; fi
     [ "$tf" != /dev/null ] && rm -f "$tf"
-    [ -n "$mp" ] && mount "$dev" "$mp" 2>/dev/null && say_ "  remounted at $mp"
+    # by folder first: that way it gets the options set in /etc/fstab
+    [ -n "$mp" ] && { { mount "$mp" 2>/dev/null || mount "$dev" "$mp" 2>/dev/null; } && say_ "  remounted at $mp" || say_ "  WARNING: $dev could not be opened again at $mp. Restart the computer."; }
   fi
 done
-[ -z "$(printf '%s\n' "$KLOG" | grep -i -E 'ext4-fs error|i/o error|corrupt')" ] && say_ "  no disk errors logged since the last restart"
+if [ -n "$CHROOT" ]; then say_ "  not checked: this system isn't running right now"
+elif [ -z "$KRAW" ]; then say_ "  the kernel log could not be read, so disk errors were not checked"
+elif [ -z "$KERR" ]; then say_ "  no disk errors logged since the last restart"; fi
 
 # =====================================================================================================
 step "Disks the computer mounts at startup (/etc/fstab)"
@@ -229,7 +255,7 @@ if [ ! -r /etc/fstab ]; then say_ "  no /etc/fstab: nothing to check"
 else
   BADL=""; ROOTBAD=""; n_ok=0
   dev_exists() {   # does the device an fstab entry names exist right now?
-    local s=$1 v
+    local s v; s=$(printf '%b' "${1//\\0/\\00}")   # fstab writes a space in a name as \040
     case "$s" in
       UUID=*)      v=${s#UUID=};      v=${v//\"/}; blkid -U "$v" >/dev/null 2>&1 || [ -e "/dev/disk/by-uuid/$v" ];;
       LABEL=*)     v=${s#LABEL=};     v=${v//\"/}; blkid -L "$v" >/dev/null 2>&1 || [ -e "/dev/disk/by-label/$v" ];;
@@ -243,7 +269,7 @@ else
     if [ "$nf" -lt 3 ]; then
       say_ "  WARNING: line $ln of /etc/fstab is incomplete (should list a disk, a folder and a type)"
       case "$mp" in /|/usr) ROOTBAD=1;; *) BADL="$BADL $ln";; esac; continue; fi
-    case "$typ" in proc|sysfs|tmpfs|devpts|devtmpfs|securityfs|cgroup|cgroup2|debugfs|tracefs|efivarfs|hugetlbfs|mqueue|pstore|configfs|fusectl|binfmt_misc|autofs|ramfs|virtiofs|9p|overlay) continue;; esac
+    case "$typ" in proc|sysfs|tmpfs|devpts|devtmpfs|securityfs|cgroup|cgroup2|debugfs|tracefs|efivarfs|hugetlbfs|mqueue|pstore|configfs|fusectl|binfmt_misc|autofs|ramfs|virtiofs|9p|overlay|fuse*|zfs) continue;; esac
     case "$typ:$spec" in nfs*|cifs*|smb*|*sshfs*|glusterfs*|ceph*|davfs*|*:*:*|*://*) say_ "  $mp: network share (checked when the network is up)"; continue;; esac
     case "$spec" in none|"") continue;; esac
     dev_exists "$spec"; rc=$?
@@ -253,7 +279,7 @@ else
     case "$spec" in /dev/disk/*) ;; /dev/mapper/*|/dev/md*|/dev/dm-*|/dev/*/*)
       say_ "  $where: its disk ($spec) isn't available right now; it may need unlocking or assembling first, so it was left as it is"; continue;; esac
     case ",$opts," in
-      *,noauto,*) say_ "  $where: its disk ($spec) isn't here, but it isn't mounted at startup anyway"; continue;;
+      *,noauto,*|*,x-systemd.automount,*) say_ "  $where: its disk ($spec) isn't here, but it isn't mounted at startup anyway"; continue;;
       *,nofail,*) say_ "  $where: its disk ($spec) isn't here; marked 'nofail', so startup carries on without it"; continue;;
     esac
     case "$mp" in
@@ -291,26 +317,34 @@ fi
 # =====================================================================================================
 step "Installed files that no longer match their package (wrong contents)"
 CHK() {
-  if have debsums; then T 1800 debsums -s 2>&1 | grep '^debsums: '
-  elif [ -n "$PY" ]; then T 1800 python3 "$STICK/ScanAndFix/checkfiles.py" 2>/dev/null | grep '^debsums: '
+  local o r   # CHKFAIL = the check broke off, so silence must not read as "all fine"
+  if have debsums; then o=$(T 1800 debsums -s 2>&1); r=$?; printf '%s\n' "$o" | grep '^debsums: '; [ $r -ge 124 ] && echo CHKFAIL
+  elif [ -n "$PY" ]; then o=$(T 1800 python3 "$STICK/ScanAndFix/checkfiles.py" 2>/dev/null); r=$?; printf '%s\n' "$o" | grep '^debsums: '; [ $r != 0 ] && echo CHKFAIL
   elif have dpkg; then   # no python: dpkg's own check, in the same words
     T 1800 dpkg --verify 2>/dev/null | awk '$1 ~ /^\?\?5/ || $1=="missing" {print $NF}' | while read -r f; do
       p=$(dpkg -S "$f" 2>/dev/null | head -1 | cut -d: -f1); [ -e "$f" ] && w=changed || w=missing
       echo "debsums: $w file $f (from ${p:-unknown} package)"; done
   fi
 }
+# Small systems (Ubuntu Minimal, Armbian, containers) leave out manuals and translations on purpose: not damage.
+CHKF() { CHK | grep -v -E '^debsums: missing file /usr/share/(doc|man|locale|info|help|lintian|gnome/help|omf|doc-base|bug)/'; }
 if ! have dpkg; then say_ "  not a Debian-family system: skipped"
 else
   say_ "  checking every installed file against its package's fingerprint (takes a minute)"
-  BADF=$(CHK)
-  if [ -z "$BADF" ]; then say_ "  all system files match their packages"
+  BADF=$(CHKF); CF=""; case "$BADF" in *CHKFAIL*) CF=1; BADF=$(printf '%s\n' "$BADF" | grep -v '^CHKFAIL$');; esac
+  [ -n "$CF" ] && say_ "  WARNING: this check stopped before the end, so some files were NOT checked"
+  if [ -z "$BADF" ]; then [ -n "$CF" ] || say_ "  all system files match their packages"
   else
-    printf '%s\n' "$BADF" | head -30 | sed 's/^/  /' | tee -a "$REPORT"
+    nb=$(printf '%s\n' "$BADF" | grep -c .)
+    printf '%s\n' "$BADF" | head -10 | sed 's/^/  /' | tee -a "$REPORT"
+    [ "$nb" -gt 10 ] && { say_ "  and $((nb-10)) more (all of them are in the details log)"; log_ "$BADF"; }
     if ask "  Reinstall the packages that own those files?" safe; then
       pk=$(printf '%s\n' "$BADF" | grep -o -E '\(from [^ ]+ package\)' | awk '{print $2}' | grep -v '^unknown$' | sort -u)
-      say_ "  reinstalling: $(echo $pk)"
+      say_ "  reinstalling: $(echo $pk | cut -d' ' -f1-10)$([ "$(echo $pk | wc -w)" -gt 10 ] && echo " and $(( $(echo $pk | wc -w) - 10 )) more")"
+      # someone may have changed one of these files on purpose: keep their version
+      while IFS= read -r f; do [ -f "$f" ] && backup_file "$f"; done < <(printf '%s\n' "$BADF" | sed -n 's/^debsums: changed file \(.*\) (from .* package)$/\1/p')
       pkg_reinstall $pk
-      left=$(CHK | grep -c .); [ "$left" -eq 0 ] && say_ "  all system files match their packages again" || say_ "  $left files still differ (offline? apt needs the internet or a package cache)"
+      left=$(CHKF | grep -c .); [ "$left" -eq 0 ] && say_ "  all system files match their packages again" || say_ "  $left files still differ (offline? apt needs the internet or a package cache)"
     fi
   fi
 fi
@@ -403,16 +437,26 @@ fi
 
 # =====================================================================================================
 step "Failed services"
-FAILED=$(T 30 systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -E '\.(service|mount|socket|timer)$')
-if [ -z "$FAILED" ]; then say_ "  no failed services"
+FAILED=""; SVC_OK=""
+if have systemctl && [ -z "$CHROOT" ]; then SLIST=$(T 30 systemctl --failed --no-legend --plain 2>/dev/null) && SVC_OK=1; FAILED=$(printf '%s\n' "$SLIST" | awk '{print $1}' | grep -E '\.(service|mount|socket|timer)$'); fi
+if [ -z "$SVC_OK" ]; then say_ "  not checked: the service manager (systemd) isn't running here"
+elif [ -z "$FAILED" ]; then say_ "  no failed services"
 else
-  printf '%s\n' "$FAILED" | sed 's/^/  failed: /' | tee -a "$REPORT"
+  nb=$(printf '%s\n' "$FAILED" | grep -c .); printf '%s\n' "$FAILED" | head -10 | sed 's/^/  failed: /' | tee -a "$REPORT"
+  [ "$nb" -gt 10 ] && say_ "  and $((nb-10)) more"
   if ask "  Try restarting them?" safe; then
     for u in $FAILED; do
+      # a job that a timer runs (backups, updates) isn't a service that should stay up: running it again now could do harm
+      if [ -n "$(T 10 systemctl show -p TriggeredBy --value "$u" 2>/dev/null | grep -o -E '[^ ]+\.timer')" ]; then
+        say_ "  $u: a scheduled job whose last run failed. It runs again at its next time. To see why: journalctl -u $u"; continue; fi
       T 30 systemctl reset-failed "$u" >&2 2>&1; T 90 systemctl restart "$u" >&2 2>&1; sleep 2
-      if systemctl is-active -q "$u" 2>/dev/null; then say_ "  $u: running again"
-      else say_ "  $u keeps crashing. Its last log lines:"; T 20 journalctl -u "$u" -n 4 --no-pager 2>/dev/null | cut -c1-200 | clean_ | sed 's/^/    /' | tee -a "$REPORT"
-        if ask "  Disable $u so it stops failing at every startup?" safe; then T 60 systemctl disable "$u" >&2 2>&1; T 30 systemctl reset-failed "$u" >&2 2>&1; say_ "  switched $u off: it only ever crashed (turn it back on: systemctl enable $u)"; fi
+      st=$(T 10 systemctl is-active "$u" 2>/dev/null)
+      if [ "$st" = active ]; then say_ "  $u: running again"
+      elif [ "$st" = inactive ]; then say_ "  $u: ran again and finished without an error"
+      elif [ "$st" = activating ]; then say_ "  $u: still starting up. Run this again in a few minutes to check it."
+      else say_ "  WARNING: $u fails again when it is started. Its last log lines:"; T 20 journalctl -u "$u" -n 4 --no-pager 2>/dev/null | cut -c1-200 | clean_ | sed 's/^/    /' | tee -a "$REPORT"
+        if ask "  Disable $u so it stops failing at every startup? It may be something you need." risky; then
+          if T 60 systemctl disable "$u" >&2 2>&1; then T 30 systemctl reset-failed "$u" >&2 2>&1; say_ "  switched $u off (turn it back on: systemctl enable $u)"; else say_ "  WARNING: could not switch $u off"; fi; fi
       fi
     done
   fi
@@ -429,8 +473,8 @@ else
   elif apt_busy; then say_ "  WARNING: another program is installing updates right now. Try again in a few minutes."
   elif ask "  Finish any half-done installs (dpkg --configure -a; apt -f install)?" safe; then
     T 1800 dpkg --configure -a --force-confold >&2 2>&1
-    if have apt-get && T 1800 apt-get -f install -y -q -o Dpkg::Options::=--force-confold >&2 2>&1; then say_ "  package system repaired"
-    else say_ "  WARNING: some installs could not be finished (offline?). Details are in the report's details log."; fi
+    if have apt-get && T 1800 apt-get -f install -y -q --no-remove -o Dpkg::Options::=--force-confold >&2 2>&1; then say_ "  package system repaired"
+    else say_ "  WARNING: some installs could not be finished (offline, or a program would have to be removed first: Unbrick doesn't do that). Details are in the report's details log."; fi
   fi
 fi
 
@@ -451,7 +495,8 @@ level_of() {   # reads a command (or script) on stdin, prints 0, 1 or 2
      -e "(>|${B}tee( +-a)?) */etc/(sudoers|shadow|passwd|ld\.so\.preload)" -e "${B}sed +-i[^;|&]* /etc/(sudoers|shadow|passwd|ld\.so\.preload)" \
      -e "${B}(cp|mv|ln +-sf?) +[^;|&]+ +/etc/(sudoers|shadow|passwd|ld\.so\.preload)${E}" -e "${B}chattr +\+i"; then echo 2
   elif printf '%s' "$t" | grep -q -i -E \
-     -e "${B}(rm|unlink|truncate|shred|chmod|chown|chattr|install|sed +-i|cp|mv|ln)( [^;|&]*)? (/etc|/usr|/bin|/sbin|/lib|/boot)/" \
+     -e "${B}(cp|ln|install)( [^;|&]*)? (/etc|/usr|/bin|/sbin|/lib|/boot)/[^ ;|&]* *([;&|>)]|\$)" \
+     -e "${B}(rm|unlink|truncate|shred|chmod|chown|chattr|sed +-i|mv)( [^;|&]*)? (/etc|/usr|/bin|/sbin|/lib|/boot)/" \
      -e "(>>?|${B}tee( +-a)?) */(etc|usr|bin|sbin|lib|boot)/" \
      -e "${B}systemctl +(disable|mask|stop) +(--now +)?(ssh|sshd|networkmanager|systemd-resolved|systemd-networkd|ufw|apparmor|unattended-upgrades)" \
      -e "${B}(apt|apt-get|dpkg) +(-y +)?(remove|purge|-r|-P)${E}" -e "${B}iptables +-F" -e "${B}ufw +disable"; then echo 1
@@ -461,7 +506,7 @@ recent() { [ -n "$(find "$1" -maxdepth 0 -mtime -14 2>/dev/null)" ]; }
 pkg_owned() { have dpkg && dpkg -S "$1" >/dev/null 2>&1; }
 script_of() {   # the text a command runs: the command itself, plus a script file it calls
   local c=$1 w; printf '%s\n' "$c"
-  for w in $c; do case "$w" in /*) [ -f "$w" ] && [ "$(head -c 2 "$w" 2>/dev/null)" = '#!' ] && head -c 65536 "$w" 2>/dev/null; break;; esac; done
+  for w in $c; do case "$w" in /*) [ -f "$w" ] && [ "$(head -c 2 "$w" 2>/dev/null)" = '#!' ] && head -c 65536 "$w" 2>/dev/null | grep -v '^[[:space:]]*#'; break;; esac; done
 }
 NJ=0; NF=0; FL_KIND=(); FL_FILE=(); FL_LINE=(); FL_LVL=(); FL_DESC=(); FL_USER=()
 consider() {   # kind file line-number user command
@@ -484,7 +529,7 @@ crontab_lines() {   # file, has-user-column(1/0): prints "line|command"
 }
 for f in /etc/crontab /etc/cron.d/*; do [ -f "$f" ] || continue; case "$f" in *.placeholder|*.dpkg-*|*~) continue;; esac
   while IFS='|' read -r ln c; do consider cron "$f" "$ln" "" "$c"; done < <(crontab_lines "$f" 1); done
-for f in /var/spool/cron/crontabs/* /var/spool/cron/[!c]*; do [ -f "$f" ] || continue
+for f in /var/spool/cron/crontabs/* /var/spool/cron/*; do [ -f "$f" ] || continue
   while IFS='|' read -r ln c; do consider "user cron" "$f" "$ln" "$(basename "$f")" "$c"; done < <(crontab_lines "$f" 0); done
 for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
   [ -f "$f" ] && [ -x "$f" ] || continue; case "$f" in *.placeholder) continue;; esac
@@ -518,9 +563,10 @@ while [ $i -lt "$NF" ]; do
     case "$kind" in
       cron|"user cron")
         if backup_file "$f"; then
-          tf=$(mktemp 2>/dev/null) && awk -v l="$ln" -v st="$STAMP" 'NR==l{print "#unbrick-off " st ": " $0; next} {print}' "$f" >"$tf" 2>/dev/null
-          if [ "$kind" = "user cron" ] && have crontab && crontab -u "$u" "$tf" >&2 2>&1; then ok=1
-          elif [ "$kind" = cron ] && cat "$tf" >"$f" 2>/dev/null; then ok=1; else ok=""; fi
+          tf=$(mktemp 2>/dev/null) && awk -v l="$ln" -v st="$STAMP" 'NR==l{print "#unbrick-off " st ": " $0; next} {print}' "$f" >"$tf" 2>/dev/null || : >"$tf"
+          if [ ! -s "$tf" ]; then ok=""   # no room to write the new list: leave the old one alone
+          elif [ "$kind" = "user cron" ] && have crontab && crontab -u "$u" "$tf" >&2 2>&1; then ok=1
+          elif [ "$kind" = cron ] && write_over "$tf" "$f"; then ok=1; else ok=""; fi
           rm -f "$tf" 2>/dev/null; touch /var/spool/cron/crontabs /etc/cron.d 2>/dev/null
           [ -n "$ok" ] && say_ "  FIXED: scheduled task switched off (copy in $BK)" || say_ "  WARNING: could not change that scheduled task"
         fi;;
@@ -544,11 +590,18 @@ done
 step "Internet and name lookups (DNS)"
 NM=""; have nmcli && [ -n "$(systemctl list-unit-files NetworkManager.service --no-legend 2>/dev/null)" ] && NM=1
 RSD=""; [ -n "$(systemctl list-unit-files systemd-resolved.service --no-legend 2>/dev/null)" ] && RSD=1
-if [ -z "$(ip route show default 2>/dev/null)" ] && [ -z "$(ip -6 route show default 2>/dev/null)" ]; then
+ROUTE=""; [ -n "$(ip route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ] && ROUTE=1
+[ -n "$CHROOT" ] && { NM=""; RSD=""; say_ "  this system isn't running right now, so its connection and name lookups were not checked"; }
+if [ -z "$CHROOT$ROUTE" ]; then
   say_ "  WARNING: not connected to any network. Check the cable or Wi-Fi."
 fi
 if [ -n "$NM" ]; then
+  # servers and Pis are often connected another way on purpose: starting NetworkManager there could cut them off
   if ! systemctl is-active -q NetworkManager 2>/dev/null; then
+    other=""; for u in systemd-networkd dhcpcd networking connman wicked; do systemctl is-active -q "$u" 2>/dev/null && other=$u; done
+    if [ -n "$ROUTE$other" ]; then say_ "  NetworkManager is installed but not used here (the network is run by ${other:-something else}): left as it is"; NM=""; fi
+  fi
+  if [ -n "$NM" ] && ! systemctl is-active -q NetworkManager 2>/dev/null; then
     say_ "  WARNING: the network manager (NetworkManager) isn't running, so the computer won't connect by itself"
     ask "  Start NetworkManager?" safe && T 60 systemctl enable --now NetworkManager >&2 2>&1 && sleep 5 && systemctl is-active -q NetworkManager 2>/dev/null && say_ "  FIXED: NetworkManager running again (network restored)"
   fi
@@ -568,29 +621,34 @@ if [ -L "$RC" ] && [ ! -e "$RC" ]; then RCBAD="points to a file that doesn't exi
 elif [ ! -e "$RC" ]; then RCBAD="is missing"
 elif ! grep -q -E '^[[:space:]]*nameserver[[:space:]]+[0-9a-fA-F:.]+' "$RC" 2>/dev/null; then RCBAD="lists no name servers"
 fi
+[ -n "$CHROOT" ] && RCBAD=""
+IPOK=""; DNSOK=""; [ -z "$CHROOT" ] && { net_ip_ok && IPOK=1; dns_ok && DNSOK=1; }
+[ "$RCBAD" = "lists no name servers" ] && [ -n "$DNSOK" ] && RCBAD=""   # lookups work without them (a name server on this computer)
 [ -n "$RCBAD" ] && say_ "  WARNING: the name lookup settings file ($RC) $RCBAD"
 IMM=""; [ -f "$RC" ] && [ ! -L "$RC" ] && have lsattr && lsattr -d "$RC" 2>/dev/null | awk '{print $1}' | grep -q i && IMM=1
-[ -n "$IMM" ] && say_ "  WARNING: $RC has been locked against changes (a trick malware uses to keep its own name servers)"
+[ -n "$IMM" ] && say_ "  note: $RC is locked against changes. People do this on purpose to keep their own name servers; if nobody here did, malware may have."
 # /etc/hosts redirects for update and security sites are a classic malware trick
-HB=$(awk '!/^[ \t]*#/ && NF>=2 { for (i=2;i<=NF;i++) if ($i ~ /(^|\.)(debian\.org|ubuntu\.com|raspberrypi\.(com|org)|canonical\.com|clamav\.net|virustotal\.com|nomoreransom\.org|launchpad\.net)$/) { print NR; break } }' /etc/hosts 2>/dev/null)
+# (not counted: a company's or home's own update server on the local network, and blocked usage statistics)
+HB=$(awk '!/^[ \t]*#/ && NF>=2 && $1 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|f[cd])/ { for (i=2;i<=NF;i++) if ($i ~ /^#/) break; else if ($i !~ /^(metrics|popcon|motd|geoip|daisy|errors|stats|analytics|telemetry)\./ && $i ~ /(^|\.)(debian\.org|ubuntu\.com|raspberrypi\.(com|org)|canonical\.com|clamav\.net|virustotal\.com|nomoreransom\.org|launchpad\.net)$/) { print NR; break } }' /etc/hosts 2>/dev/null)
 HL=""; [ -f /etc/hosts ] && ! grep -q -E '^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]].*\blocalhost\b' /etc/hosts 2>/dev/null && HL=1
 [ -n "$HB" ] && say_ "  WARNING: /etc/hosts redirects update or security websites ($(printf '%s\n' $HB | wc -l | tr -d ' ') line(s)): updates and virus definitions may be blocked or faked"
 [ -n "$HL" ] && say_ "  WARNING: /etc/hosts has no 'localhost' line; some programs fail without it"
 if [ -n "$HB$HL" ] && ask "  Repair /etc/hosts (a copy is kept)?" safe && backup_file /etc/hosts; then
-  tf=$(mktemp 2>/dev/null) && awk -v bad=" $(echo $HB) " -v st="$STAMP" 'index(bad," " NR " "){print "#unbrick-off " st ": " $0; next} {print}' /etc/hosts >"$tf" 2>/dev/null
+  tf=$(mktemp 2>/dev/null) && awk -v bad=" $(echo $HB) " -v st="$STAMP" 'index(bad," " NR " "){print "#unbrick-off " st ": " $0; next} {print}' /etc/hosts >"$tf" 2>/dev/null || { rm -f "$tf"; tf=/dev/null; }
   [ -n "$HL" ] && printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n' >>"$tf"
-  cat "$tf" >/etc/hosts 2>/dev/null && say_ "  FIXED: /etc/hosts repaired" || say_ "  WARNING: could not change /etc/hosts"; rm -f "$tf"
+  write_over "$tf" /etc/hosts && say_ "  FIXED: /etc/hosts repaired" || say_ "  WARNING: could not change /etc/hosts"; [ "$tf" = /dev/null ] || rm -f "$tf"
 fi
-IPOK=""; net_ip_ok && IPOK=1
-DNSOK=""; dns_ok && DNSOK=1
-if [ -n "$DNSOK" ] && [ -z "$RCBAD" ]; then say_ "  name lookups work"
+if [ -n "$CHROOT" ]; then :
+elif [ -n "$DNSOK" ] && [ -z "$RCBAD" ]; then say_ "  name lookups work"
 elif [ -z "$IPOK" ] && [ -z "$RCBAD" ]; then say_ "  no internet right now, so name lookups can't be tested (check the cable, Wi-Fi or router)"
 else
   [ -z "$DNSOK" ] && [ -n "$IPOK" ] && say_ "  WARNING: the internet works but names don't (web addresses fail): name lookup (DNS) is broken"
   if ask "  Repair name lookups (the current settings are kept as a copy)?" safe; then
     [ -n "$IMM" ] && chattr -i "$RC" 2>/dev/null
+    RCWAS=$(readlink "$RC" 2>/dev/null)
     [ -e "$RC" ] || [ -L "$RC" ] && backup_file "$RC"
-    if [ -n "$RSD" ]; then
+    # someone who switched systemd-resolved off runs their own name server: don't switch it back on
+    if [ -n "$RSD" ] && { systemctl is-active -q systemd-resolved 2>/dev/null || systemctl is-enabled -q systemd-resolved 2>/dev/null || readlink "$RC" 2>/dev/null | grep -q systemd/resolve; }; then
       systemctl is-active -q systemd-resolved 2>/dev/null || T 60 systemctl enable --now systemd-resolved >&2 2>&1
       sleep 2
       for t in /run/systemd/resolve/stub-resolv.conf /run/systemd/resolve/resolv.conf; do
@@ -606,6 +664,11 @@ else
     fi
     ok=""; for i in 1 2 3; do dns_ok && { ok=1; break; }; sleep 3; done
     [ -z "$IPOK" ] && net_ip_ok && IPOK=1
+    # it didn't help: put the person's own settings back
+    if [ -z "$ok" ] && [ -z "$RCBAD" ] && [ "$(readlink "$RC" 2>/dev/null)" != "$RCWAS" ]; then
+      for c in "$LBK/etc__resolv.conf" "$BK/etc__resolv.conf"; do { [ -e "$c" ] || [ -L "$c" ]; } && rm -f "$RC" && cp -a "$c" "$RC" && break; done
+      [ -n "$IMM" ] && chattr +i "$RC" 2>/dev/null
+    fi
     if [ -n "$ok" ]; then say_ "  FIXED: name lookups restored"
     elif [ -z "$IPOK" ]; then say_ "  name lookup settings put back; they can't be tested until the internet connection is back (check the cable, Wi-Fi or router)"
     elif ask "  Still broken. Use public name servers (1.1.1.1 and 9.9.9.9) until the network settings are sorted out?" risky; then
@@ -624,15 +687,29 @@ if [ -n "$CLAM" ]; then
   mkdir -p "$QDIR" 2>/dev/null || QDIR=$(mktemp -d 2>/dev/null)
   DBA=(); [ -d "$STICK/Tools/clamav-db" ] && DBA=("--database=$STICK/Tools/clamav-db")
   SCAN_DIRS=(); for d in /home /root /tmp /var/tmp /opt /usr/local; do [ -d "$d" ] && SCAN_DIRS+=("$d"); done
-  NFOUND=0
-  while IFS= read -r line; do
+  NFOUND=0; RCF="$TMPD/clam.rc"; echo 0 >"$RCF"; CLAMOK=1
+  # the scanner keeps its whole virus list in memory (about 6 times the list's size): on a small computer that freezes everything
+  dbk=$(du -sLk "${DBA[0]:+$STICK/Tools/clamav-db}" 2>/dev/null | cut -f1); [ -n "$dbk" ] || dbk=$(du -sLk /var/lib/clamav 2>/dev/null | cut -f1)
+  memk=$(awk '/^(MemAvailable|SwapFree):/{s+=$2} END{print s+0}' /proc/meminfo 2>/dev/null)
+  if [ "${memk:-0}" -gt 0 ] && [ $(( ${dbk:-0} * 6 )) -gt "$memk" ]; then CLAMOK=""
+    say_ "  WARNING: not enough free memory for the virus scan (about $(( dbk*6/1024 )) MB needed, $((memk/1024)) MB free), so it was skipped. Close programs and try again, or scan this disk from another computer."; fi
+  [ -n "$CLAMOK" ] && while IFS= read -r line; do
     case "$line" in *" FOUND") ;; *) continue;; esac
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"; NFOUND=$((NFOUND+1))
     say_ "  FOUND: $sig in $f"
+    # one bad message must not cost someone their whole mailbox or virtual computer; and no zip program means no safe copy
+    case "$(printf '%s' "$f" | tr 'A-Z' 'a-z')" in
+      *.pst|*.ost|*.mbox|*.mbx|*/.thunderbird/*|*/mail/*|*/maildir/*|*/evolution/*|*.vdi|*.vmdk|*.vhd|*.vhdx|*.qcow2|*.ova|*.img|*.iso)
+        say_ "    this is a mailbox or a disk image with other things in it, so it was left in place. Delete the bad message or file inside it yourself."; continue;; esac
+    if [ "$MODE" != scan ] && ! have zip; then say_ "    left in place: the 'zip' program is missing, so no safe copy could be kept"; continue; fi
     if [ "$MODE" = ask ] && { : </dev/tty; } 2>/dev/null; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty 2>/dev/tty
     else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
-  done < <(T 7200 "$CLAM" "${DBA[@]}" -r -i --no-summary --exclude-dir=Quarantine "${SCAN_DIRS[@]}" 2>"$QDIR/scan-errors.txt")
-  if grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then
+  done < <(T 7200 nice -n 19 "$CLAM" "${DBA[@]}" -r -i --no-summary --exclude-dir=Quarantine "${SCAN_DIRS[@]}" 2>"$QDIR/scan-errors.txt"; echo $? >"$RCF")
+  crc=$(cat "$RCF" 2>/dev/null)
+  if [ -z "$CLAMOK" ]; then :
+  elif [ "$crc" = 124 ]; then say_ "  WARNING: the virus scan was stopped after 2 hours, so not everything was checked"
+  elif [ "${crc:-0}" -gt 2 ]; then say_ "  WARNING: the virus scan stopped early (code $crc), so not everything was checked"
+  elif grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then
     cat "$QDIR/scan-errors.txt" >&2
     say_ "  WARNING: the virus scan could not run properly (its virus list may be missing or out of date). Run Prepare with the internet on to refresh it."
   elif [ "$NFOUND" = 0 ]; then say_ "  nothing found"; fi
@@ -644,15 +721,15 @@ say_ ""; say_ "[ransomware] Locked files"
 HOMES=(); while IFS= read -r h; do [ -d "$h" ] && HOMES+=("$h"); done < <(getent passwd 2>/dev/null | awk -F: '$3>=500 && $3<60000 && $6 ~ /^\/home/ {print $6}')
 if [ ${#HOMES[@]} = 0 ]; then say_ "  no user folders to check"
 elif [ "$MODE" = scan ] || [ -z "$PY" ]; then
-  L=$(T 300 find "${HOMES[@]}" -type f \( -name "*.locked" -o -name "*.encrypted" \) 2>/dev/null | head -5)
-  [ -n "$L" ] && printf '%s\n' "$L" | clean_ | sed 's/^/  locked: /' | tee -a "$REPORT" || say_ "  no locked files"
+  L=$(T 300 find "${HOMES[@]}" -type f \( -name "*.locked" -o -name "*.encrypted" \) >"$TMPD/locked" 2>/dev/null; [ $? = 124 ] && echo TIMEOUT >"$TMPD/slow"; head -5 "$TMPD/locked")
+  [ -n "$L" ] && printf '%s\n' "$L" | clean_ | sed 's/^/  locked: /' | tee -a "$REPORT" || { [ -e "$TMPD/slow" ] && say_ "  WARNING: too many files to look through in 5 minutes, so not all were checked" || say_ "  no locked files"; }
   [ -z "$PY" ] && [ "$MODE" != scan ] && [ -n "$L" ] && say_ "  WARNING: unlocking needs python3 (see step 1)"
 else
   T 3600 python3 "$STICK/ScanAndFix/unlock.py" "$STICK" "${HOMES[@]}" 2>/dev/null | tee -a "$REPORT"
   T 600 python3 "$STICK/ScanAndFix/canary.py" "$STICK" 2>/dev/null | tee -a "$REPORT"
 fi
 
-say_ ""; say_ "[Scam check] (remote control, hijacked web settings, planted certificates)"; MODE="$MODE" python3 "$STICK/ScanAndFix/scamcheck.py" --stick "$STICK" 2>/dev/null | grep -v "^\[Scam check\]" | tee -a "$REPORT"
+say_ ""; say_ "[Scam check] (remote control, hijacked web settings, planted certificates)"; [ -z "$PY" ] && say_ "  not checked: this needs python3"; [ -n "$PY" ] && T 900 python3 "$STICK/ScanAndFix/scamcheck.py" --stick "$STICK" 2>/dev/null | grep -v "^\[Scam check\]" | tee -a "$REPORT"
 say_ ""; say_ "Done. Report saved to $REPORT"
 [ -d "$BK" ] && say_ "Copies of every system file that was changed: $BK (and $LBK on this computer)"
 if [ "$MODE" = ask ] && { : </dev/tty; } 2>/dev/null; then

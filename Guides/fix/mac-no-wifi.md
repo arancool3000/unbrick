@@ -1,8 +1,8 @@
 # No Wi-Fi or internet on Mac
 
-keywords: no wifi wi-fi internet not working mac can't connect wireless dns websites won't load
+keywords: no wifi wi-fi internet not working mac can't connect wireless dns websites won't load slow internet keeps dropping disconnecting phone hotspot
 os: Mac
-tool: network (Network)
+tool: network
 
 ## Symptoms
 - Wi-Fi icon with an exclamation mark
@@ -20,7 +20,7 @@ tool: network (Network)
 5. Update macOS.
 
 ## Unbrick tool
-Run: network (Network)
+- More tools > Internet doctor
 
 ## When to stop and get a pro
 - Wi-Fi shows 'No hardware installed'.

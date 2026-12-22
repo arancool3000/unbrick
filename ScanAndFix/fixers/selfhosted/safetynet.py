@@ -10,7 +10,7 @@ The undo log is /var/lib/unbrick-selfhosted/undo.jsonl: one JSON line per change
 "undo" walks one run backwards. Nothing in here deletes a person's file: an undo that would overwrite something
 moves the thing in the way into Quarantine first.
 """
-import os, sys, json, time, shutil, gzip, stat, socket, subprocess, hashlib
+import os, sys, json, time, shutil, gzip, stat, socket, subprocess, hashlib, errno
 
 STATE = os.environ.get("UNBRICK_SH_STATE", "/var/lib/unbrick-selfhosted")
 UNDO = os.path.join(STATE, "undo.jsonl")
@@ -104,11 +104,13 @@ def write_over(path, data):
         if st:
             _copy_meta(st, tmp)
         os.replace(tmp, path)
-    except OSError:
+    except OSError as ex:
         try:
             os.unlink(tmp)
         except Exception:
             pass
+        if ex.errno in (errno.ENOSPC, errno.EDQUOT, errno.EIO):
+            raise                            # rewriting in place would empty the file and then fail the same way
         with open(path, "wb") as f:
             f.write(data)
             f.flush()
@@ -239,7 +241,9 @@ class Net:
             return None
         st = os.lstat(path)
         special = not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode))
-        if special:
+        if stat.S_ISLNK(st.st_mode):
+            q = note_q = os.path.join(STATE, "Quarantine", self.run)      # a USB stick (FAT) can't hold a link
+        elif special:
             # a socket or pipe holds no data and can't be copied to another disk: move it within its own disk
             q = os.path.join(_mount_of(path), ".unbrick-quarantine", self.run)
             note_q = self.quarantine_dir(0, prefer_off) or q
@@ -410,7 +414,7 @@ def _run(argv, timeout=120, user=None, cwd=None):
 def _out_of_the_way(path, run):
     """Something now sits where we want to put the old copy back: move it to Quarantine, never delete it."""
     if not os.path.lexists(path):
-        return True
+        return None
     n = Net(None, "undo-" + run)
     q = os.path.join(STATE, "Quarantine", "undo-" + run)
     try:
@@ -425,7 +429,22 @@ def _out_of_the_way(path, run):
         dest += ".%d" % int(time.time())
     shutil.move(path, dest)
     n._restore_note(q, "%s  <-  %s   (was there when an undo put the older copy back)" % (path, dest))
-    return True
+    return dest
+
+
+def _put_back(now, orig, run):
+    """Move a quarantined copy home. If that fails half way (full disk, stick pulled out), what was there stays."""
+    aside = _out_of_the_way(orig, run)
+    try:
+        os.makedirs(os.path.dirname(orig), exist_ok=True)
+        shutil.move(now, orig)
+    except Exception:
+        if os.path.lexists(now) and not os.path.isdir(now):
+            if os.path.lexists(orig):
+                os.unlink(orig)              # our own half-made copy; the quarantined one is still complete
+            if aside:
+                shutil.move(aside, orig)
+        raise
 
 
 def undo_entry(e):
@@ -457,9 +476,15 @@ def undo_entry(e):
             return "left the fresh %s in place (its program made a new one); the stale one stays in Quarantine" % o
         if not os.path.lexists(n):
             return "could not put back %s: its quarantined copy is not here (is the stick plugged in?)" % o
-        _out_of_the_way(o, e["run"])
-        os.makedirs(os.path.dirname(o), exist_ok=True)
-        shutil.move(n, o)
+        _put_back(n, o, e["run"])
+        # a move between disks (or by way of a USB stick) loses the owner and mode: put those back too
+        if e.get("uid") is not None:
+            try:
+                os.lchown(o, e["uid"], e["gid"])
+                if not os.path.islink(o):
+                    os.chmod(o, e["mode"])
+            except Exception as ex:
+                log("could not restore owner/mode", o, repr(ex))
         return "put back " + o
     if k == "squeezed":
         o, n = e["orig"], e["now"]
@@ -525,6 +550,10 @@ def undo_entry(e):
     if k == "git":
         repo, user = e["repo"], e.get("user")
         g = ["git", "-c", "safe.directory=" + repo, "-C", repo]
+        rc, head = _run(g + ["rev-parse", "HEAD"], user=user)
+        if rc == 0 and e.get("to") and head.strip() not in (e["to"], e["from"]):
+            return "left %s alone: it has been updated again since%s" % (
+                repo, "; the local changes Unbrick saved are in 'git stash list'" if e.get("stashed") else "")
         rc, out = _run(["env", "GIT_REFLOG_ACTION=unbrick-undo"] + g + ["reset", "--keep", e["from"]], user=user)
         log("undo git", rc, out[-500:])
         if rc != 0:

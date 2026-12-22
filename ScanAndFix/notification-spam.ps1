@@ -16,7 +16,14 @@ function Ask([string]$q) {
   try { return ((Read-Host "  $q [y/N]") -match '^\s*[yY]') } catch { return $false }
 }
 
-$bad = 'virus|antivir|clean|secur|protect|alert|warn|scan|defend|fix|prize|win|captcha|robot|allow|push|notif|click|news-|\.top\b|\.xyz\b|\.icu\b|\.buzz\b|\.click\b|\.monster\b'
+# one everyday word ("news", "security", "windows") proves nothing: it takes two, or a cheap throw-away address with one (same as the Mac check)
+$words = 'virus|malware|antivir|defend|protect|secur|clean|alert|warn|threat|scan|repair|prize|winner|reward|gift|captcha|robot|verif|allow|push|notif|click|tube|news'
+$cheap = '\.(top|xyz|icu|buzz|click|monster|work|cfd|sbs|quest|rest|cyou|bond)$'
+function Host-Of([string]$s) { ((($s -split ',')[0] -replace '^[a-z-]+://', '' -split '/')[0] -replace ':\d+$', '').Replace('[*.]', '').ToLowerInvariant() }
+function Is-Scam([string]$s) {
+  $h = Host-Of $s; $k = @([regex]::Matches($h, $words) | ForEach-Object { $_.Value } | Sort-Object -Unique).Count
+  $k -ge 2 -or ($k -ge 1 -and $h -match $cheap)
+}
 Say "`n[pop-ups] Sites allowed to send notifications"
 try {
   Add-Type -AssemblyName System.Web.Extensions
@@ -31,7 +38,7 @@ $browsers = @(
 )
 $homes = @(Get-ChildItem -LiteralPath "$env:SystemDrive\Users" -Directory -Force -ErrorAction SilentlyContinue |
            Where-Object { $_.Name -notin 'Public', 'Default', 'Default User', 'All Users' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
-$found = 0; $removed = 0
+$found = 0; $removed = 0; $unread = 0
 
 foreach ($b in $browsers) {
   foreach ($h in $homes) {
@@ -46,8 +53,10 @@ foreach ($b in $browsers) {
         if (-not $n -or $n.Count -eq 0) { continue }
         $allowed = @($n.Keys | Where-Object { try { [int]$n[$_]['setting'] -eq 1 } catch { $false } })
         if (-not $allowed) { continue }
-        $scam = @($allowed | Where-Object { $_ -match $bad })
-        foreach ($s in $allowed) { $found++; Say ("  {0}: {1}{2}" -f $b.Name, ($s -replace ',\*$', ''), $(if ($s -match $bad) { '  <-- looks like a scam' } else { '' })) }
+        $scam = @($allowed | Where-Object { Is-Scam $_ }); $found += $allowed.Count
+        $show = @($scam) + @($allowed | Where-Object { $_ -notin $scam })   # suspicious ones first
+        foreach ($s in @($show | Select-Object -First ([math]::Max(10, $scam.Count)))) { Say ("  {0}: {1}{2}" -f $b.Name, ($s -replace ',\*$', ''), $(if ($s -in $scam) { '  <-- looks like a scam' } else { '' })) }
+        if ($show.Count -gt [math]::Max(10, $scam.Count)) { Say "  $($b.Name): and $($show.Count - [math]::Max(10, $scam.Count)) more ordinary-looking site(s)" }
         if ($Mode -eq 'scan') { continue }
 
         # what to remove: auto = only the scam-looking ones; ask = the scam ones, then optionally the rest
@@ -81,7 +90,7 @@ foreach ($b in $browsers) {
         $removed += $drop.Count
         Say "  $(Now) FIXED removed $($drop.Count) site(s) from $($b.Name) notifications (backup: $(Split-Path $bak -Leaf))"
       } catch {
-        Say "  could not read or change one $($b.Name) profile's settings, so it was left as it was."
+        $unread++; Say "  could not read or change one $($b.Name) profile's settings, so it was left as it was."
       }
     }
   }
@@ -97,5 +106,5 @@ foreach ($f in $ff) {
   } catch { $has = $true }
   if ($has) { $found++; Say "  Firefox: some sites may send notifications. Open Settings > Privacy & Security > Permissions > Notifications > Settings and remove any you don't know." ; break }
 }
-if ($found -eq 0) { Say "  none: no website can send pop-ups" }
+if ($found -eq 0 -and -not $unread) { Say "  none: no website can send pop-ups in Chrome, Edge, Brave or Firefox" }
 Say "  Tip: when a site asks 'Allow notifications?', choose Block. Real antivirus warnings never come from a website."

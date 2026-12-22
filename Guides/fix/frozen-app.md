@@ -19,7 +19,8 @@ tool: apps, explain
 5. Windows: Settings > Apps > Installed apps > the app > Advanced options > Repair, then Reset.
 
 ## Unbrick tool
-Run: apps, explain
+- More tools > Everyday fixes
+- More tools > Explain what went wrong
 
 ## When to stop and get a pro
 - Many different apps crash: check memory and disk health.

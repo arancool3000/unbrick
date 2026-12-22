@@ -4,7 +4,7 @@
     python3 make_samples.py HOME [--clean]
 
 HOME gets:
-  Chrome  "Default":   hijacked search (unknown site) + home page on a search-redirect site
+  Chrome  "Default":   hijacked search (known hijacker) + home page on a search-redirect site
   Chrome  "Profile 1": damaged Preferences (cut off half way) + an extension that takes over search
   Edge    "Default":   clean (must be left alone)
   Firefox "x.default-release": user.js forcing a hijacked home page, a hijacked search engine in
@@ -55,11 +55,11 @@ def main(home, clean=False):
     d = os.path.join(chrome, "Default")
     keepers_chromium(d)
     w(os.path.join(d, "Preferences"), json.dumps({
-        "homepage": "http://search.hijack-sample.test/home", "homepage_is_newtabpage": False,
-        "session": {"restore_on_startup": 4, "startup_urls": ["http://search.hijack-sample.test/"]},
-        "default_search_provider_data": {"template_url_data": {"url": "http://search.hijack-sample.test/q?s={searchTerms}"}}}))
+        "homepage": "http://search.searchmarquis.test/home", "homepage_is_newtabpage": False,
+        "session": {"restore_on_startup": 4, "startup_urls": ["http://search.searchmarquis.test/"]},
+        "default_search_provider_data": {"template_url_data": {"url": "http://search.searchmarquis.test/q?s={searchTerms}"}}}))
     w(os.path.join(d, "Secure Preferences"), json.dumps({"protection": {"macs": {}}}))
-    webdata(d, "http://search.hijack-sample.test/q?s={searchTerms}")
+    webdata(d, "http://search.searchmarquis.test/q?s={searchTerms}")
 
     p1 = os.path.join(chrome, "Profile 1")
     keepers_chromium(p1)
@@ -72,7 +72,7 @@ def main(home, clean=False):
                                                           "search_url": "https://__MSG_host__/search?q={searchTerms}",
                                                           "encoding": "UTF-8", "favicon_url": "https://x.test/f.ico"}}}))
     w(os.path.join(ext, "_locales", "en", "messages.json"), json.dumps({"appName": {"message": "Super Search Tab"},
-                                                                         "host": {"message": "feed.sample-hijack.test"}}))
+                                                                         "host": {"message": "feed.searchbaron.test"}}))
     w(os.path.join(chrome, "Local State"), json.dumps({"profile": {"info_cache": {}}}))
 
     e = os.path.join(edge, "Default")
@@ -89,21 +89,21 @@ def main(home, clean=False):
     w(os.path.join(f, "logins.json"), json.dumps({"logins": []}))
     w(os.path.join(f, "key4.db"), "SQLite format 3\0fake")
     w(os.path.join(f, "prefs.js"), '// Mozilla User Preferences\n'
-      'user_pref("browser.startup.homepage", "http://www.find-it-fast.test/?src=hp");\n'
+      'user_pref("browser.startup.homepage", "http://www.nationzoom.test/?src=hp");\n'
       'user_pref("network.proxy.type", 1);\nuser_pref("network.proxy.http", "127.0.0.1");\n'
       'user_pref("network.proxy.http_port", 3999);\n')
-    w(os.path.join(f, "user.js"), 'user_pref("browser.startup.homepage", "http://www.find-it-fast.test/?src=hp");\n')
+    w(os.path.join(f, "user.js"), 'user_pref("browser.startup.homepage", "http://www.nationzoom.test/?src=hp");\n')
     write_mozlz4(os.path.join(f, "search.json.mozlz4"), {
         "version": 9, "metaData": {"defaultEngineId": "e1", "useSavedOrder": False},
         "engines": [{"id": "g", "_name": "Google", "_isAppProvided": True, "_loadPath": "[app]google@search.mozilla.org"},
                     {"id": "e1", "_name": "Fast Find", "_loadPath": "[addon]fastfind@sample",
-                     "_urls": [{"template": "https://www.find-it-fast.test/s?q={searchTerms}&affid=77"}]}]})
+                     "_urls": [{"template": "https://www.nationzoom.test/s?q={searchTerms}&affid=77"}]}]})
     w(os.path.join(f, "extensions.json"), json.dumps({"schemaVersion": 36, "addons": []}))
     os.makedirs(os.path.join(f, "extensions"), exist_ok=True)
     with zipfile.ZipFile(os.path.join(f, "extensions", "fastfind@sample.xpi"), "w") as z:
         z.writestr("manifest.json", json.dumps({"name": "Fast Find", "manifest_version": 2, "version": "1",
                                                 "chrome_settings_overrides": {"search_provider": {
-                                                    "name": "Fast Find", "search_url": "https://www.find-it-fast.test/s?q={searchTerms}",
+                                                    "name": "Fast Find", "search_url": "https://www.nationzoom.test/s?q={searchTerms}",
                                                     "is_default": True}}}))
     c = os.path.join(fx, "a9b8c7.clean")
     w(os.path.join(c, "places.sqlite"), "SQLite format 3\0fake")

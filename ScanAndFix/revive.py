@@ -92,13 +92,15 @@ def main(a):
         if wants_fix(): return 2
     rcs = []
     if RESCUE:
-        say(""); say(f"[2/{n}] Does it start?"); rcs.append(tool("bootdoctor.py", "doctor"))
-        say(""); say("Next: take the stick out and restart. If it starts, run 'Back from the dead' again there to tune it up. Windows still stuck? Press Repair on the home screen.")
+        say(""); say(f"[2/{n}] Does it start?"); boot = tool("bootdoctor.py", "doctor")
+        if boot not in (0, 1): rcs.append(2)
+        if boot: say(""); say("The start-up isn't fixed yet: the lines above say what's wrong. " + ("Windows? Press Repair on the home screen." if wants_fix() else "Press Fix to repair what can be repaired."))
+        else: say(""); say("Next: take the stick out and restart. If it starts, run 'Back from the dead' again there to tune it up. Windows still stuck? Press Repair on the home screen.")
     else:
         say(""); say(f"[2/{n}] What's wearing it out?"); rcs.append(tool("lifesupport.py"))
         say(""); say(f"[3/{n}] Fit more into its memory"); rcs.append(tool("morememory.py"))
         say(""); say(f"[4/{n}] Battery"); tool("batterydoctor.py", mode="scan")
         say(""); say("Too quiet? 'Louder speakers' is next. Biggest upgrades for an old laptop, in order: an SSD if it still has a spinning disk, then more memory, then a battery.")
-    return 2 if any(r == 2 for r in rcs) else 0
+    return 2 if any(rcs) else 0   # a crash counts too
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

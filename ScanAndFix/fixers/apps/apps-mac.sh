@@ -106,7 +106,7 @@ check_browsers() {
     skipped browsers "the browser profile check needs Python 3 (open Terminal and type: xcode-select --install). Proxy and policy checks still ran."
     # without Python: still catch browser policies forced by a configuration profile
     if ls /Library/Managed\ Preferences/com.google.Chrome.plist /Library/Managed\ Preferences/*/com.google.Chrome.plist /Library/Managed\ Preferences/com.microsoft.Edge.plist >/dev/null 2>&1 && [ $MANAGED = no ]; then
-      warn browsers "a configuration profile controls Chrome or Edge on a Mac nobody manages. Open System Settings > Privacy & Security > Profiles and remove the one you don't recognise."
+      warn browsers "a configuration profile controls Chrome or Edge. Normal for work, school or parental controls; if it is none of those, look for one you didn't add in System Settings > Privacy & Security > Profiles."
     fi
     return 0
   fi
@@ -136,34 +136,36 @@ EOF
 
 # ---------------------------------------------------------------- proxy
 
-port_open() { tmo 4 /bin/bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1; }
+port_open() { tmo 4 /bin/bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" >/dev/null 2>&1; }   # as arguments, so a setting can never run as a command
 
 check_proxy() {
   want proxy || return 0
-  local svc kind out en h p url bad="" alive="" n=0
+  local svc kind out en h p url bad="" alive="" away="" n=0
   while IFS= read -r svc; do
     case "$svc" in ""|"An asterisk"*|\**) continue;; esac
     for kind in webproxy securewebproxy socksfirewallproxy; do
       out=$(networksetup "-get$kind" "$svc" 2>/dev/null)
       en=$(echo "$out" | awk -F': ' '/^Enabled:/{print $2}'); [ "$en" = Yes ] || continue
       h=$(echo "$out" | awk -F': ' '/^Server:/{print $2}'); p=$(echo "$out" | awk -F': ' '/^Port:/{print $2}')
-      if port_open "$h" "${p:-80}" && ! forced proxy; then alive="$alive $h:$p"; else bad="$bad|$svc;$kind"; fi
+      if port_open "$h" "${p:-80}" && ! forced proxy; then alive="$alive $h:$p"; elif is_local "$h" || forced proxy; then bad="$bad|$svc;$kind"; else away="$away $h:$p"; fi
     done
     out=$(networksetup -getautoproxyurl "$svc" 2>/dev/null)
     if echo "$out" | grep -q "^Enabled: Yes"; then
       url=$(echo "$out" | awk -F': ' '/^URL:/{print $2}'); h=$(echo "$url" | sed -E 's#^[a-zA-Z]+://([^/:]+).*#\1#')
       case "$h" in localhost|127.*) if forced proxy; then bad="$bad|$svc;autoproxy"; else alive="$alive pac:$h"; fi ;;
-        *) if [ $MANAGED = no ] || forced proxy; then bad="$bad|$svc;autoproxy"; else alive="$alive pac:$h"; fi ;; esac
+        *) if forced proxy; then bad="$bad|$svc;autoproxy"; else alive="$alive script-from:$h"; fi ;; esac
     fi
   done <<EOF
 $(networksetup -listallnetworkservices 2>/dev/null)
 EOF
+  [ -n "$away" ] && warn proxy "a proxy is set that can't be reached from here ($(echo $away | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')). It was left alone, because work and school proxies only answer on their own network or VPN. If it isn't yours, switch it off in System Settings > Network > Details > Proxies."
   if [ -z "$bad" ]; then
-    if [ -n "$alive" ]; then ok proxy "a proxy is set ($(echo $alive | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')) and it answers. If you didn't set one, run again with --force proxy."
+    [ -n "$away" ] && return 0
+    if [ -n "$alive" ]; then ok proxy "a proxy is set ($(echo $alive | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')). Normal for work, school, a VPN or an ad blocker. If it is none of those, switch it off in System Settings > Network > Details > Proxies."
     else ok proxy "no proxy set; connections go straight out"; fi
     return 0
   fi
-  found proxy "$(echo "$bad" | tr '|' '\n' | grep -c .) proxy setting(s) that don't answer or load a proxy script from the internet on a Mac nobody manages"
+  found proxy "$(echo "$bad" | tr '|' '\n' | grep -c .) proxy setting(s) that don't answer or that you asked to switch off"
   may_fix proxy "Switch those proxy settings off (they can be switched back with undo)?" || return 0
   need_run proxy || return 0
   local item
@@ -376,6 +378,10 @@ $list
 EOF
   heavy=$(echo $heavy | tr ' ' '\n' | head -3 | tr '\n' ' ')
   if [ -z "$(echo $heavy)" ]; then ok startup "no start-up item uses enough CPU or memory to slow this Mac down"; return 0; fi
+  if ! forced startup; then   # someone installed these for a reason (a server, a sync or work program), so only point them out
+    ok startup "these run all the time and use a lot of CPU or memory: $(echo $heavy | sed 's#[a-z]*/[0-9]*/##g; s#system/##g'). Left on. If you don't need one, quit or uninstall its app, or look in System Settings > General > Login Items."
+    return 0
+  fi
   found startup "start-up item(s) using a lot of CPU or memory all the time: $(echo $heavy | sed 's#[a-z]*/[0-9]*/##g; s#system/##g')"
   may_fix startup "Stop them starting automatically (they stay installed; undo turns them back on)?" || return 0
   need_run startup || return 0
@@ -407,7 +413,9 @@ check_clock() {
   [ "$ntp" = Off ] && { record MAC_NTP_OFF && q systemsetup -setusingnetworktime on >/dev/null; }
   tmo 25 sntp -sS time.apple.com >/dev/null 2>&1
   net=$(http_epoch https://www.apple.com); now=$(date -u +%s)
-  if [ -z "$net" ] || [ "$(abs $((now-net)))" -lt 120 ]; then
+  if [ -z "$net" ]; then
+    warn clock "the clock couldn't be compared because this Mac is offline. Check it once you're online."
+  elif [ "$(abs $((now-net)))" -lt 120 ]; then
     fixed clock "automatic time on, clock correct (time zone ${tz:-unknown}; if the hour is wrong, pick your city in System Settings > General > Date & Time)"
   else warn clock "the clock could not be corrected. Open System Settings > General > Date & Time and switch on automatic time."; fi
 }

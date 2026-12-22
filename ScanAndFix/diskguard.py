@@ -4,7 +4,8 @@
   python3 diskguard.py check [--disk NAME]... [--no-probe] [--json]
         healthy / worn / failing for each drive this computer uses (SMART or NVMe health, the system log's read
         errors, and a short read test for drives that don't report SMART). Saves the verdict for 'gate'.
-        Exit 0 healthy, 1 worn (repairs may go ahead), 3 failing (write-heavy repairs are paused).
+        Exit 0 healthy, 1 worn (repairs may go ahead), 3 failing (write-heavy repairs are paused),
+        4 couldn't check (no drive found, the system drive wouldn't say, or this tool itself failed), 2 wrong command.
   python3 diskguard.py gate "<repair>"
         Ask before a write-heavy repair (fsck, chkdsk, DISM, sfc, big scans). Exit 0 = go ahead, 3 = paused.
         Uses the verdict from the last hour, otherwise checks quickly first. Prints one plain line.
@@ -391,7 +392,7 @@ def smart_json(disk):
 def facts_from_smartctl(j):
     """The few numbers that matter, from smartctl's JSON."""
     f = {"source": "SMART"}
-    if "smart_status" in j: f["passed"] = bool((j.get("smart_status") or {}).get("passed", True))
+    if "smart_status" in j: f["passed"] = (j.get("smart_status") or {}).get("passed")   # None: the drive didn't say
     attrs = {}
     for a in ((j.get("ata_smart_attributes") or {}).get("table") or []):
         try:
@@ -413,8 +414,9 @@ def facts_from_smartctl(j):
             f["selftest_read_failure"] = True; break
     nst = (j.get("nvme_self_test_log") or {}).get("table") or []
     for t in nst[:5]:
-        r = ((t.get("self_test_result") or {}).get("string") or "").lower()
-        if "fail" in r or "error" in r: f["selftest_read_failure"] = True; break
+        res = t.get("self_test_result") or {}; r = (res.get("string") or "").lower()
+        # 5, 6, 7 = failed. "Completed without error" (0) is a pass, although it has the word "error" in it
+        if res["value"] in (5, 6, 7) if isinstance(res.get("value"), int) else "without error" not in r and ("fail" in r or "error" in r): f["selftest_read_failure"] = True; break
     el = j.get("ata_smart_error_log") or {}
     cnt = ((el.get("extended") or {}).get("count") or (el.get("summary") or {}).get("count") or 0)
     if cnt: f["ata_errors"] = int(cnt)
@@ -606,6 +608,18 @@ def count_lines(lines, pat):
         if k: c[k] += 1
     return c
 
+def lx_same_drive(lines, disk):
+    """Drop lines about another drive that had this name earlier (sda and sdb can swap after a restart or replug).
+    The kernel announces '[sda] 1953525168 512-byte logical blocks' each time a drive takes a name."""
+    if not disk.name.startswith("sd") or not disk.size: return lines
+    said = re.compile(r"\[" + re.escape(disk.name) + r"\] (\d+) (\d+)-byte logical blocks")
+    out, mine = [], True
+    for line in lines:
+        m = said.search(line)
+        if m: mine = int(m.group(1)) * int(m.group(2)) == disk.size
+        if mine: out.append(line)
+    return out
+
 def mac_log():
     with _LOG_LOCK:
         if "mac" not in _LOGS: _LOGS["mac"] = _mac_log()
@@ -646,8 +660,8 @@ def log_counts(disk):
         week, boot = lx_log()
         if not week and not boot: return None
         pat = lx_names(disk.name)
-        c = count_lines(week, pat)
-        c["link"] = count_lines(boot, pat)["link"]
+        c = count_lines(lx_same_drive(week, disk), pat)
+        c["link"] = count_lines(lx_same_drive(boot, disk), pat)["link"]
         return c
     if OS == "mac":
         lines = mac_log()
@@ -683,7 +697,7 @@ def probe(disk, samples=24, stall=8.0):
             w.send(op="read", dev=disk.raw, start=off, end=min(size, off + chunk), chunk=chunk)
             try:
                 while True:
-                    m = w.get(stall)
+                    m = w.get(stall if res["done"] else max(stall, 20.0))     # a sleeping drive needs time to spin up
                     if "c" in m or "ph" in m: continue
                     break
             except Silence:
@@ -692,8 +706,8 @@ def probe(disk, samples=24, stall=8.0):
                 continue
             res["done"] += 1
             if "bad" in m: res["errors"] += 1
-            elif m.get("err") in ("denied",): res["denied"] = True; break
-            elif m.get("err"): res["errors"] += 1
+            elif m.get("err") in ("unreadable",): res["errors"] += 1
+            elif m.get("err"): res["denied"] = True; break      # no permission, unplugged, helper stopped: says nothing about the drive
             if time.time() - t0 > 3: res["slow"] += 1
     finally:
         try: w.close()
@@ -745,6 +759,8 @@ def check_disk(d, do_probe=True):
     pr = {}
     if do_probe and not f and is_admin(): pr = probe(d)
     g, reasons, notes, cable = grade_facts(f, log, pr)
+    told = f.get("passed") is not None or any(k in f for k in ("attr", "nvme", "wear_pct", "scsi_defects", "scsi_uncorrected"))
+    if g == "healthy" and not told and not pr: g = "unknown"      # a quiet system log alone doesn't prove a drive is healthy
     return {"name": d.name, "desc": d.desc(), "system": bool(d.system), "grade": g, "reasons": reasons, "notes": notes,
             "cable": cable, "smart": bool(f), "log": log, "probe": pr or None, "size": d.size or 0}
 
@@ -759,7 +775,8 @@ def save_state(rows):
     st = {"time": time.time(), "host": HOST, "grade": g, "pause_heavy": pause,
           "failing": [r["name"] for r in rows if r["grade"] == "failing"], "disks": rows}
     old = load_state() or {}
-    if old.get("allow") and set(old.get("failing", [])) == set(st["failing"]): st["allow"] = old["allow"]
+    who = lambda s: {(r["name"], r["desc"]) for r in s.get("disks") or [] if r["grade"] == "failing"}      # names can swap between drives
+    if old.get("allow") and who(old) == who(st): st["allow"] = old["allow"]
     p = state_path()
     if p:
         try:
@@ -797,7 +814,7 @@ def cmd_check(args, flags, quiet=False):
     disks = pick_disks(names)
     if not disks:
         save_state([])
-        say("  No drive to check was found (USB sticks and the Unbrick stick itself aren't checked)."); return 0, None
+        say("  No drive to check was found (USB sticks and the Unbrick stick itself aren't checked)."); return 4, None
     rows = []
     for d in disks:
         say(f"  checking {d.name} ({d.desc()})...")
@@ -819,9 +836,11 @@ def cmd_check(args, flags, quiet=False):
     if g == "worn":
         warn("A drive is wearing out. Repairs can go ahead, but back up your files soon and plan to replace it.")
         return 1, st
-    if g == "healthy": say("  The drives are healthy. Repairs can go ahead.")
-    else: say("  Couldn't tell how healthy the drives are. Repairs can go ahead; keep a backup.")
-    return 0, st
+    unk = [r["name"] for r in rows if r["grade"] == "unknown"]
+    if g == "healthy" and unk: say(f"  No problems found, but {', '.join(unk)} couldn't be checked. Repairs can go ahead; keep a backup.")
+    elif g == "healthy": say("  The drives are healthy. Repairs can go ahead.")
+    else: say("  Couldn't tell how healthy the drives are. Keep a backup before any big repair.")
+    return (4 if g == "unknown" or any(r["system"] and r["grade"] == "unknown" for r in rows) else 0), st
 
 def cmd_gate(args, flags):
     what = " ".join(args).strip() or "this repair"
@@ -835,8 +854,9 @@ def cmd_gate(args, flags):
         if st.get("allow"):
             say(f"  {what}: going ahead on a failing drive because you said so (you have a copy)."); return 0
         why = "is failing" if st.get("failing") else "has a loose or bad connection"
-        say(f"{ts()} WARNING PAUSED {what}: the drive ({', '.join(st.get('failing') or ['?'])}) {why}. This repair writes a lot "
-                 "and could finish it off. Save your files first (Emergency grab), or repair a copy of the drive instead.")
+        say(f"{ts()} WARNING PAUSED {what}: the drive ({', '.join(st.get('failing') or [r['name'] for r in st.get('disks') or [] if r.get('cable')])}) {why}. "
+            + ("This repair writes a lot and could finish it off. Save your files first (Emergency grab), or repair a copy of the drive instead."
+               if st.get("failing") else "Repairing now could damage files. Reseat or replace its cable (or use another port), then run the disk health check again."))
         return 3
     return 0
 
@@ -1324,7 +1344,7 @@ class Grab:
 
     def copy(self, it, fat):
         prev = self.done.get(it.src)
-        if prev and prev.get("status") == "ok" and prev.get("size") == it.size and abs((prev.get("mtime") or 0) - it.mtime) < 2:
+        if prev and prev.get("status") == "ok" and os.path.lexists(os.path.join(self.root, *str(prev.get("dst")).split("/"))) and prev.get("size") == it.size and abs((prev.get("mtime") or 0) - it.mtime) < 2:
             return "already"
         if prev and prev.get("status") == "skipped" and prev.get("why") in ("unreadable", "stalled") and not RETRY:
             return "already"                # never hammer an area that already failed
@@ -1447,7 +1467,7 @@ def ask(question, auto_ok=False):
     return a.strip().lower() in ("y", "yes")
 
 
-def failing_disks(names):
+def failing_disks(names, again=False):
     """The drives to rescue: named ones, else the failing ones from the last check (checking now if needed)."""
     need_drivetools()
     if names: return pick_disks(names)
@@ -1455,9 +1475,15 @@ def failing_disks(names):
     if not st or time.time() - st.get("time", 0) > 3600 or st.get("host") != HOST:
         _, st = cmd_check([], [])
     out = []
-    for n in (st or {}).get("failing") or []:
-        try: out.append(dt.find_disk(n)[0])
-        except Exception: pass
+    for r in (st or {}).get("disks") or []:
+        if r.get("grade") != "failing": continue
+        try: d = dt.find_disk(r["name"])[0]
+        except Exception: continue
+        if d.desc() != r["desc"] or (d.size or 0) != r["size"]:
+            if again: continue
+            say("  The drives have changed since the last check, so they are checked again first.")
+            cmd_check([], []); return failing_disks(names, again=True)
+        out.append(d)
     return out
 
 def cmd_grab(args, flags, opts):
@@ -1466,6 +1492,8 @@ def cmd_grab(args, flags, opts):
     timeout = float(opts.get("timeout") or 10)
     froms = opts.get("from") or []
     disks = failing_disks(args) if not froms else []
+    if MODE == "scan" and (froms or disks):
+        say("  Emergency grab: skipped (scan only)"); return 0
     if not froms and not disks:
         say("  No failing drive to rescue (the drives look fine). To save folders anyway: grab --from FOLDER.")
         return 0
@@ -1545,7 +1573,9 @@ def cmd_grab(args, flags, opts):
         finally:
             g.close()
         reasons = {}
-        for r in result.values():
+        for src, r in result.items():
+            old = g.done.get(src) or {}
+            if r == "already" and old.get("status") == "skipped": r = old.get("why")      # still missing from the copy: say so
             if r not in ("ok", "already"): reasons[r] = reasons.get(r, 0) + 1
         write_readme(root, g)
         step(4, 4, "Done")
@@ -1665,6 +1695,7 @@ def py_image(disk, img, mp, sector, stall, thorough):
     """Copy the good parts first, jumping over bad areas (bigger jumps each time), then come back for what was
     jumped over. Bad areas are never read again unless --thorough. The map is ddrescue-compatible."""
     size = disk.size; m = Map(size, mp)
+    for a, ln in m.regions("/"): m.set(a, ln, "*")      # ddrescue's "tried, not trimmed yet": unreadable so far
     chunk = 1 * MiB if size >= 16 * MiB else 64 * 1024
     st = {"w": None, "stalls": 0, "last": 0.0}; t0 = time.time()
 
@@ -1736,7 +1767,30 @@ def py_image(disk, img, mp, sector, stall, thorough):
     finally:
         if st["w"]: st["w"].close()
         progress(True)
-    return m.count("+"), m.count("*") + m.count("-")
+    return m.count("+"), size - m.count("+")
+
+def used(path):
+    """Room a file really takes up (an unfinished image is mostly holes)."""
+    try: s = os.stat(path)
+    except OSError: return 0
+    return s.st_blocks * 512 if hasattr(s, "st_blocks") else s.st_size
+
+def image_folder(dest, disk):
+    """The folder for this drive's image. Names like sda move between drives, so an image of another drive is never touched."""
+    me = {"size": disk.size, "vendor": disk.vendor, "model": disk.model, "serial": disk.serial}
+    base = os.path.join(dest, "Rescued", f"{HOST}-{disk.name}-image"); n = 1
+    while True:
+        folder = base if n == 1 else f"{base}-{n}"
+        if not os.path.exists(os.path.join(folder, f"{disk.name}.img")): return folder, me
+        try:
+            with open(os.path.join(folder, "drive.json"), encoding="utf-8") as fh:
+                if json.load(fh) == me: return folder, me
+        except (OSError, ValueError):
+            try:                                          # made before drive.json existed: the README names the drive
+                with open(os.path.join(folder, "README.txt"), encoding="utf-8") as fh:
+                    if f"({disk.desc()})" in fh.readline() and os.path.getsize(os.path.join(folder, f"{disk.name}.img")) == disk.size: return folder, me
+            except OSError: pass
+        n += 1
 
 def ddrescue_image(dd, disk, img, mp, thorough):
     sec = str(disk.sector or 512)
@@ -1784,19 +1838,21 @@ def cmd_image(args, flags, opts):
     if to:
         dest, free, fs, _ = choose_dest(bad, size, to)
     else:
-        c = [x for x in candidates(bad) if x[1] >= size + 64 * MiB and writable(os.path.join(x[0], "Rescued"))]
+        c = [x for x in candidates(bad) if x[1] + used(os.path.join(image_folder(x[0], disk)[0], f"{disk.name}.img")) >= size + 64 * MiB and writable(os.path.join(x[0], "Rescued"))]
         if not c:
             say(f"  No drive here has {hsize(size + 64 * MiB)} free. Plug in a drive at least that big, then run:")
             say(f"    diskguard.py image {disk.name}")
             return 1
-        dest, free, fs, _ = max(c, key=lambda x: x[1])
+        dest, free, fs, _ = max(c, key=lambda x: (os.path.exists(image_folder(x[0], disk)[0]), x[1]))      # carry on with one already started
     if fs.lower() in FAT and size >= 4 * GiB:
         raise Stop("That drive is formatted FAT32, which can't hold a file over 4 GB. Use a drive formatted exFAT, NTFS, APFS or ext4.")
-    folder = os.path.join(dest, "Rescued", f"{HOST}-{disk.name}-image")
-    try: os.makedirs(folder, exist_ok=True)
+    folder, me = image_folder(dest, disk)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "drive.json"), "w", encoding="utf-8") as fh: json.dump(me, fh)
     except OSError: raise Stop("Couldn't create the folder for the copy there. Is it full or read-only?")
     img, mp = os.path.join(folder, f"{disk.name}.img"), os.path.join(folder, f"{disk.name}.map")
-    if shutil.disk_usage(folder).free + (os.path.getsize(img) if os.path.exists(img) else 0) < size:
+    if shutil.disk_usage(folder).free + used(img) < size:
         raise Stop(f"Not enough room there ({hsize(shutil.disk_usage(folder).free)} free, {hsize(size)} needed).")
     say(f"  copying to {folder} ({hsize(free)} free)")
     if disk.system:
@@ -1871,7 +1927,7 @@ def cmd_allow(args, flags):
         with open(p, "w", encoding="utf-8") as fh: json.dump(st, fh, indent=1)
     except (OSError, TypeError):
         raise Stop("Couldn't save that choice (the stick may be read-only).")
-    say("  OK: repairs will go ahead on the failing drive until the next health check.")
+    say("  OK: repairs will go ahead on the failing drive. If another drive starts failing, they are paused again.")
     return 0
 
 def cmd_status(args, flags):
@@ -1906,7 +1962,7 @@ def parse(argv):
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
-        for line in __doc__.strip().splitlines()[2:25]: print(line)
+        for line in __doc__.strip().splitlines()[2:26]: print(line)
         return 0 if argv else 2
     cmd = argv[0].lower()
     pos, flags, opts = parse(argv[1:])
@@ -1925,21 +1981,22 @@ def main(argv):
 def entry():
     try: sys.stdout.reconfigure(errors="replace")
     except Exception: pass
+    failed = 4 if sys.argv[1:2] == ["check"] else 1       # a check that broke must never look like "worn" (1)
     try:
         rc = main(sys.argv[1:])
     except Stop as e:
-        say(str(e)); rc = 1
+        say(str(e)); rc = failed
     except KeyboardInterrupt:
         say(""); say("Stopped. Nothing on the failing drive was changed; anything already copied is kept."); rc = 130
     except BrokenPipeError:
-        rc = 0
+        rc = failed if failed == 4 else 0
     except MemoryError:
-        say("This computer ran out of memory. Close other programs and try again."); rc = 1
+        say("This computer ran out of memory. Close other programs and try again."); rc = failed
     except Exception as e:
-        if dt is not None and isinstance(e, dt.Stop): say(str(e)); rc = 1
+        if dt is not None and isinstance(e, dt.Stop): say(str(e)); rc = failed
         else:
             say(f"Something unexpected went wrong ({type(e).__name__}). Nothing on the failing drive was changed. Try again.")
-            rc = 1
+            rc = failed
     finally:
         unmount_all()
     try: sys.stdout.flush()

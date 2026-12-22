@@ -19,9 +19,11 @@
 #   new program using more than 80% of a core for over a minute                          20
 #   new program connecting out to the internet                                           15
 # Escalation, protect first (the same steps as the Linux engine):
-#   30+  1 PROTECT  : shadow copy of C: right now (Win32_ShadowCopy.Create, vssadmin on Server), its ID kept in a
-#                     folder only administrators can open; Controlled Folder Access switched on
-#   60+  2 FREEZE   : the program is suspended (NtSuspendProcess, never killed), its writable memory saved to the stick
+#   30+  1 PROTECT  : (60+ when there is only weak evidence, see FREEZE) shadow copy of C: right now (Win32_ShadowCopy.Create, vssadmin on Server), its ID kept in a
+#                     folder only administrators can open. Controlled Folder Access is switched on when files
+#                     are scrambled, backups vanish or a program is frozen, and off again when you allow it
+#   60+  2 FREEZE   : (only with at least one of: files scrambled, backups deleted, script engine; the rest is what
+#                     ordinary new or home-made programs do too) the program is suspended (NtSuspendProcess, never killed), its writable memory saved to the stick
 #                     (MiniDumpWriteDump: encryption keys live there), its internet blocked (firewall rule for its program)
 #   90+  3 LOCKDOWN : every network adapter off, and a warning on screen
 # Nothing is deleted and nothing is killed automatically.
@@ -107,6 +109,9 @@ public static class UnbrickNative {
         {".whl", new[]{"0:504B"}}, {".apk", new[]{"0:504B"}}, {".xpi", new[]{"0:504B"}}, {".nupkg", new[]{"0:504B"}}, {".vsix", new[]{"0:504B"}},
         {".odp", new[]{"0:504B"}}, {".webm", new[]{"0:1A45DFA3"}}, {".m4v", new[]{"4:66747970"}}, {".3gp", new[]{"4:66747970"}},
         {".wmv", new[]{"0:3026B275"}}, {".wma", new[]{"0:3026B275"}}, {".flv", new[]{"0:464C56"}}, {".zst", new[]{"0:28B52FFD"}},
+        {".heif", new[]{"4:66747970"}}, {".avif", new[]{"4:66747970"}}, {".jfif", new[]{"0:FFD8FF"}}, {".mpg", new[]{"0:000001"}}, {".mpeg", new[]{"0:000001"}},
+        {".m2ts", new[]{"4:47"}}, {".woff", new[]{"0:774F4646"}}, {".3mf", new[]{"0:504B"}}, {".kra", new[]{"0:504B"}}, {".aup3", new[]{"0:53514C697465"}},
+        {".dwg", new[]{"0:414331"}}, {".blend", new[]{"0:424C454E444552", "0:28B52FFD", "0:1F8B"}},
         {".cr2", new[]{"0:49492A"}}, {".nef", new[]{"0:4D4D002A", "0:49492A"}}, {".arw", new[]{"0:49492A"}}, {".dng", new[]{"0:49492A", "0:4D4D002A"}}
     };
     static readonly HashSet<string> Text = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -154,12 +159,13 @@ public static class UnbrickNative {
         if (Magic.TryGetValue(ext, out m) && m.Length == 1 && m[0] == "0:504B" && n > 30 && b[2] == 3 && b[3] == 4) {
             int len = b[26] | b[27] << 8;
             if (len <= 0 || len >= 512 || 30 + len > n) return true;
-            for (int i = 30; i < 30 + len; i++) if (b[i] < 32 || b[i] > 126) return true;
+            for (int i = 30; i < 30 + len; i++) if (b[i] < 32 || b[i] == 127) return true;      // accented letters are fine
         }
         return false;
     }
     static readonly HashSet<string> Natural = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         ".gpg", ".pgp", ".age", ".asc", ".bin", ".dat", ".img", ".vmdk", ".vhd", ".qcow2", ".aac", ".opus", ".woff2", ".pack", ".idx",
+        ".jxl", ".c9r", ".skp", ".wim", ".lz4", ".br",
         ".cab", ".msi", ".tmp", ".part", ".crdownload", ".partial", ".!ut", ".etl", ".edb", ".ost", ".kdbx", ".bitlocker"
     };
     public static double Entropy(byte[] b, int n) {
@@ -351,6 +357,7 @@ function Read-FileBurst($watcher, [double]$now) {
   # A file made in the last minute and then written is still "new" (a download or a backup writing its own new files).
   $changed = New-Object 'System.Collections.Generic.HashSet[string]'; $renamed = New-Object 'System.Collections.Generic.HashSet[string]'
   $gone = New-Object 'System.Collections.Generic.HashSet[string]'
+  $added = New-Object 'System.Collections.Generic.HashSet[string]'      # x.docx -> x.docx.locked; a.js -> a.tsx is only counted if scrambled
   $item = $null
   while ($watcher.Q.TryDequeue([ref]$item)) {
     $f = $item.Split('|')
@@ -363,7 +370,8 @@ function Read-FileBurst($watcher, [double]$now) {
     elseif ($f[0] -eq 'R') {
       $old = $f[1]; $new = $f[2]
       if ($script:Created.ContainsKey($old)) { $script:Created[$new] = $now }       # a new file getting its final name
-      elseif ($new.StartsWith($old + '.') -or [IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileNameWithoutExtension($old) -or
+      elseif ($new.StartsWith($old + '.')) { [void]$renamed.Add($new); [void]$added.Add($new) }
+      elseif ([IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileNameWithoutExtension($old) -or
           [IO.Path]::GetFileNameWithoutExtension($new) -eq [IO.Path]::GetFileName($old)) { [void]$renamed.Add($new) }
       [void]$changed.Add($new)
     }
@@ -378,7 +386,7 @@ function Read-FileBurst($watcher, [double]$now) {
     $bad = [UnbrickNative]::Scrambled($p) -eq 1
     if ($ext -eq '.zip' -and [UnbrickNative]::EncryptedZip($p)) { $archives += $p }
     $size = 0L; try { $size = (New-Object IO.FileInfo $p).Length } catch { }
-    if ($renamed.Contains($p) -and ($bad -or -not [UnbrickNative]::Known($ext))) { $hits += , @($p, $size) }
+    if ($renamed.Contains($p) -and ($bad -or ($added.Contains($p) -and -not [UnbrickNative]::Known($ext)))) { $hits += , @($p, $size) }
     elseif ($bad -and $script:Created.ContainsKey($p)) { $fresh += , @($p, $size) }
     elseif ($bad) { $hits += , @($p, $size) }
   }
@@ -414,7 +422,8 @@ function Test-Has($p, [string]$kind) { foreach ($e in $p.events) { if ($e[2] -eq
 function Add-Points($p, [string]$kind, [int]$pts, [string]$why, [double]$now) {
   if (-not $p -or (Test-Skip $p) -or ($kind -ne 'mass' -and (Test-Has $p $kind))) { return }
   [void]$p.events.Add(@($now, $pts, $kind, $why))
-  Say "WARNING '$($p.name)' (process $($p.pid)) $why (+$pts, score $(Get-Score $p $now))"
+  $s = Get-Score $p $now      # one small sign is what ordinary new programs do too: a note, not a warning
+  Say "$(if ($s -ge $LEVEL.protect) { 'WARNING ' } else { 'note: ' })'$($p.name)' (process $($p.pid)) $why (+$pts, score $s)"
 }
 function Add-Global([int]$pts, [string]$why, [double]$now) { [void]$script:GlobalEvents.Add(@($now, $pts)); Say "WARNING $why (+$pts)" }
 
@@ -452,8 +461,9 @@ function On-NewProcess($p, [double]$now) {
     Add-Points $p 'unsigned' $POINTS.unsigned 'is an unsigned program running from Downloads or a Temp folder' $now
   }
   if ($p.name -match $INTERP -and $p.cmd -notmatch 'chrome-extension://|moz-extension://|--parent-window') {   # browsers' extension helpers are normal
-    foreach ($a in (Get-Ancestors $p 3)) {
+    foreach ($a in (Get-Ancestors $p 3)) {      # an ordinary program in between (an installer opened from the browser) breaks the chain
       if ($a.name -match $PARENT_APPS) { Add-Points $p 'script' $POINTS.script "is a script engine started by $($a.name)" $now; break }
+      if ($a.name -notmatch $INTERP -and $a.exe -notmatch "[\\/]($($INTERP.Trim('^$')))$") { break }
     }
   }
 }
@@ -497,7 +507,7 @@ function Update-Processes([double]$now) {
 
 function Test-Network([double]$now) {
   foreach ($c in (Get-NetTCPConnection -State Established)) {
-    if ([string]$c.RemoteAddress -match '^(127\.|::1$|0\.0\.0\.0)') { continue }
+    if ([string]$c.RemoteAddress -match '^(::ffff:)?(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.0\.0\.0)|^::1$|^f(e80|[cd][0-9a-f]{2}):') { continue }
     $p = $script:Procs[[int]$c.OwningProcess]
     if ($p -and (Test-New $p)) { Add-Points $p 'net' $POINTS.net 'is a new program connecting out to the internet' $now }
   }
@@ -508,12 +518,13 @@ function Get-StartupEntries {
   $keys = @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
             'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce')
   foreach ($sid in (Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })) {
+    $out["hive|$($sid.PSChildName)"] = ''
     $keys += "Registry::HKEY_USERS\$($sid.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Run"
     $keys += "Registry::HKEY_USERS\$($sid.PSChildName)\Software\Microsoft\Windows\CurrentVersion\RunOnce"
   }
   foreach ($k in $keys) {
     $item = Get-ItemProperty -LiteralPath $k
-    if ($item) { foreach ($pr in $item.PSObject.Properties) { if ($pr.Name -notmatch '^PS') { $out["run|$($pr.Name)|$($pr.Value)"] = [string]$pr.Value } } }
+    if ($item) { foreach ($pr in $item.PSObject.Properties) { if ($pr.Name -notmatch '^PS') { $out["run|$($pr.Name)|$($pr.Value)|$k"] = [string]$pr.Value } } }
   }
   $folders = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup") +
              @(Get-ChildItem "$env:SystemDrive\Users" -Directory | ForEach-Object { Join-Path $_.FullName 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' })
@@ -524,15 +535,20 @@ function Get-StartupEntries {
   $out
 }
 function Test-Persistence([double]$now) {
-  $cur = Get-StartupEntries
+  $cur = Get-StartupEntries; $shown = 0
+  if ($null -ne $script:PersistSeen) {      # Windows gave no list this time: keep the last one, or all of it would look new next time
+    foreach ($kind in 'task|', 'service|') { if (-not @($cur.Keys | Where-Object { $_.StartsWith($kind) }).Count) { foreach ($k in @($script:PersistSeen.Keys)) { if ($k.StartsWith($kind)) { $cur[$k] = $script:PersistSeen[$k] } } } }
+  }
   if ($null -ne $script:PersistSeen) {
     foreach ($k in $cur.Keys) {
-      if ($script:PersistSeen.ContainsKey($k)) { continue }
+      if ($script:PersistSeen.ContainsKey($k) -or $k.StartsWith('hive|')) { continue }
+      if ($k -match '^run\|.*HKEY_USERS\\(S-[\d-]+)' -and -not $script:PersistSeen.ContainsKey("hive|$($Matches[1])")) { continue }      # someone just signed in: their usual programs aren't new
       $kind, $name = $k.Split('|')[0, 1]; $cmd = $cur[$k]
       $m = [regex]::Match($cmd, '([A-Za-z]:\\[^"]+?\.(exe|ps1|vbs|js|bat|cmd|dll|hta|scr|lnk))', 'IgnoreCase')
       $prog = if ($m.Success) { $m.Groups[1].Value } else { '' }
+      if ($kind -eq 'service' -and $prog -like '*\svchost.exe' -and (Test-WinOwn $prog)) { continue }      # Windows makes a set of these at every sign-in
       $what = @{ run = 'Run key'; startup = 'Startup folder'; task = 'scheduled task'; service = 'service'; wmi = 'WMI subscription' }[$kind]
-      Say "WARNING new start-up entry ($what '$(Clean ([IO.Path]::GetFileName($name)))', runs $(if ($prog) { Clean ([IO.Path]::GetFileName($prog)) } else { 'a command' }))"
+      $shown++; if ($shown -le 10) { Say "WARNING new start-up entry ($what '$(Clean ([IO.Path]::GetFileName($name)))', runs $(if ($prog) { Clean ([IO.Path]::GetFileName($prog)) } else { 'a command' }))" }
       $hit = $false
       foreach ($p in @($script:Procs.Values)) {
         if ($prog -and ($p.exe -eq $prog -or $p.ident -like "* $prog")) { Add-Points $p 'persist' $POINTS.persist 'was set to start by itself with Windows' $now; $hit = $true }
@@ -540,11 +556,13 @@ function Test-Persistence([double]$now) {
       if (-not $hit -and ($prog -match $TEMPISH -or $kind -eq 'wmi')) { Add-Global $POINTS.persist 'a start-up entry points into Downloads or a Temp folder (or is a WMI subscription)' $now }
     }
   }
+  if ($shown -gt 10) { Say "WARNING and $($shown - 10) more new start-up entries" }
   $script:PersistSeen = $cur
 }
 
 function Test-Shadows([double]$now) {
-  $n = @(Get-CimInstance Win32_ShadowCopy).Count
+  # lasting copies only (backup programs make a passing one and remove it); no answer from Windows isn't the same as none
+  try { $n = @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop | Where-Object { $_.Persistent }).Count } catch { return }
   if ($null -ne $script:ShadowCount -and $n -lt $script:ShadowCount -and ($n -eq 0 -or $script:ShadowCount - $n -ge 2)) {
     Add-Global $POINTS.backup "$($script:ShadowCount - $n) Windows backup(s) (shadow copies) disappeared" $now
   }
@@ -619,7 +637,7 @@ function On-Files($burst, [double]$now) {
   } else { return }
   $exts = @(@($script:Win.hits.Keys) | Select-Object -Last 50 | ForEach-Object { $e = [IO.Path]::GetExtension($_).ToLower(); if ($e) { $e } else { 'no extension' } } | Sort-Object -Unique | Select-Object -First 3)
   Say "ALERT $what$(if ($exts.Count) { " ($($exts -join ', '))" })"
-  Invoke-Protect 'files are being scrambled' $now          # protect first: the shadow copy starts before anything else
+  Invoke-Protect 'files are being scrambled' $now; Enable-Shield          # protect first: the shadow copy starts before anything else
   $who = @(Get-Writers $now $size)
   if ($who.Count) { Add-Blame $who $now }
   elseif (-not $script:Pending) { $script:Pending = @($now, $size) }      # a program only seconds old has too little history: keep looking
@@ -642,8 +660,8 @@ function Step-Pending([double]$now) {
 function Invoke-Protect([string]$why, [double]$now) {
   if ($now - $script:LastSnapshot -lt 600) { return }
   $script:LastSnapshot = $now
-  if ($DryRun) { Say "DRY-RUN would take a shadow copy of $env:SystemDrive and switch on Controlled Folder Access now ($why)"; return }
-  Say "ALERT ${why}: taking a shadow copy of $env:SystemDrive and switching on Windows' ransomware shield"
+  if ($DryRun) { Say "DRY-RUN would take a shadow copy of $env:SystemDrive now ($why)"; return }
+  Say "ALERT ${why}: taking a shadow copy of $env:SystemDrive"
   # the shadow copy runs in the background so freezing isn't delayed by it
   $ps = [PowerShell]::Create()
   [void]$ps.AddScript({
@@ -655,14 +673,25 @@ function Invoke-Protect([string]$why, [double]$now) {
       ''
     }).AddArgument("$env:SystemDrive\")
   $script:SnapJob = @{ ps = $ps; h = $ps.BeginInvoke() }
+}
+function Enable-Shield {      # it stops ordinary programs saving too, so only on strong evidence, and Restore-Shield undoes it
+  if ($DryRun) { Say 'DRY-RUN would switch on Controlled Folder Access now'; return }
   try {
     $cfa = (Get-MpPreference -ErrorAction Stop).EnableControlledFolderAccess
     if ($cfa -ne 1) {
-      if (-not $script:State.cfa_before) { $script:State.cfa_before = [string]$cfa }
+      if (-not $script:State.cfa_before) { $script:State.cfa_before = [string][int]$cfa; Save-State $script:State }
       Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction Stop
-      Say "FIXED Controlled Folder Access is on: unknown programs can't change Documents, Pictures or Desktop (Windows Security can allow a trusted one)"
+      Say "FIXED Controlled Folder Access is on: unknown programs can't change Documents, Pictures or Desktop (to allow one or switch it off: Windows Security > Virus & threat protection > Ransomware protection)"
     }
   } catch { Say 'WARNING could not switch on Controlled Folder Access (another antivirus is in charge): that antivirus has its own ransomware shield' }
+}
+
+function Restore-Shield($s) {      # once nothing is frozen any more
+  if (-not $s.cfa_before -or $s.frozen.Count) { return }
+  try {
+    Set-MpPreference -EnableControlledFolderAccess ([int]$s.cfa_before) -ErrorAction Stop
+    $s.cfa_before = ''; Say 'FIXED Controlled Folder Access is back to how it was'
+  } catch { Say 'WARNING could not put Controlled Folder Access back: see Windows Security > Virus & threat protection > Ransomware protection' }
 }
 
 function Complete-Snapshot {
@@ -680,6 +709,7 @@ function Complete-Snapshot {
 function Invoke-Freeze($p, [double]$now) {
   if ($DryRun) { Say "DRY-RUN would freeze '$($p.name)' (process $($p.pid)), save its memory to the stick and block its internet"; return }
   $rc = [UnbrickNative]::Suspend($p.pid)
+  if ($rc -ne 0 -and -not (Get-Process -Id $p.pid)) { Say "WARNING '$($p.name)' had already ended: nothing left to freeze"; return }
   if ($rc -ne 0) { Say "WARNING could not freeze '$($p.name)' (it is protected or has ended): cutting the network instead"; Invoke-Lockdown "'$($p.name)' could not be frozen"; return }
   $rules = @()
   if ($p.exe -match '^[A-Za-z]:\\' -and -not (Test-WinOwn $p.exe)) {
@@ -693,6 +723,7 @@ function Invoke-Freeze($p, [double]$now) {
   Say "FIXED froze '$($p.name)' (process $($p.pid)): it can't do anything more. Nothing was deleted. Allow it: behaviour-windows.ps1 allow $($p.pid)"
   if ($rules.Count) { Say "FIXED its internet is blocked (firewall rule for that program)" }
   elseif (Test-WinOwn $p.exe) { Say "its program is part of Windows, so its internet can't be blocked on its own: all network goes off if it scores higher" }
+  Enable-Shield
   Save-Evidence $p
   Show-Warning "Unbrick froze '$($p.name)': it was behaving like malware. Nothing was deleted."
 }
@@ -737,11 +768,16 @@ function Show-Warning([string]$msg) {
 function Invoke-Escalate([double]$now) {
   $g = 0; foreach ($e in $script:GlobalEvents) { if ($now - $e[0] -lt $WINDOW) { $g += $e[1] } }
   if ($g -ge $LEVEL.protect) { Invoke-Protect 'something on this PC is behaving like malware' $now }
+  if ($g -ge $LEVEL.freeze) { if (-not $script:ShieldTried) { $script:ShieldTried = $true; Enable-Shield } } else { $script:ShieldTried = $false }
   if ($g -ge $LEVEL.lockdown) { Invoke-Lockdown 'several malware-like actions with no single program to blame' }
   foreach ($p in @($script:Procs.Values)) {
     if (-not $p.events.Count -or (Test-Skip $p)) { continue }
     $s = Get-Score $p $now
     if ($s -lt $LEVEL.protect) { continue }
+    if (-not ((Test-Has $p 'mass') -or (Test-Has $p 'backup') -or (Test-Has $p 'script'))) {      # new, unsigned, online, self-starting: many good programs are all four
+      if ($s -ge $LEVEL.freeze -and $p.level -lt 1) { $p.level = 1; Invoke-Protect "'$($p.name)' (process $($p.pid)) is new and shows several small warning signs (it may be fine, so it keeps running)" $now }
+      continue
+    }
     if ($p.level -lt 1) { $p.level = 1; Invoke-Protect "'$($p.name)' (process $($p.pid)) is behaving like malware" $now }
     if ($s -ge [Math]::Max($LEVEL.freeze, $p.floor) -and $p.level -lt 2) { $p.level = 2; Invoke-Protect "'$($p.name)' is about to be frozen" $now; Invoke-Freeze $p $now }
     if ($s -ge [Math]::Max($LEVEL.lockdown, $p.floor + 30) -and $p.level -lt 3) { $p.level = 3; Invoke-Lockdown "'$($p.name)' (process $($p.pid)) scored $s" }
@@ -754,7 +790,7 @@ function Sync-State([double]$now) {
   if (-not $m -or $m -eq $script:StateTime) { return }
   $script:StateTime = $m
   $fresh = Load-State
-  $script:State.allow = $fresh.allow; $script:State.network_off = $fresh.network_off; $script:State.frozen = $fresh.frozen
+  $script:State.allow = $fresh.allow; $script:State.network_off = $fresh.network_off; $script:State.frozen = $fresh.frozen; $script:State.cfa_before = $fresh.cfa_before
   foreach ($k in @($fresh.resumed.Keys)) {
     $p = $script:Procs[[int]$k]
     if ($p -and $p.level -ge 2) { $p.floor = (Get-Score $p $now) + 30; $p.level = 1 }       # needs fresh evidence to be frozen again
@@ -782,7 +818,7 @@ function Start-Watch {
   foreach ($r in $roots) { if ($w.Add($r)) { $ok++ } }
   try { Register-CimIndicationEvent -Query "SELECT * FROM __InstanceCreationEvent WITHIN 1 WHERE TargetInstance ISA 'Win32_Process'" -SourceIdentifier UnbrickNewProc -ErrorAction Stop | Out-Null } catch { }
   Say ("behaviour watch on: $ok folder(s), every program, start-up entries, backups" + $(if (-not $NoClipboard) { ', clipboard' } else { '' }) + $(if ($DryRun) { ' (DRY-RUN: nothing will be changed)' } else { '' }))
-  $t0 = Now; $tick = 0; $overflows = 0
+  $t0 = Now; $tick = 0; $overflows = 0; $lastOver = 0
   try {
     while (-not $Seconds -or (Now) - $t0 -lt $Seconds) {
       $now = Now; $tick++
@@ -798,7 +834,7 @@ function Start-Watch {
         }
       }
       On-Files (Read-FileBurst $w $now) $now
-      if ($w.Overflows -gt $overflows) { $overflows = $w.Overflows; Say 'WARNING so many files changed at once that Windows dropped some notices: the next check catches up' }
+      if ($w.Overflows -gt $overflows) { $overflows = $w.Overflows; if ($now - $lastOver -gt 600) { $lastOver = $now; Say 'WARNING so many files changed at once that Windows dropped some notices: the next check catches up' } }
       if (-not $NoClipboard) { $c = Get-Clipboard -Raw; if ($null -ne $c -and $c -ne $script:ClipPrev) { $script:ClipPrev = $c; $k = Test-ClipSwap $c $now
           if ($k) {
             Say "ALERT a copied $k address was swapped for a different one: check the address before you pay anything"
@@ -837,6 +873,8 @@ function Get-FrozenEntry($s, [int]$id) {
 }
 
 function Invoke-Action {
+  if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Say 'WARNING this needs administrator rights: open Unbrick (or PowerShell) as administrator and try again'; return 1 }
   if (-not (Load-Native)) { Say 'WARNING Windows could not prepare Unbrick''s helpers (.NET is missing or blocked): run Windows Update, then try again'; return 1 }
   Confirm-StateDir
   $s = Load-State
@@ -851,7 +889,9 @@ function Invoke-Action {
     'network-on' {
       $n = @($s.network_off).Count
       foreach ($a in @($s.network_off)) { Enable-NetAdapter -Name $a -Confirm:$false }
-      $s.network_off = @(); Save-State $s
+      $left = @(Get-NetAdapter | Where-Object { $_.Name -in @($s.network_off) -and [string]$_.Status -eq 'Disabled' } | ForEach-Object { $_.Name })
+      $s.network_off = $left; Save-State $s
+      if ($left.Count) { Say "WARNING could not switch on: $($left -join ', '). Do it in Settings > Network & internet"; return 1 }
       if ($n) { Say "FIXED network back on ($n adapter(s))" } else { Say 'network was not switched off by Unbrick' }
       return 0
     }
@@ -859,7 +899,7 @@ function Invoke-Action {
   if (-not $Target) { Say "WARNING say which program: behaviour-windows.ps1 $Action <process number>"; return 1 }
   if ($Action -eq 'allow' -and $Target -notmatch '^\d+$') {
     $s.allow = @(@($s.allow) + $Target | Sort-Object -Unique); Save-State $s
-    $u = Remove-Blocks $Target
+    $u = Remove-Blocks $Target; Restore-Shield $s; Save-State $s
     Say "FIXED $(Clean ([IO.Path]::GetFileName($Target))) allowed: Live protection won't score it again$(if ($u) { ', and its internet is unblocked' })"; return 0
   }
   if ($Target -notmatch '^\d+$') { Say "WARNING '$(Clean $Target)' is not a process number: check it with 'status'"; return 1 }
@@ -872,13 +912,13 @@ function Invoke-Action {
     $u = Remove-Blocks $exe
     Save-State $s
     Say "FIXED '$(Clean ([IO.Path]::GetFileName($exe)))' allowed: Live protection won't score it again$(if ($u) { ', and its internet is unblocked' })"
-    if (-not $f) { return 0 }
+    if (-not $f) { Restore-Shield $s; Save-State $s; return 0 }
     $f.rules = @()
   }
   if ($Action -in 'allow', 'resume') {
     if (-not $f) { Say "WARNING process $id isn't frozen by Unbrick: check the number with 'status'"; return 1 }
     if ([UnbrickNative]::Resume($id) -ne 0) { Say 'WARNING could not resume it (it has ended, or this needs administrator rights)'; return 1 }
-    $s.frozen.Remove("$id"); $s.resumed["$id"] = (Now); Save-State $s
+    $s.frozen.Remove("$id"); $s.resumed["$id"] = (Now); if ($Action -eq 'allow') { Restore-Shield $s }; Save-State $s
     Say "FIXED '$($f.name)' (process $id) is running again$(if (@($f.rules).Count) { '. Its internet stays blocked until you allow it' })"; return 0
   }
   if ($Action -eq 'end') {

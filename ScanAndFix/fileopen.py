@@ -16,7 +16,7 @@ every new file is listed in Reports/fileopen-undo.jsonl and "fileopen.py undo" m
     python3 fileopen.py <file or folder> [...]     (no path: the Downloads folder)
     python3 fileopen.py undo
 """
-import os, sys, re, json, time, shutil, struct, zipfile, platform, subprocess, traceback
+import os, sys, re, stat, json, time, shutil, struct, zipfile, platform, subprocess, traceback
 
 OS = platform.system(); MODE = (os.environ.get("MODE") or "scan").lower()
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +25,10 @@ REPORTS = os.path.join(STICK, "Reports"); UNDO = os.path.join(REPORTS, "fileopen
 FIXFILE = os.path.join(HERE, "fixers", "brokenfiles", "fixfile.py")
 MAX_FILES = 5000
 
-def say(s=""): print(s, flush=True)
+HOLD = None      # a list while a folder's files are checked: what is said about files with nothing wrong isn't all printed
+def say(s=""):
+    if HOLD is not None: HOLD.append(s)
+    else: print(s, flush=True)
 def log(s):
     try:
         os.makedirs(REPORTS, exist_ok=True)
@@ -156,7 +159,9 @@ def from_zip(path):
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist(); s = set(names)
-            mt = z.read("mimetype").decode("ascii", "ignore").strip() if "mimetype" in s else ""
+            mt = ""
+            if "mimetype" in s:
+                with z.open("mimetype") as f: mt = f.read(200).decode("ascii", "ignore").strip()   # never more: it can be a trap
     except Exception:   # damaged zip (no index): read the file names in the local headers instead
         try: raw = open(path, "rb").read(1 << 20)
         except OSError: return "zip"
@@ -310,7 +315,7 @@ def identify(path):
         if low.startswith("<!doctype html") or low.startswith("<html") or "<html" in low[:300]: return "html"
         if "<svg" in low: return "svg"
         if low.startswith("<?xml"): return "xml"
-        if low[:1] in "{[" and txt.rstrip()[-1:] in "}]":
+        if low[:1] in "{[" and txt.rstrip()[-1:] in "}]" and size < 50 << 20:
             try: json.loads(open(path, encoding="utf-8").read()); return "json"
             except Exception: pass
         if re.match(r"(received|return-path|from|delivered-to|message-id|mime-version):", low) and "\nsubject:" in low: return "eml"
@@ -324,9 +329,10 @@ def conversions(kind):
     lo = lambda fmt: (lambda a, b: lo_convert(soffice, a, b, fmt))
     if kind in ("heic", "avif") or kind in ("cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "tif", "psd", "bmp", "webp"):
         if OS == "Darwin": out.append(("jpg", "JPEG opens everywhere", lambda a, b: run(["sips", "-s", "format", "jpeg", a, "--out", b])))
-        elif ff and kind in ("heic", "avif", "webp", "bmp", "tif"): out.append(("jpg", "JPEG opens everywhere", lambda a, b: run([ff, "-nostdin", "-y", "-i", a, b])))
-        elif OS == "Windows" and kind in ("heic", "webp", "bmp", "tif"): out.append(("jpg", "JPEG opens everywhere", ps_image))
         elif which("heif-convert") and kind == "heic": out.append(("jpg", "JPEG opens everywhere", lambda a, b: run(["heif-convert", a, b])))
+        elif ff and kind == "heic": out.append(("jpg", "JPEG opens everywhere", lambda a, b: run([ff, "-nostdin", "-y", "-i", a, b]) and whole_picture(a, b)))
+        elif ff and kind in ("avif", "webp", "bmp", "tif"): out.append(("jpg", "JPEG opens everywhere", lambda a, b: run([ff, "-nostdin", "-y", "-i", a, b])))
+        elif OS == "Windows" and kind in ("heic", "webp", "bmp", "tif"): out.append(("jpg", "JPEG opens everywhere", ps_image))
     if kind in ("doc", "rtf", "html", "wps", "ole"):
         if soffice: out.append(("docx", "Word format opens in every office app", lo("docx")))
         elif OS == "Darwin" and kind != "wps": out.append(("docx", "Word format opens in every office app", lambda a, b: run(["textutil", "-convert", "docx", a, "-output", b])))
@@ -345,6 +351,18 @@ def conversions(kind):
     if kind == "mov" and ff:
         out.append(("mp4", "MP4 plays on Windows and Android too", lambda a, b: run([ff, "-nostdin", "-y", "-i", a, "-c", "copy", "-movflags", "+faststart", b], 1800)))
     return out
+
+def whole_picture(heic, jpg):
+    """iPhone photos are stored in tiles and older ffmpeg versions save just one of them: compare the sizes."""
+    with open(heic, "rb") as f: h = f.read(1 << 20)
+    want = max([struct.unpack(">II", h[m.end() + 4:m.end() + 12]) for m in re.finditer(b"ispe", h) if m.end() + 12 <= len(h)] or [(0, 0)], key=lambda s: s[0] * s[1])
+    with open(jpg, "rb") as f: j = f.read(1 << 20)
+    i = 2
+    while i + 9 < len(j) and j[i] == 0xFF:
+        if 0xC0 <= j[i + 1] <= 0xCF and j[i + 1] not in (0xC4, 0xC8, 0xCC):
+            y, x = struct.unpack(">HH", j[i + 5:i + 9]); return x * y >= 0.9 * want[0] * want[1]
+        i += 2 + struct.unpack(">H", j[i + 2:i + 4])[0]
+    return False
 
 def lo_convert(soffice, a, b, fmt):
     tmp = b + ".lo-tmp"
@@ -372,6 +390,25 @@ def free_name(folder, stem, ext):
     while os.path.exists(n):
         n = os.path.join(folder, "%s %d%s" % (stem, i, "." + ext if ext else "")); i += 1
     return n
+
+def made_before(src, what):
+    """The copy an earlier run made of this file, if it is still there and the file hasn't changed since."""
+    try:
+        with open(UNDO, encoding="utf-8") as f: lines = f.read().splitlines()
+    except OSError: return None
+    for line in lines:
+        try: r = json.loads(line)
+        except ValueError: continue
+        try:
+            if r.get("from") == src and r.get("what") == what and os.path.isfile(r["made"]) and os.path.getmtime(src) <= r["time"]: return r["made"]
+        except (OSError, KeyError, TypeError): continue
+    return None
+
+def drop_own(p):
+    """Take away our own half-made copy after a failure (never a user file: free_name picked a new name)."""
+    try:
+        if os.path.isfile(p): os.remove(p)
+    except OSError: pass
 
 def remember(src, made, what):
     os.makedirs(REPORTS, exist_ok=True)
@@ -416,11 +453,26 @@ EXTRA_OK = {"docx": ("docm", "dotx", "dotm"), "xlsx": ("xlsm", "xltx", "xltm", "
             "doc": ("dot",), "xls": ("xlt",), "ppt": ("pps", "pot"), "odt": ("ott",), "ods": ("ots",), "zip": ("xps", "oxps", "sketch", "kra", "ora", "cbz"),
             "pdf": ("ai",), "tif": ("tif", "tiff"), "rar": ("cbr",), "7z": ("cb7",), "ttf": ("ttf", "dfont"), "jpg": ("thm",)}
 
+# many programs keep their own files inside one of these (a Scratch .sb3 is a ZIP): an ending Unbrick doesn't know isn't wrong
+WRAPPERS = ("zip", "ole", "gz", "bz2", "xz", "sqlite", "jar", "apk", "tif", "mp4", "mkv", "tar", "cab", "img", "exe")
+KNOWN_EXTS = {e for v in K.values() for e in v[1]} | {"bak", "tmp", "dat", "file", "bin", "old"}
+ALSO = {"audio": ("m4r", "m4p", "aax", "mp2", "mpga", "mka", "spx", "ogx", "wave", "bwf", "aifc"), "video": ("ogv", "divx", "m2t", "f4v", "lrv", "insv")}
+
+def cloud_only(path):
+    """True for a OneDrive / iCloud file whose contents are only online: reading it would download it."""
+    try: st = os.lstat(path)
+    except OSError: return False
+    return bool(getattr(st, "st_file_attributes", 0) & 0x441000 or (OS == "Darwin" and getattr(st, "st_flags", 0) & 0x40000000))
+
 def doctor(path, stats):
     name = os.path.basename(path); stem, dot, ext = name.rpartition(".")
     if not dot or not stem: stem, ext = name, ""
     ext = ext.lower()
     say(""); say("%s" % path)
+    if name.startswith("~$"):
+        say("  1 identify  a small note Office leaves while a document is open, not a document. Nothing to do."); return
+    if cloud_only(path):
+        say("  1 identify  this file is only in the cloud. Open it once so it downloads, then check it again."); stats["unreadable"] += 1; return
     try: kind = identify(path)
     except OSError as e:
         say("  1 identify  could not read it (%s). If it lives on a failing disk, copy it off with Disk health > Grab." % (e.strerror or e)); stats["unreadable"] += 1; return
@@ -431,7 +483,7 @@ def doctor(path, stats):
     if kind == "unknown":
         say("  1 identify  the contents don't match any of the ~100 kinds Unbrick knows.")
         st, msg = broken_check(path) if ext in {e for k in REPAIRABLE for e in K[k][1]} else (None, "")
-        if st and st != "fine": say("  5 damage    " + msg); stats["damaged"] += 1
+        if st and st not in ("fine", "skipped"): say("  5 damage    " + msg); stats["damaged"] += 1
         else: say("  hint        it may be encrypted, a program's private format, or badly damaged. Try the app that made it.")
         stats["unknown"] += 1; return
     desc, exts, cat = K[kind]
@@ -444,9 +496,10 @@ def doctor(path, stats):
         or (kind == "xml" and ext in SAFE_TEXT_EXTS) or (kind == "ole" and ext in ("doc", "xls", "ppt", "msg", "pub", "vsd", "msi")) \
         or (kind in ("exe",) and ext in ("sys", "scr", "cpl", "ocx", "efi", "com")) or (kind == "mp4" and ext in ("mov", "m4a", "m4v", "3gp")) \
         or (kind == "mov" and ext in ("mp4", "m4v")) or (kind == "gz" and ext in ("tgz",)) or (kind == "img" and ext in ("bin", "raw", "dd", "iso")) \
+        or ext in ALSO.get(cat, ()) or (kind in WRAPPERS and ext and ext not in KNOWN_EXTS) or re.fullmatch(r"\d{3}", ext) \
         or (kind == "wmv" and ext in ("wma", "asf")) or (kind == "tif" and ext in ("dng", "nef", "arw", "cr2"))
     if right:
-        say("  2 name      the name ends in .%s, which matches." % ext)
+        say("  2 name      the name ends in .%s, which matches." % ext if ext else "  2 name      this kind of file needs no ending.")
     else:
         new = exts[0]
         say("  2 name      %s, but it is really .%s: that is why it won't open (or opens in the wrong app)." %
@@ -455,11 +508,14 @@ def doctor(path, stats):
         if kind in ("exe", "elf", "macho", "msi", "jar", "apk") and ext in ("pdf", "jpg", "doc", "docx", "txt", "png", "mp3", "mp4", "zip", "xlsx"):
             say("  warning     a program dressed up as a %s is a classic trick. Don't run it unless you are sure where it came from." % ext.upper())
         elif new and MODE == "auto":
+            old = made_before(path, "renamed copy")
             dst = free_name(os.path.dirname(path), name if not ext else stem, new)
-            try:
+            if old: say("              already saved by an earlier run: %s" % os.path.basename(old))
+            else:
+              try:
                 shutil.copy2(path, dst); remember(path, dst, "renamed copy")
                 say("              FIXED saved a copy with the right name: %s (the original is untouched)" % os.path.basename(dst)); stats["copies"] += 1
-            except OSError as e: say("              could not save a copy next to it (%s)." % (e.strerror or e))
+              except OSError as e: drop_own(dst); say("              could not save a copy next to it (%s)." % (e.strerror or e))
         elif new: say("              Fix saves a copy named \"%s.%s\" next to it." % (name if not ext else stem, new))
     # step 3: app
     a = APPS.get(app_key(kind, cat))
@@ -470,16 +526,20 @@ def doctor(path, stats):
     conv = conversions(kind)
     if conv:
         tgt, why, fn = conv[0]
-        if MODE == "auto":
+        old = made_before(path, "converted")
+        if old: say("  4 convert   already converted by an earlier run: %s" % os.path.basename(old))
+        elif MODE == "auto":
             dst = free_name(os.path.dirname(path), (stem if ext else name) + " (converted)", tgt)
             ok = False
             try: ok = fn(path, dst) and os.path.isfile(dst) and os.path.getsize(dst) > 0
+            except KeyboardInterrupt: drop_own(dst); raise
             except Exception as e: log("convert %s: %s" % (path, traceback.format_exc()))
-            if ok: remember(path, dst, "converted"); say("  4 convert   FIXED made a .%s copy (%s): %s" % (tgt, why, os.path.basename(dst))); stats["converted"] += 1
+            if ok:
+                try: remember(path, dst, "converted")
+                except OSError: ok = False; log("could not write the undo list on the stick, so no copy was kept")
+            if ok: say("  4 convert   FIXED made a .%s copy (%s): %s" % (tgt, why, os.path.basename(dst))); stats["converted"] += 1
             else:
-                if os.path.isfile(dst) and os.path.getsize(dst) == 0:
-                    try: os.remove(dst)   # our own empty output, never a user file
-                    except OSError: pass
+                drop_own(dst)
                 say("  4 convert   tried to make a .%s copy but the converter couldn't read it (details in Reports/fileopen.log)." % tgt)
         else: say("  4 convert   Fix can also make a .%s copy (%s) with a tool already on this computer." % (tgt, why))
     elif kind in ("doc", "xls", "ppt", "wps", "pages", "numbers", "key", "heic", "wmv", "amr", "avi", "flv", "mkv"):
@@ -490,7 +550,7 @@ def doctor(path, stats):
         if st and st not in ("fine", "damaged", "repaired", "partial", "failed", "empty"): say("  5 damage    " + msg)
         elif st and st != "fine":
             say("  5 damage    " + msg + ("" if st not in ("repaired", "partial") else " (repaired copy saved; undo with: Repair broken files > Undo)")); stats["damaged"] += 1
-        elif st == "fine": say("  5 damage    the inside checks out: not damaged.")
+        elif st == "fine": say("  5 damage    the inside checks out: no damage found.")
 
 def walk(paths):
     for p in paths:
@@ -500,7 +560,10 @@ def walk(paths):
             for root, dirs, files in os.walk(p):
                 dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "Library", "AppData")]
                 for f in sorted(files):
-                    if not f.startswith(".") and " (repaired)" not in f: yield os.path.join(root, f)
+                    if f.startswith(".") or " (repaired)" in f or " (converted)" in f: continue
+                    try:
+                        if stat.S_ISREG(os.stat(os.path.join(root, f)).st_mode): yield os.path.join(root, f)   # not a pipe: it would wait for ever
+                    except OSError: continue
         else: say("Not found: %s" % p)
 
 def main(argv):
@@ -509,12 +572,21 @@ def main(argv):
     say("Files that won't open  (%s: %s)" % (MODE, "explain only, nothing is written" if MODE != "auto" else "copies with the right name/format are saved next to the originals; originals untouched"))
     say("How it works: the first bytes of a file say what it really is; Unbrick compares that with the name, names a free app, converts awkward formats and sends damaged files to the repairer.")
     stats = dict.fromkeys(("files", "wrongname", "copies", "converted", "damaged", "unknown", "unreadable"), 0)
+    global HOLD
+    folder = any(os.path.isdir(os.path.expanduser(p)) for p in paths); shown = {True: 0, False: 0}
     for f in walk(paths):
-        stats["files"] += 1
+        stats["files"] += 1; before = dict(stats)
         if stats["files"] > MAX_FILES: say("\nStopped after %d files; pick a smaller folder for the rest." % MAX_FILES); break
+        if folder: HOLD = []
         try: doctor(f, stats)
         except Exception:
-            log("error on %s:\n%s" % (f, traceback.format_exc())); say("  could not check this file (details in Reports/fileopen.log).")
+            log("error on %s:\n%s" % (f, traceback.format_exc())); say("  could not check this file (details in Reports/fileopen.log)."); stats["unreadable"] += 1
+        finally: lines, HOLD = HOLD or [], None
+        wrong = stats != before; shown[wrong] += 1
+        if shown[wrong] <= (50 if wrong else 10): [say(x) for x in lines]       # the rest is counted below
+        if stats["files"] % 200 == 0: say("  ... %d files checked" % stats["files"])
+    if folder and shown[False] > 10: say("\n... and %d more files with nothing wrong." % (shown[False] - 10))
+    if folder and shown[True] > 50: say("... and %d more files with something to look at: check a smaller folder to see them." % (shown[True] - 50))
     say("")
     say("Summary: %(files)d files, %(wrongname)d with the wrong name, %(damaged)d damaged, %(unknown)d unknown kind." % stats)
     if MODE == "auto": say("Made %(copies)d renamed copies and %(converted)d converted copies. Undo: fileopen.py undo (moves them to the stick's Quarantine folder)." % stats)
@@ -522,7 +594,11 @@ def main(argv):
     say("FILEOPEN-SUMMARY " + " ".join("%s=%d" % kv for kv in stats.items()))
     return 0
 
+def _stop(signum, frame): raise KeyboardInterrupt      # "stop" in the app: half-made copies are taken away first
+
 if __name__ == "__main__":
+    import signal
+    signal.signal(signal.SIGTERM, _stop)
     try: sys.exit(main(sys.argv[1:]))
     except KeyboardInterrupt: say("Stopped."); sys.exit(1)
     except Exception:

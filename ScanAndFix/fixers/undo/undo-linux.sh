@@ -5,7 +5,10 @@
 #   sudo bash undo-linux.sh undo       put back whatever this tool changed last
 # Any other words are passed to undo.py (list, rollback N, kernel, pi-keep, etc --apply, snapshots, history).
 HERE="$(cd "$(dirname "$0")" && pwd)"
-if [ "$(id -u)" != 0 ]; then
+LOOK=0; case "${1:-}" in list|history) LOOK=1 ;; ''|-*) [ "${MODE:-auto}" = scan ] && LOOK=1 ;; esac
+if [ "$(id -u)" != 0 ] && [ $LOOK = 1 ]; then      # only looking: never ask for a password
+  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then exec sudo -n MODE="${MODE:-auto}" bash "$0" "$@"; fi
+elif [ "$(id -u)" != 0 ]; then
   if command -v sudo >/dev/null 2>&1; then exec sudo MODE="${MODE:-auto}" bash "$0" "$@"; fi
   echo "  Undo the last change needs administrator rights: run it as root."; exit 2
 fi

@@ -165,7 +165,7 @@ function Start-Hidden($exe, $arguments, $dir, $seconds) {   # exit code, or $nul
   $psi.FileName = $exe; $psi.Arguments = $arguments; $psi.WorkingDirectory = $dir
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
   $p = [Diagnostics.Process]::Start($psi)
-  if (-not $p.WaitForExit($seconds * 1000)) { try { $p.Kill() } catch { }; return $null }
+  if (-not $p.WaitForExit($seconds * 1000)) { if ((Native taskkill.exe /PID $p.Id /T /F) -ne 0) { try { $p.Kill() } catch { } }; return $null }   # its scanners too, or they'd run on for hours
   return $p.ExitCode
 }
 function Find-Python($stage) {
@@ -371,7 +371,9 @@ function Do-Install {
     $trig += "<EventTrigger><Enabled>true</Enabled><Subscription>$(Esc $q)</Subscription></EventTrigger>"
   }
   if (-not $trig) { Say "This version of Windows doesn't report plugged-in drives, so auto-start can't work here. Start Unbrick by hand."; exit 1 }
-  Write-Utf8 (Join-Path $Base 'enabled-logs.txt') $enabled
+  $el = Join-Path $Base 'enabled-logs.txt'   # set up again: keep the logs switched on the first time, so uninstall still puts them back
+  if (Test-Path -LiteralPath $el) { $enabled = @(@([IO.File]::ReadAllLines($el)) + $enabled | Where-Object { $_ } | Sort-Object -Unique) }
+  Write-Utf8 $el $enabled
 
   $script:Step = 'creating the scheduled tasks'
   $runArgs = Esc "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Bin`" run"

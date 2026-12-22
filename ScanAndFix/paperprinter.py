@@ -25,6 +25,8 @@ def say(s=""): print(s, flush=True)
 def how(s): say(f"  (How it works: {s})")
 def fixed(s): say(f"  {time.strftime('%H:%M:%S')} FIXED {s}"); keep_log("FIXED " + s)
 def run(cmd, t=15, env=None):
+    # lpstat answers in the computer's own language; we read its English. (Macs only listen to LANG when SOFTWARE is set.)
+    u = "en_US.UTF-8" if OS == "Darwin" else "C.UTF-8"; env = env or dict(os.environ, LC_ALL=u, LANG=u, LANGUAGE="", SOFTWARE="CUPS")
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t, errors="replace", env=env).stdout
     except subprocess.TimeoutExpired as e:   # dns-sd / avahi browse forever: keep what they printed
         o = e.stdout or b""; return o.decode("utf-8", "replace") if isinstance(o, bytes) else o
@@ -85,6 +87,7 @@ def ipp_get(host, port=631, path="/ipp/print", t=5, tls=False):
 
 def ask_printer(host, port=631, path=None):
     """Try the usual IPP addresses; only reads, never changes the printer."""
+    if not tcp(host, port): return None      # nothing there: don't wait for every address in turn
     for p in ([path] if path else []) + ["/ipp/print", "/ipp", "/", "/ipp/printer", "/printer"]:
         for tls in (False, True):
             try:
@@ -116,7 +119,7 @@ REASONS = {   # what the printer says -> plain English. Suffixes -report / -warn
 }
 def explain_reason(r):
     base = re.sub(r"-(report|warning|error)$", "", r or "")
-    sev = "error" if r.endswith("-error") or base in ("media-empty", "media-jam", "door-open", "cover-open", "toner-empty", "marker-supply-empty", "marker-waste-full", "offline") else "warning"
+    sev = "error" if r.endswith("-error") or r == base and base in ("media-empty", "media-jam", "door-open", "cover-open", "toner-empty", "marker-supply-empty", "marker-waste-full", "offline") else "warning"
     txt = REASONS.get(base)
     if txt is None: txt = f"the printer says '{base}'"
     return base, sev, txt
@@ -132,10 +135,11 @@ def describe_printer(at):
         if not txt: continue
         if sev == "error": blocking = True
         lines.append(("PROBLEM " if sev == "error" else "NOTE ") + txt)
-    names = at.get("marker-names") or []; levels = at.get("marker-levels") or []
-    for n, lv in zip(names, levels):
+    names = at.get("marker-names") or []; levels = at.get("marker-levels") or []; types = at.get("marker-types") or []
+    for i, (n, lv) in enumerate(zip(names, levels)):
+        if "waste" in f"{n} {types[i] if i < len(types) else ''}".lower() and lv is not None and lv >= 0: lines.append(f"{n}: {lv}%"); continue   # a waste box: 0% isn't "empty, replace"
         if lv is None or lv < 0: lines.append(f"{n}: level unknown" if lv in (-2, None) else f"{n}: ok (not measured)")
-        elif lv <= 5: lines.append(f"PROBLEM {n}: {lv}% (empty or nearly, replace it)"); blocking = True
+        elif lv <= 5: lines.append(f"NOTE {n}: {lv}% (empty or nearly, replace it when prints fade)")
         elif lv <= 15: lines.append(f"NOTE {n}: {lv}% (low, order a spare)")
         else: lines.append(f"{n}: {lv}%")
     if st == 5: blocking = True
@@ -209,7 +213,7 @@ def cups_queues():
         m = re.match(r"printer (\S+) (.*)", blk, re.S)
         if not m: continue
         nm, rest = m.group(1), m.group(2)
-        qs[nm] = {"name": nm, "enabled": "disabled" not in rest.split("\n")[0], "why": rest.split("\n", 1)[1].strip() if "\n" in rest else ""}
+        qs[nm] = {"name": nm, "enabled": "disabled" not in rest.split("\n")[0], "printing": "now printing" in rest.split("\n")[0], "why": rest.split("\n", 1)[1].strip() if "\n" in rest else ""}
     for m in re.finditer(r"device for (\S+): (\S+)", v):
         if m.group(1) in qs: qs[m.group(1)]["uri"] = m.group(2)
     for m in re.finditer(r"^(\S+) (not )?accepting", a, re.M):
@@ -269,8 +273,9 @@ $ErrorActionPreference = 'SilentlyContinue'
 PS_FIX = {
     "resume": r"$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER; Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $n } | Invoke-CimMethod -MethodName Resume | Out-Null",
     "default": r"$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER; Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $n } | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null",
-    "clear": r"""$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER
-Get-PrintJob -PrinterName $n | ForEach-Object { Remove-PrintJob -InputObject $_ }""",
+    "clear": r"""$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER; $ids=@($env:UNB_JOBS -split ',')
+Get-PrintJob -PrinterName $n | Where-Object { $ids -contains [string]$_.Id } | ForEach-Object { Remove-PrintJob -InputObject $_ }""",
+    "start": "$ErrorActionPreference='Stop'; Start-Service Spooler",
     "spooler": r"""$ErrorActionPreference='Stop'
 Stop-Service Spooler -Force
 Get-ChildItem "$env:windir\System32\spool\PRINTERS" -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-10) } | Remove-Item -Force
@@ -280,13 +285,22 @@ $p = Get-Printer -Name $n; $port = Get-PrinterPort -Name $p.PortName
 [pscustomobject]@{ Name = $p.Name; Driver = $p.DriverName; Port = $p.PortName; Host = [string]$port.PrinterHostAddress;
   PortNumber = [int]$port.PortNumber; Shared = [bool]$p.Shared; Location = [string]$p.Location; Comment = [string]$p.Comment } | ConvertTo-Json""",
     "readd": r"""$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER; $url=$env:UNB_URL
+$tmp = "$n (Unbrick)"
+if (-not (Get-PrinterPort -Name $url -ErrorAction SilentlyContinue)) { try { Add-PrinterPort -Name $url } catch { } }
+Add-Printer -Name $tmp -DriverName 'Microsoft IPP Class Driver' -PortName $url
 Remove-Printer -Name $n
-Add-Printer -Name $n -DriverName 'Microsoft IPP Class Driver' -PortName $url""",
+Rename-Printer -Name $tmp -NewName $n""",
     "restore": r"""$ErrorActionPreference='Stop'; $b = $env:UNB_BACKUP | ConvertFrom-Json
-if (Get-Printer -Name $b.Name -ErrorAction SilentlyContinue) { Remove-Printer -Name $b.Name }
+Get-PrinterDriver -Name $b.Driver | Out-Null
 if (-not (Get-PrinterPort -Name $b.Port -ErrorAction SilentlyContinue)) {
   if ($b.Host) { Add-PrinterPort -Name $b.Port -PrinterHostAddress $b.Host -PortNumber $b.PortNumber } }
-Add-Printer -Name $b.Name -DriverName $b.Driver -PortName $b.Port""",
+$tmp = "$($b.Name) (Unbrick)"
+Add-Printer -Name $tmp -DriverName $b.Driver -PortName $b.Port
+if (Get-Printer -Name $b.Name -ErrorAction SilentlyContinue) { Remove-Printer -Name $b.Name }
+Rename-Printer -Name $tmp -NewName $b.Name
+if ($b.Location) { Set-Printer -Name $b.Name -Location $b.Location }
+if ($b.Comment) { Set-Printer -Name $b.Name -Comment $b.Comment }
+if ($b.Shared) { Set-Printer -Name $b.Name -Shared $true }""",
     "testpage": r"""$ErrorActionPreference='Stop'; $n=$env:UNB_PRINTER
 Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $n } | Invoke-CimMethod -MethodName PrintTestPage | Out-Null""",
 }
@@ -318,16 +332,17 @@ def win_state():
         if isinstance(jobs, dict): jobs = [jobs]
         qs.append({"name": p.get("Name"), "model": p.get("Driver") or "", "uri": port, "kind": kind, "host": h, "port": pt, "path": path,
                    "enabled": not re.search(r"paused|offline|error", p.get("Status") or "", re.I), "status": p.get("Status") or "",
-                   "accepting": True, "default": bool(p.get("Default")), "jobs": jobs, "uuid": "", "virtual": p.get("Type") == "Connection" or
+                   "accepting": True, "default": bool(p.get("Default")), "jobs": jobs, "uuid": "", "shared": p.get("Type") == "Connection", "virtual":
                    bool(re.search(r"PDF|XPS|OneNote|Fax|Send To", (p.get("Name") or "") + (p.get("Driver") or ""), re.I))})
     return qs, j
 
 def usb_devices():
-    if OS == "Darwin": return run(["system_profiler", "SPUSBDataType"], 30)
+    if OS == "Darwin": return run(["system_profiler", "SPUSBDataType"], 30) + run(["system_profiler", "SPUSBHostDataType"], 30)   # macOS 26 renamed it
     if OS == "Linux": return run(["lsusb"])
     return ps_run("Get-PnpDevice -Class Printer,USB -PresentOnly | ForEach-Object { $_.FriendlyName }")[1]
 
 # ------------------------------------------------------------------ fixes
+RUN = []   # backups made in this run, oldest first
 def backup_queue(q):
     """Saves everything needed to put the queue back exactly. Returns the backup path."""
     os.makedirs(SAVE, exist_ok=True)
@@ -337,42 +352,62 @@ def backup_queue(q):
         if not okk: return None
         b["windows"] = json.loads(out)
     else:
+        for old in RUN:      # already changed once in this run: the first copy is the one worth putting back
+            with open(old, encoding="utf-8") as f:
+                if json.load(f)["name"] == q["name"]: return old
         ppd = f"/etc/cups/ppd/{q['name']}.ppd"
         if os.path.isfile(ppd):
-            dst = os.path.join(SAVE, f"{q['name']}.ppd")
+            dst = os.path.join(SAVE, f"{q['name']}-{int(time.time())}.ppd")
             try: shutil.copyfile(ppd, dst); b["ppd"] = dst
             except OSError: return None
+        elif not is_driverless(q): b["raw"] = True
         b["options"] = run(["lpoptions", "-p", q["name"], "-l"])
     path = os.path.join(SAVE, f"queue-{re.sub(r'[^A-Za-z0-9_.-]', '_', q['name'])}-{int(time.time())}.json")
     with open(path, "w", encoding="utf-8") as f: json.dump(b, f, indent=1)
-    with open(os.path.join(SAVE, "last-readd.json"), "w", encoding="utf-8") as f: json.dump({"backup": path}, f)
+    RUN.append(path)
+    with open(os.path.join(SAVE, "last-readd.json"), "w", encoding="utf-8") as f: json.dump({"backup": path, "all": RUN}, f)
     return path
 
 def readd_driverless(q, ipp_url):
-    bk = backup_queue(q)
+    try: bk = backup_queue(q)
+    except (OSError, ValueError): bk = None        # full or read-only stick: no backup, no change
     if not bk: say("  couldn't save the old printer settings, so it was NOT re-added."); return False
     say(f"  old printer settings saved to {bk} (Undo puts them back)")
     if OS == "Windows":
         okk = ps_run(PS_FIX["readd"], {"UNB_PRINTER": q["name"], "UNB_URL": ipp_url.replace("ipp://", "http://", 1)}, 120)[0]
+        if okk and q.get("default"): ps_run(PS_FIX["default"], {"UNB_PRINTER": q["name"]})
     else:
         okk = ok_run(["lpadmin", "-p", q["name"], "-E", "-v", ipp_url, "-m", "everywhere"], 90)
         if okk and q.get("default"): ok_run(["lpadmin", "-d", q["name"]])
     if okk: fixed(f"re-added '{q['name']}' driverless at {ipp_url}")
-    else: say("  re-adding failed (it needs administrator rights). Nothing was removed on Mac/Linux; on Windows run Undo.")
+    else: say("  re-adding failed (it needs administrator rights). The old printer was left in place.")
     return okk
 
 def undo():
-    try: bk = json.load(open(os.path.join(SAVE, "last-readd.json")))["backup"]; b = json.load(open(bk))
+    try:
+        with open(os.path.join(SAVE, "last-readd.json"), encoding="utf-8") as f: j = json.load(f)
+        bks = []
+        for p in j.get("all") or [j["backup"]]:
+            with open(p, encoding="utf-8") as f: bks.append((p, json.load(f)))
     except Exception: say("Nothing to undo: the printer doctor hasn't re-added a printer from this stick."); return 1
+    bad = [bk for bk, b in reversed(bks) if undo_one(bk, b)]
+    if not bad: os.remove(os.path.join(SAVE, "last-readd.json"))
+    return 1 if bad else 0
+
+def undo_one(bk, b):
+    if b.get("os", OS) != OS: say(f"Printer '{b['name']}' was changed on another computer. Run Undo there."); return 1
     say(f"Putting back printer '{b['name']}' as it was ({time.ctime(b['time'])}).")
-    if OS == "Windows": okk = ps_run(PS_FIX["restore"], {"UNB_BACKUP": json.dumps(b["windows"])}, 120)[0]
+    if OS == "Windows":
+        okk = ps_run(PS_FIX["restore"], {"UNB_BACKUP": json.dumps(b["windows"])}, 120)[0]
+        if okk and b.get("default"): ps_run(PS_FIX["default"], {"UNB_PRINTER": b["name"]})
+    elif b.get("ppd") and not os.path.isfile(b["ppd"]): okk = False      # its saved driver file is gone
     else:
         cmd = ["lpadmin", "-p", b["name"], "-E", "-v", b["uri"]]
-        cmd += ["-P", b["ppd"]] if b.get("ppd") and os.path.isfile(b["ppd"]) else ["-m", "everywhere"] if not b.get("ppd") else []
+        cmd += ["-P", b["ppd"]] if b.get("ppd") else ["-m", "raw"] if b.get("raw") else ["-m", "everywhere"]
         okk = ok_run(cmd, 90)
         if okk and b.get("default"): ok_run(["lpadmin", "-d", b["name"]])
     say("Done: the old printer is back." if okk else "Couldn't put it back (needs administrator rights). The saved settings are in " + bk)
-    if okk: keep_log("UNDO restored " + b["name"]); os.remove(os.path.join(SAVE, "last-readd.json"))
+    if okk: keep_log("UNDO restored " + b["name"])
     return 0 if okk else 1
 
 def test_pdf():
@@ -393,7 +428,16 @@ def test_pdf():
 def chain(fix):
     problems = 0; changed = False
     say("[1/6] Does this computer know the printer?")
-    if OS == "Windows": qs, wst = win_state(); default = wst.get("Default")
+    if OS == "Windows":
+        qs, wst = win_state(); default = wst.get("Default")
+        if not wst: say("  Windows didn't answer (PowerShell is blocked or too slow), so the printers could NOT be checked."); return False
+        if wst.get("Spooler") and wst["Spooler"].lower() != "running":      # with it stopped Windows lists no printers at all
+            say(f"  BROKEN: the Windows print service (Spooler) is {wst['Spooler'].lower()}, so nothing can print.")
+            if fix:
+                ps_run(PS_FIX["start"], t=90)
+                if (win_state()[1].get("Spooler") or "").lower() == "running": fixed("started the print service"); return None
+                say("  It wouldn't start. If someone switched it off on purpose (some companies do, for security), ask them; otherwise run Unbrick as administrator.")
+            return False
     else:
         if not shutil.which("lpstat"): say("  BROKEN: no printing system (CUPS) is installed here."); return False
         if not cups_running():
@@ -414,9 +458,10 @@ def chain(fix):
         return False
     for q in real: say(f"  - {q['name']}{'  (default)' if q.get('default') else ''}")
     if not default:
-        say("  PROBLEM no default printer is set, so the Print button may not know where to send pages."); problems += 1
+        say("  NOTE no default printer is set, so apps may ask which printer to use.")
         how("apps send to the 'default' printer unless you pick one in the print window.")
-        if fix and len(real) >= 1:
+        if fix and len(real) > 1: say("  There is more than one printer, so Unbrick doesn't guess: choose the default in the printer settings.")
+        elif fix:
             pick = real[0]["name"]
             okk = ps_run(PS_FIX["default"], {"UNB_PRINTER": pick})[0] if OS == "Windows" else ok_run(["lpadmin", "-d", pick])
             if okk: fixed(f"made '{pick}' the default printer"); changed = True
@@ -431,9 +476,10 @@ def chain(fix):
         say("[2/6] Can the computer reach it?")
         at = None; addr = None
         if q["kind"] == "usb":
-            usb = usb_devices(); words = [w for w in re.findall(r"[A-Za-z]{3,}", q["model"] + " " + urllib.parse.unquote(q.get("uri", ""))) if w.lower() not in ("usb", "series", "serial", "printer", "ippusb", "local", "tcp", "uuid", "ipp")]
-            if words and not any(w.lower() in usb.lower() for w in words[:3]):
-                say("  PROBLEM it's a USB printer and it isn't plugged in or switched on (not in the list of USB devices)."); problems += 1
+            usb = usb_devices(); words = [w for w in re.findall(r"[A-Za-z]{2,}", q["model"] + " " + urllib.parse.unquote(q.get("uri", ""))) if w.lower() not in ("usb", "series", "serial", "printer", "ippusb", "local", "tcp", "uuid", "ipp", "driverless", "everywhere", "cups", "foomatic", "ppd", "pcl", "ps", "for", "of", "the")]
+            if not usb.strip(): words = []; say("  (couldn't read the list of USB devices, so this isn't proof it's plugged in)")
+            if words and not any(w.lower() in usb.lower() for w in words[:5]):
+                say("  PROBLEM it's a USB printer and it doesn't seem to be plugged in or switched on (not in the list of USB devices)."); problems += 1
                 how("a USB printer shows up in the computer's USB device list as soon as it's switched on and its cable is in.")
                 say("  Switch it on, check both ends of the cable, try another USB port (not a hub)."); continue
             say("  ok: connected by USB" + (" (seen on the USB bus)" if words else ""))
@@ -454,15 +500,20 @@ def chain(fix):
                 how("the queue remembers a number (IP address) for the printer; routers hand out new numbers after a restart, so the printer may now live elsewhere.")
                 found = found if found is not None else browse_mdns()
                 f = match_discovered(q, found)
-                if f and (f["ip"] or f["host"]) != addr:
+                same = {x["ip"] or x["host"] for x in found if match_discovered(q, [x])}
+                sure = bool(f and q.get("uuid") and f["uuid"] and f["uuid"] in q["uuid"])
+                if f and not sure and len(same) > 1:
+                    say(f"  {len(same)} printers like this one answer on the network ({', '.join(sorted(same)[:10])}), so Unbrick won't guess which is yours. Check the address on the printer's screen and add it by hand.")
+                elif f and (f["ip"] or f["host"]) != addr:
                     new = f["ip"] or f["host"]; url = f"ipp://{new}:{f['port']}/{f['rp'] or 'ipp/print'}"
                     say(f"  FOUND it: the printer changed its address, it's now at {new} (the classic cause).")
+                    if not sure: say("  (Matched by its name. If someone near you has the same model, check the address on your printer's own screen first.)")
                     say("  Lasting fix: reserve its address in the router (\"DHCP reservation\"), so it can't move again.")
                     if fix and readd_driverless(q, url): changed = True
                     elif not fix: say("  Fix re-adds it at the new address (driverless), saving the old settings first.")
                 else:
                     say("  Switch it on and check its screen for its network address; if it's on Wi-Fi, check it's joined.")
-                    if found: say("  Printers that answered on the network: " + ", ".join(f"{x['name']} ({x['ip'] or x['host']})" for x in found))
+                    if found: say("  Printers that answered on the network: " + ", ".join(f"{x['name']} ({x['ip'] or x['host']})" for x in found[:10]) + (f" and {len(found) - 10} more" if len(found) > 10 else ""))
                 continue
         else: say(f"  connected through '{q.get('uri', '?')}', which this check can't test directly")
 
@@ -480,36 +531,47 @@ def chain(fix):
         say("[4/6] The print queue")
         if OS == "Windows":
             jobs = q.get("jobs") or []
-            stuck = [j for j in jobs if re.search(r"error|blocked|paused|deleting", j.get("Status") or "", re.I) or age_s(j.get("Submitted")) > STUCK_MIN * 60]
-            paused = not q["enabled"]
-            spool_bad = (wst.get("Spooler") or "").lower() != "running" or (wst.get("OldSpoolFiles") or 0) > 0 and not jobs
+            stuck = [j for j in jobs if re.search(r"error|blocked|deleting", j.get("Status") or "", re.I)
+                     or age_s(j.get("Submitted")) > STUCK_MIN * 60 and not re.search(r"paused|printing", j.get("Status") or "", re.I)]    # paused = someone holds it on purpose
+            paused = "paused" in q["status"].lower()
+            if not q["enabled"] and not paused: say(f"  PROBLEM Windows marks this printer '{q['status']}': check that it's on, connected and shows no error."); problems += 1
+            spool_bad = (wst.get("OldSpoolFiles") or 0) > 0 and not any(x.get("jobs") for x in qs)    # never while any printer still has jobs: those files are the jobs
             jl = [(j.get("Id"), j.get("Doc")) for j in stuck]
         else:
             jobs = [j for j in cups_jobs() if j[1] == q["name"]]
             stuck = [j for j in jobs if j[2] > STUCK_MIN * 60]; paused = not q["enabled"] or not q["accepting"]; spool_bad = False
             jl = [(j[0], j[3]) for j in stuck]
+        if stuck and ((at or {}).get("printer-state") or [0])[0] == 4 and not paused and not (OS == "Windows" and any(re.search("error|blocked", j.get("Status") or "", re.I) for j in stuck)):
+            say(f"  ok: the printer is printing right now, so its {len(stuck)} older job(s) are left alone"); stuck = []; jl = []
         if paused:
             say(f"  PROBLEM the queue is {'paused' if not q['enabled'] else 'refusing new jobs'}" + (f": {q.get('why') or q.get('status')}" if q.get("why") or q.get("status") else "")); problems += 1
             how("after an error (paper out, printer off) the computer pauses the queue and waits for someone to resume it, even once the printer is fine.")
         if stuck:
             say(f"  PROBLEM {len(stuck)} job(s) stuck for more than {STUCK_MIN} minutes block everything behind them:"); problems += 1
             for jid, desc in jl[:10]: say(f"    job {jid}: {desc}")
+            if len(jl) > 10: say(f"    and {len(jl) - 10} more")
         if spool_bad:
             say(f"  PROBLEM the print service (Spooler) is {wst.get('Spooler') or 'not running'}" + (" with leftover files stuck in its folder" if wst.get("OldSpoolFiles") else "")); problems += 1
-        if not (paused or stuck or spool_bad): say(f"  ok: queue running, {len(jobs)} job(s) waiting")
-        if fix and (paused or stuck or spool_bad):
+        if not (paused or stuck or spool_bad) and (OS != "Windows" or q["enabled"]): say(f"  ok: queue running, {len(jobs)} job(s) waiting")
+        if fix and q.get("shared") and (paused or stuck or spool_bad): say("  This printer is shared by another computer, so its queue has to be fixed there.")
+        elif fix and (paused or stuck or spool_bad):
             if stuck:
                 rec = os.path.join(SAVE, "cleared-jobs.txt"); os.makedirs(SAVE, exist_ok=True)
                 with open(rec, "a", encoding="utf-8") as f:
                     for jid, desc in jl: f.write(f"{time.strftime('%Y-%m-%d %H:%M')}  {q['name']}  job {jid}: {desc}\n")
                 say(f"  names of the cleared jobs saved in {rec} (print them again from the app)")
-                okk = ps_run(PS_FIX["clear"], {"UNB_PRINTER": q["name"]})[0] if OS == "Windows" else all(ok_run(["cancel", f"{q['name']}-{j}"]) for j, _ in jl)
+                okk = ps_run(PS_FIX["clear"], {"UNB_PRINTER": q["name"], "UNB_JOBS": ",".join(str(j) for j, _ in jl)})[0] if OS == "Windows" else all(ok_run(["cancel", f"{q['name']}-{j}"]) for j, _ in jl)
                 if okk: fixed(f"cleared {len(stuck)} stuck job(s)"); changed = True
+                else: say("  couldn't clear them all (jobs of other people need administrator rights)")
             if spool_bad and OS == "Windows":
                 if ps_run(PS_FIX["spooler"], t=90)[0]: fixed("restarted the print service and removed its stuck files"); changed = True
             if paused:
                 okk = ps_run(PS_FIX["resume"], {"UNB_PRINTER": q["name"]})[0] if OS == "Windows" else (ok_run(["cupsenable", q["name"]]) and ok_run(["cupsaccept", q["name"]]))
-                if okk: fixed(f"resumed the queue '{q['name']}'"); changed = True
+                if okk:   # some printers pause again at once: look before saying it's fixed
+                    now = next((x for x in (win_state()[0] if OS == "Windows" else cups_queues()[0]) if x["name"] == q["name"]), None)
+                    okk = bool(now and (now["enabled"] and now["accepting"] if OS != "Windows" else "paused" not in now["status"].lower()))
+                    if not okk: say("  resumed it, but it paused again straight away: the cause is still there (see step 3 and the printer's screen)")
+                    else: fixed(f"resumed the queue '{q['name']}'"); changed = True
                 else: say("  couldn't resume it (needs administrator rights)")
 
         say("[5/6] The driver")
@@ -541,19 +603,21 @@ def chain(fix):
             gone = False
             for _ in range(12):
                 time.sleep(5)
-                left = (len([j for j in (win_state()[0]) if j["name"] == q["name"] and j.get("jobs")]) if OS == "Windows"
+                left = (len([j for j in (win_state()[0] or [dict(q, jobs=[1])]) if j["name"] == q["name"] and j.get("jobs")]) if OS == "Windows"
                         else len([j for j in cups_jobs() if j[1] == q["name"]]))
                 if not left: gone = True; break
             say("  ok: the page went to the printer. Check that it came out." if gone else
                 "  PROBLEM the page is still waiting in the queue: the printer isn't taking it (see step 3 and its screen).")
-            if not gone: problems += 1
+            if gone: TESTED.append(q["name"])
+            else: problems += 1
     if changed: return None
     return problems == 0
 
+TESTED = []   # queues whose test page left this computer
 def age_s(iso):
     try:
         from datetime import datetime
-        return time.time() - datetime.fromisoformat(re.sub(r"(\.\d{6})\d*", r"\1", iso)).timestamp()
+        return time.time() - datetime.fromisoformat(re.sub(r"(\.\d{6})\d*", r"\1", iso).replace("Z", "+00:00")).timestamp()
     except Exception: return 0
 
 def main():
@@ -562,7 +626,7 @@ def main():
     say("Check only explains; Fix also resumes queues, clears stuck jobs (names saved), restarts the print service and prints a test page." if MODE != "auto" else "")
     for attempt in range(3):
         r = chain(fix=(MODE == "auto"))
-        if r is True: say(""); say("Printing works from this computer." + (" (Fixed on the way.)" if attempt else "")); return 0
+        if r is True: say(""); say(("The test page went through. If it came out on paper, printing works." if MODE == "auto" and TESTED else "No broken link found from this computer. That isn't proof until a page comes out: print something small.") + (" (Fixed on the way.)" if attempt else "")); return 0
         if r is False: say(""); say("Stopped at the broken link above; that's the thing to fix."); return 1
         say(""); say("Testing the chain again after those fixes...")
     say("Still not right after the safe fixes. The steps above say what's left (usually something at the printer itself)."); return 1

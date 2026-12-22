@@ -1,8 +1,8 @@
 # No Wi-Fi or internet on Windows
 
-keywords: no wifi wi-fi internet not working no internet connection can't connect wireless network missing dns limited connectivity ethernet
+keywords: no wifi wi-fi internet not working no internet connection can't connect wireless network missing dns limited connectivity ethernet slow internet keeps dropping disconnecting phone hotspot
 os: Windows
-tool: network (Network)
+tool: network, netdrivers
 
 ## Symptoms
 - 'No internet' globe icon
@@ -21,7 +21,8 @@ tool: network (Network)
 5. Turn off any VPN or third-party firewall temporarily.
 
 ## Unbrick tool
-Run: network (Network)
+- More tools > Internet doctor
+- More tools > No internet after reinstall (Windows only)
 
 ## When to stop and get a pro
 - The adapter is missing from Device Manager even after a driver install: hardware fault.

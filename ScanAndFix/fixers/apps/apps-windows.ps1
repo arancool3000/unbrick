@@ -304,6 +304,12 @@ function UndoRun([string]$id) {
   $nums = @(1..$lines.Count); [array]::Reverse($lines); [array]::Reverse($nums)
   $progFile = Join-Path $dir 'undo.progress'
   $done = @{}; try { foreach ($x in [IO.File]::ReadAllLines($progFile)) { $done[$x] = 1 } } catch {}
+  # a browser that is open would write its own settings over the ones put back
+  $open = @(); $all = $lines -join "`n"
+  foreach ($b in @(@('Google/Chrome/User Data', 'chrome'), @('Microsoft/Edge/User Data', 'msedge'), @('Brave-Browser/User Data', 'brave'), @('Mozilla/Firefox', 'firefox'))) {
+    if ($all -match ('MOVED\t[^\n\t]*' + [regex]::Escape($b[0])) -and (Get-Process -Name $b[1] -ErrorAction SilentlyContinue)) { $open += $b[1] }
+  }
+  if ($open.Count) { Line "  WARNING: undo: close this browser first (all its windows), then run undo again: $($open -join ', '). Nothing was changed."; return 2 }
   # services that must be stopped while their folders are put back
   $text = $lines -join "`n"
   $stop = @()
@@ -511,20 +517,20 @@ $PolicyRoots = @(
   @{ Name = 'Chromium'; Rel = 'SOFTWARE\Policies\Chromium' },
   @{ Name = 'Firefox';  Rel = 'SOFTWARE\Policies\Mozilla\Firefox' }
 )
-$KnownSearch = '(^|\.)(google\.[a-z.]{2,8}|bing\.com|duckduckgo\.com|yahoo\.com|yahoo\.co\.jp|ecosia\.org|startpage\.com|brave\.com|qwant\.com|yandex\.[a-z.]{2,8}|ya\.ru|baidu\.com|naver\.com|seznam\.cz|kagi\.com|msn\.com|microsoft\.com|mozilla\.org|wikipedia\.org)$'
 function HostOf([string]$u) { if ($u -match '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^@/]*@)?([^/:?#]+)') { return $Matches[1].ToLower() }; return '' }
+# well-known search hijackers: only these (or a hijacker's tracking code) are proof; the rest may be the person's own choice
+$Hijacker = 'searchmine|search-?baron|searchmarquis|mysearchdial|mysearch\d|yessearch|websearches|nationzoom|qvo6|delta-search|delta-homes|babylon\.com|conduit\.com|snap\.do|chromesearch|weknow\.ac|sweet-page|omiga-plus|istartsurf|trovi\.com|trovigo|mystartsearch|(^|\.)v9\.com|awesomehp|hohosearch|oursurfing|safefinder|searchpulse'
 function PageBad([string]$u) {
   if (-not $u -or $u -match '^(about:|chrome://|edge://|file:)') { return $false }
   $h = HostOf $u; if (-not $h) { return $false }
   if ($u -match '(hspart=|[?&]fr=yhs|/yhs/|[?&]ptag=|[?&]affid=)') { return $true }
-  if ($h -match $KnownSearch) { return $false }
-  return ($h -match '(search|srch|query|find|seek|results)')
+  return ($h -match $Hijacker)
 }
 function SearchBad([string]$u) {
   if (-not $u -or $u -match '^\{google:baseURL\}') { return $false }
   $h = HostOf $u; if (-not $h) { return $false }
   if ($u -match '(hspart=|[?&]fr=yhs|/yhs/|[?&]ptag=|[?&]affid=)') { return $true }
-  return ($h -notmatch $KnownSearch)
+  return ($h -match $Hijacker)
 }
 
 function PolicyProblems([string]$key, [string]$browser) {   # returns @(@{What; Kind; Name})  Kind: subkey | value
@@ -573,6 +579,10 @@ Area 'browsers' {
     foreach ($pr in $PolicyRoots) {
       $key = $r.Key + $pr.Rel
       $probs = @(PolicyProblems $key $pr.Name)
+      if (-not $IsManaged -and -not (Forced 'browsers')) {   # forced extensions and proxies: parental controls, antivirus, schools and work do this too
+        $aside = @($probs | Where-Object { $_.What -like 'forces*' }); $probs = @($probs | Where-Object { $_.What -notlike 'forces*' })
+        if ($aside.Count) { Ok 'browsers' "$($pr.Name) policy ($($r.Who)): $(($aside | ForEach-Object { $_.What } | Select-Object -Unique) -join '; '). Normal for work, school, parental controls or an antivirus, so it was left alone. If it is none of those, run the virus scan." }
+      }
       if (-not $probs.Count) { continue }
       $what = ($probs | ForEach-Object { $_.What } | Select-Object -Unique) -join '; '
       if ($IsManaged) { Ok 'browsers' "$($pr.Name) policy ($($r.Who)): $what (this PC is managed by an organisation, so it was left alone)"; continue }
@@ -585,7 +595,7 @@ Area 'browsers' {
         if ($p.Kind -eq 'subkey') { Remove-Item -LiteralPath "$key\$($p.Name)" -Recurse -Force -ErrorAction SilentlyContinue }
         else { Remove-ItemProperty -LiteralPath $key -Name $p.Name -ErrorAction SilentlyContinue }
       }
-      if (@(PolicyProblems $key $pr.Name).Count -eq 0) { $polFixed++; Fixed 'browsers' "$($pr.Name) policy lock removed (saved; undo puts it back). Restart $($pr.Name) to see it." }
+      if (@(PolicyProblems $key $pr.Name | Where-Object { $_.What -notlike 'forces*' -or (Forced 'browsers') }).Count -eq 0) { $polFixed++; Fixed 'browsers' "$($pr.Name) policy lock removed (saved; undo puts it back). Restart $($pr.Name) to see it." }
       else { Warn 'browsers' "$($pr.Name) policy came back at once. Run the virus scan; something keeps re-creating it." }
     }
   }
@@ -595,11 +605,8 @@ Area 'browsers' {
       if (-not (Test-Path -LiteralPath $pol)) { continue }
       $txt = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($pol))
       if ($txt -match 'Policies\\(Google\\Chrome|Microsoft\\Edge|Mozilla\\Firefox|BraveSoftware)') {
-        Found 'browsers' 'a local Group Policy file puts the browser lock back after every restart'
-        if ((MayFix 'browsers' 'Move that Group Policy file to Quarantine?') -and (NeedRun 'browsers')) {
-          if (QMove $pol) { Native "$env:SystemRoot\System32\gpupdate.exe" @('/force') 180 | Out-Null; Fixed 'browsers' 'local Group Policy file moved to Quarantine (undo puts it back)' }
-          else { Warn 'browsers' 'the Group Policy file could not be moved.' }
-        }
+        # that one file holds every local policy on the PC, also ones set on purpose, so it is never moved
+        Warn 'browsers' 'a local Group Policy may put the browser lock back after a restart. If it does, press Win+R, type gpedit.msc and look under Administrative Templates for the browser''s name.'
       }
     }
   }
@@ -626,7 +633,7 @@ Area 'browsers' {
 # ---------------------------------------------------------------- proxy (Windows settings and WinHTTP)
 
 Area 'proxy' {
-  $bad = @(); $alive = @()
+  $bad = @(); $alive = @(); $away = @()
   foreach ($u in (UserHives)) {
     $key = "$($u.Key)\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     $v = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
@@ -641,11 +648,12 @@ Area 'proxy' {
           if ($c) { $who = ' by ' + (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).ProcessName }
         }
         $alive += "$first$who"
+      } elseif ($hp[0] -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first
       } else { $bad += @{ Key = $key; Name = 'ProxyEnable'; Value = 0; What = "proxy $first doesn't answer" } }
     }
     if ($v.AutoConfigURL) {
       $h = HostOf ([string]$v.AutoConfigURL)
-      if ((-not $IsManaged -and $h -notmatch '^(127\.|localhost|wpad)') -or (Forced 'proxy')) { $bad += @{ Key = $key; Name = 'AutoConfigURL'; Value = $null; What = "a proxy script from $h" } }
+      if (Forced 'proxy') { $bad += @{ Key = $key; Name = 'AutoConfigURL'; Value = $null; What = "a proxy script from $h" } }
       else { $alive += "script from $h" }
     }
   }
@@ -662,10 +670,14 @@ Area 'proxy' {
   }
   if ($whServer) {
     $first = ($whServer -split ';')[0] -replace '^[a-z]+=', ''; $hp = $first -split ':'; $port = 80; if ($hp.Count -gt 1) { $port = [int]$hp[-1] }
-    if (-not (TcpOpen $hp[0] $port) -or (Forced 'proxy')) { $bad += @{ WinHttp = $true; What = "system (WinHTTP) proxy $first doesn't answer" } } else { $alive += "WinHTTP $first" }
+    $up = TcpOpen $hp[0] $port
+    if (-not $up -and $hp[0] -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first }
+    elseif (-not $up -or (Forced 'proxy')) { $bad += @{ WinHttp = $true; What = "system (WinHTTP) proxy $first doesn't answer" } } else { $alive += "WinHTTP $first" }
   }
+  if ($away.Count) { Warn 'proxy' "a proxy is set that can't be reached from here ($(($away | Select-Object -Unique) -join ', ')). It was left alone, because work and school proxies only answer on their own network or VPN. If it isn't yours, switch it off in Settings > Network & internet > Proxy." }
   if (-not $bad.Count) {
-    if ($alive.Count) { Ok 'proxy' "a proxy is set ($(($alive | Select-Object -Unique) -join ', ')) and it answers. If you didn't set one, run again with -Force proxy." }
+    if ($away.Count) { return }
+    if ($alive.Count) { Ok 'proxy' "a proxy is set ($(($alive | Select-Object -Unique) -join ', ')). Normal for work, school, a VPN or an ad blocker. If it is none of those, switch it off in Settings > Network & internet > Proxy." }
     else { Ok 'proxy' 'no proxy set; connections go straight out' }
     return
   }
@@ -792,7 +804,7 @@ Area 'office' {
   }
   if (-not $worst.Count -and -not (Forced 'office')) { Ok 'office' 'Office apps are not crashing'; return }
   foreach ($a in $worst) { Found 'office' "$a crashed $($crash[$a].Count) times in the last 2 weeks (faulting part: $(FaultModule $crash[$a][0]))" }
-  if (-not (MayFix 'office' 'Repair Office (switch off a crashing add-in, rebuild the Outlook mail cache, run Office Quick Repair)?')) { return }
+  if (-not (MayFix 'office' 'Repair Office (switch off a crashing add-in, run Office Quick Repair)?')) { return }
   if (-not (NeedRun 'office')) { return }
   $done = @()
   # 1. a crashing add-in -> switch it off (LoadBehavior 2), saved for undo
@@ -816,7 +828,8 @@ Area 'office' {
     }
   }
   # 2. Outlook: rebuild the offline mail cache (.ost; mail stays on the server). .pst files are never touched.
-  if (($worst -contains 'OUTLOOK.EXE') -or (Forced 'office')) {
+  # Only when asked for: with IMAP accounts the same file also holds contacts and calendars that exist on this computer only.
+  if (Forced 'office') {
     if (Get-Process -Name OUTLOOK -ErrorAction SilentlyContinue) { Warn 'office' 'Outlook is open, so its mail cache was not rebuilt. Close Outlook and run this again.' }
     else {
       foreach ($h in $script:Homes) {
@@ -977,6 +990,7 @@ Area 'wifi' {
     if (Online) { Ok 'wifi' 'Wi-Fi connected and online' } else { Ok 'wifi' 'Wi-Fi connected (no internet behind it right now; check the router)' }
     return
   }
+  if ((Online) -and -not (Forced 'wifi')) { Ok 'wifi' 'Wi-Fi is not connected, but this computer is online another way'; return }
   # disconnected: is a saved network in range?  Profiles are exported first (encrypted, never as plain text)
   $tmp = Join-Path $env:TEMP "unbrick-wlan-$Stamp"; New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   Native $netsh @('wlan', 'export', 'profile', "folder=$tmp") | Out-Null
@@ -1088,7 +1102,7 @@ Area 'iconcache' {
 
 # ---------------------------------------------------------------- slow start-up: measured, ranked, switched off reversibly
 
-$KeepStartup = 'SecurityHealth|Windows ?Defender|MsMpEng|Realtek|RtkAud|Waves|MaxxAudio|Synaptics|ETD|Elan|Alps|igfx|Intel|NVIDIA|AMD|Radeon|OneDrive|Dropbox|Google ?Drive|iCloud|1Password|Bitwarden|LastPass|KeePass|VPN|WireGuard|Tailscale|Backup|Unbrick|Avast|AVG|Norton|McAfee|Kaspersky|ESET|Bitdefender|Malwarebytes|Sophos|Trend|Webroot|Logitech|Logi|Razer|Corsair|Wacom|Bluetooth|Touchpad|Pen'
+$KeepStartup = 'SecurityHealth|Windows ?Defender|MsMpEng|Realtek|RtkAud|Waves|MaxxAudio|Synaptics|ETD|Elan|Alps|igfx|Intel|NVIDIA|AMD|Radeon|OneDrive|Dropbox|Google ?Drive|iCloud|1Password|Bitwarden|LastPass|KeePass|VPN|WireGuard|Tailscale|Backup|Unbrick|Avast|AVG|Norton|McAfee|Kaspersky|ESET|Bitdefender|Malwarebytes|Sophos|Trend|Webroot|Logitech|Logi|Razer|Corsair|Wacom|Bluetooth|Touchpad|Pen|Qustodio|NetNanny|Net Nanny|Covenant|Securly|GoGuardian|Lightspeed|SmoothWall|Family|AdGuard|TeamViewer|AnyDesk|RustDesk|Splashtop|ScreenConnect|AutoHotkey|\.(bat|cmd|ps1|vbs|ahk|py)\b'
 
 Area 'startup' {
   $perf = 'Microsoft-Windows-Diagnostics-Performance/Operational'
@@ -1148,6 +1162,7 @@ Area 'startup' {
   $ranked = @($entries | Sort-Object Score -Descending)
   if (-not $ranked.Count) { Ok 'startup' 'no start-up programs'; return }
   Line ('  start-up took about {0}s (average of the last starts). Heaviest start-up programs (measured): {1}' -f $(if ($avgBoot) { $avgBoot } else { '?' }), (($ranked | Select-Object -First 5 | ForEach-Object { '{0} (delay {1:N1}s, CPU {2}%, disk {3} MB)' -f $_.Name, ($_.DelayMs / 1000), $_.Cpu, $_.IoMB }) -join ', '))
+  if ($IsManaged -and -not (Forced 'startup')) { Ok 'startup' 'this PC is managed by an organisation, so its start-up programs were left alone'; return }
   $slow = $avgBoot -ge 90 -or (Forced 'startup')
   $heavy = @($ranked | Where-Object { ($_.Name + ' ' + $_.Exe) -notmatch $KeepStartup -and $_.Exe -notmatch '\\Windows\\' -and ($_.DelayMs -ge 3000 -or $_.Cpu -ge 5) } | Select-Object -First 3)
   if (-not $slow -or -not $heavy.Count) { Ok 'startup' $(if ($slow) { 'start-up is slow, but nothing safe to switch off stands out; see the list above' } else { "start-up time is normal ($avgBoot s)" }); return }
@@ -1199,7 +1214,8 @@ Area 'clock' {
     try { Set-Date -Date $net.ToLocalTime() -ErrorAction Stop | Out-Null } catch { Detail "set-date: $($_.Exception.Message)" }
     $net = InternetUtc
   }
-  if (-not $net -or [Math]::Abs(((Get-Date).ToUniversalTime() - $net).TotalSeconds) -lt 120) { Fixed 'clock' "automatic time on, clock correct (time zone $tz; if the hour is wrong, pick your zone in Settings > Time & language)" }
+  if (-not $net) { Warn 'clock' "the clock couldn't be compared because this PC is offline. Check it once you're online." }
+  elseif ([Math]::Abs(((Get-Date).ToUniversalTime() - $net).TotalSeconds) -lt 120) { Fixed 'clock' "automatic time on, clock correct (time zone $tz; if the hour is wrong, pick your zone in Settings > Time & language)" }
   else { Warn 'clock' 'the clock could not be corrected. If it resets after every power-off, the small battery on the main board is flat.' }
 }
 

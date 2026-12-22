@@ -121,6 +121,7 @@ class ClientTests(unittest.TestCase):
         os.environ["UNBRICK_STICK"] = self.stick
         community.PUBLIC_KEYS[:] = [PUB]
         community.DEFAULT_MIRRORS[:] = []
+        community.DEFAULT_SERVER = ""   # a test must never reach the live community server
 
     def tearDown(self):
         shutil.rmtree(self.stick, ignore_errors=True)

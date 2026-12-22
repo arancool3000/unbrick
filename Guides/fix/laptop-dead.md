@@ -2,7 +2,7 @@
 
 keywords: dead laptop won't turn on no power no lights black screen nothing happens power button bring back to life revive macbook dell hp lenovo surface
 os: Both
-tool: nopower (Laptop won't turn on), revive (Back from the dead)
+tool: nopower, revive
 
 ## Symptoms
 - Pressing power does nothing
@@ -17,10 +17,11 @@ tool: nopower (Laptop won't turn on), revive (Back from the dead)
 1. Unplug everything except the charger.
 2. Do the power reset for your maker: run 'Laptop won't turn on' in Unbrick on another computer and type the maker.
 3. Try another charger of the same type and power.
-4. If it lights up but won't start: start it from the Unbrick stick and press Fix on 'Back from the dead'.
+4. If it lights up but won't start: start it from the Unbrick stick, which checks the disk and start-up files. This can't help if there are no lights at all.
 
 ## Unbrick tool
-Run: nopower (Laptop won't turn on), revive (Back from the dead)
+- More tools > Laptop won't turn on
+- More tools > Back from the dead
 
 ## When to stop and get a pro
 - Nothing works: the battery, charging socket or main board has failed. The files are usually still safe on the disk.

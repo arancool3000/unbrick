@@ -9,6 +9,12 @@ nothing to undo; a restart only drops connections for a few seconds.
 import re
 from doctorkit import *
 
+UNCHECKED = []
+def unchecked(s): UNCHECKED.append(s); say(f"  Couldn't check: {s}")   # never counts as "all good"
+def finish():
+    if UNCHECKED and not PROBLEMS: say(""); say("Summary: some checks couldn't run, so this isn't an all-clear.")
+    else: summary()
+
 def mac():
     say("[1/3] Bluetooth radio")
     how("we read System Information's Bluetooth page (system_profiler SPBluetoothDataType).")
@@ -39,21 +45,31 @@ def mac():
 def win():
     say("[1/3] Bluetooth adapter and devices")
     how("we list the Bluetooth devices Windows knows (Get-PnpDevice -Class Bluetooth).")
-    devs = ps_json("Get-PnpDevice -Class Bluetooth | Select-Object FriendlyName,Status")
-    if not devs: problem("no Bluetooth adapter found", "switch it on (Wi-Fi/airplane key), or install its driver (Missing drivers tool).")
+    devs = ps_json("Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Select-Object FriendlyName,Status"); s = ps_json("Get-Service bthserv | Select-Object Status")
+    if not devs and not s: unchecked("Windows didn't answer about Bluetooth")
+    elif not devs: problem("no Bluetooth adapter found", "switch it on (Wi-Fi/airplane key), or install its driver (Missing drivers tool).")
+    for d in devs[:10]: say(f"  {d.get('FriendlyName')}: {d.get('Status')}")
+    if len(devs) > 10: say(f"  and {len(devs) - 10} more")
     for d in devs:
-        say(f"  {d.get('FriendlyName')}: {d.get('Status')}")
         if d.get("Status") == "Error": problem(f"{d.get('FriendlyName')} has a driver error", "update or reinstall its driver in Device Manager.")
     say("[3/3] Bluetooth service")
-    s = ps_json("Get-Service bthserv | Select-Object Status")
-    if s and str(s[0].get("Status")) not in ("4", "Running"): problem("the Bluetooth Support Service is stopped", "Fix starts it.")
+    if not s: say("  Windows didn't say whether it is running.")
+    elif str(s[0].get("Status")) not in ("4", "Running"):
+        if devs: problem("the Bluetooth Support Service is stopped", "Fix starts it.")
+        else: say("  The service is resting, which is normal without a Bluetooth adapter.")
     else: ok("Bluetooth Support Service is running")
     if wants_fix():
-        say(""); say("Fixing (you pressed Fix):"); ps("Restart-Service bthserv -Force"); fixed("restarted the Bluetooth Support Service")
+        say(""); say("Fixing (you pressed Fix):")
+        if "DONE" in ps("$ErrorActionPreference='Stop'; Restart-Service bthserv -Force; if((Get-Service bthserv).Status -eq 'Running'){'DONE'}"): fixed("restarted the Bluetooth Support Service")
+        else: say("  Windows didn't let Unbrick restart Bluetooth. Restart the computer, or open Unbrick as administrator.")
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")   # a device name Windows can't print must not stop the tool
     header("Bluetooth doctor")
     if OS == "Darwin": mac()
     elif OS == "Windows": win()
-    else: say(run(["bluetoothctl", "show"]) or "bluetoothctl not found")
-    summary()
+    else:
+        o = run(["bluetoothctl", "show"], 10); say(o.rstrip())
+        if "Powered: no" in o: problem("Bluetooth is switched off", "turn it on in Settings > Bluetooth.")
+        elif "Powered: yes" not in o: unchecked("no Bluetooth adapter answered (many desktop PCs don't have one)")
+    finish()

@@ -26,6 +26,7 @@ FORMATS = ("fat32", "exfat", "ntfs", "apfs", "hfs", "ext4", "camera")
 ACTIONS = FORMATS + ("unlock", "fixsize", "raw", "fakecheck", "erase")
 
 def say(s=""): print(s, flush=True)
+class Unsure(Exception): """Can't tell which drive is which, so nothing is offered."""
 def run(cmd, t=30, inp=None):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t, errors="replace", input=inp).stdout
     except Exception: return ""
@@ -48,11 +49,16 @@ def mac_disks():
         si = plistlib.loads(run(["diskutil", "info", "-plist", me], 20).encode())
         mine.add(si.get("ParentWholeDisk", "")); mine |= {re.sub(r"s\d+$", "", x.get("APFSPhysicalStore", "")) for x in si.get("APFSPhysicalStores", [])}
     except Exception: pass
+    try:   # a Mac started from an external disk: that disk is the system disk
+        si = plistlib.loads(run(["diskutil", "info", "-plist", "/"], 20).encode())
+        root = {si.get("ParentWholeDisk", "")} | {re.sub(r"s\d+$", "", x.get("APFSPhysicalStore", "")) for x in si.get("APFSPhysicalStores", [])} - {""}
+    except Exception: root = set()
+    if not root or me.startswith("/Volumes/") and not mine - {""}: raise Unsure()
     for d in pl.get("AllDisksAndPartitions", []):
         dev = d.get("DeviceIdentifier", "")
         try: info = plistlib.loads(run(["diskutil", "info", "-plist", dev], 20).encode())
         except Exception: continue
-        if info.get("Internal") or dev == "disk0": continue
+        if info.get("Internal") or dev == "disk0" or dev in root: continue
         parts = d.get("Partitions", []) or []
         mounts = [p.get("MountPoint") for p in parts if p.get("MountPoint")] + ([d["MountPoint"]] if d.get("MountPoint") else [])
         fs = ", ".join(sorted({(p.get("Content") or "?") for p in parts})) or d.get("Content", "?")
@@ -65,7 +71,7 @@ def mac_disks():
 def win_disks():
     j = ps("Get-Disk | Where-Object { -not $_.IsSystem -and -not $_.IsBoot -and ($_.BusType -in 'USB','SD','MMC','1394') } | "
            "ForEach-Object { $v = Get-Partition -DiskNumber $_.Number -EA SilentlyContinue | Get-Volume -EA SilentlyContinue; "
-           "[pscustomobject]@{N=$_.Number;Size=$_.Size;Model=$_.FriendlyName;Bus=[string]$_.BusType;RO=$_.IsReadOnly;"
+           "[pscustomobject]@{N=$_.Number;Serial=[string]$_.SerialNumber;Size=$_.Size;Model=$_.FriendlyName;Bus=[string]$_.BusType;RO=$_.IsReadOnly;"
            "FS=($v.FileSystem -join ',');Label=($v.FileSystemLabel -join ',');Letters=(($v.DriveLetter|?{$_}) -join ',')} } | ConvertTo-Json -Compress")
     try: j = json.loads(j or "[]")
     except Exception: j = []
@@ -73,22 +79,43 @@ def win_disks():
     me = os.path.splitdrive(os.path.realpath(STICK))[0].rstrip(":").upper()
     return [dict(dev=f"disk{d['N']}", n=d["N"], size=d.get("Size") or 0, fs=d.get("FS") or "RAW/none", label=d.get("Label") or "",
                  mounts=[f"{x}:" for x in (d.get("Letters") or "").split(",") if x], model=d.get("Model") or "", bus=d.get("Bus") or "",
-                 readonly=bool(d.get("RO")), is_stick=bool(me) and me in (d.get("Letters") or "").upper().split(",")) for d in j]
+                 serial=(d.get("Serial") or "").strip(), readonly=bool(d.get("RO")), is_stick=bool(me) and me in (d.get("Letters") or "").upper().split(",")) for d in j]
+
+def dev_of(path):
+    """major:minor of the partition a path lives on (btrfs and others hide it: then from the mounted device)."""
+    try: st = os.stat(path)
+    except OSError: return ""
+    n = f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+    try:
+        for line in open("/proc/self/mountinfo", errors="replace"):
+            a, _, b = line.partition(" - "); f, g = a.split(), b.split()
+            if n.startswith("0:") and f[2] == n and g[1].startswith("/dev/"):
+                r = os.stat(g[1]).st_rdev; return f"{os.major(r)}:{os.minor(r)}"
+    except (OSError, IndexError): pass
+    return n
+
+def is_emmc(name):
+    m = re.match(r"mmcblk\d+", name); name = m.group(0) if m else name
+    try: return open(f"/sys/block/{name}/device/type").read().strip() == "MMC"
+    except OSError: return False
 
 def linux_disks():
-    try: j = json.loads(run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,RM,HOTPLUG,TRAN,TYPE,MOUNTPOINT,FSTYPE,LABEL,MODEL,RO"], 20))
+    try: j = json.loads(run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,RM,HOTPLUG,TRAN,TYPE,MOUNTPOINT,FSTYPE,LABEL,MODEL,RO,MAJ:MIN,SERIAL"], 20))
     except Exception: return []
-    me = stick_mount(); out = []
+    me = stick_mount(); out = []; mine = dev_of(STICK); root = {dev_of(p) for p in ("/", "/boot", "/boot/efi", "/boot/firmware", "/home", "/usr", "/var")} - {""}
+    def below(d):      # partitions, and what sits on them (encryption, LVM, RAID)
+        for k in d.get("children") or []: yield k; yield from below(k)
     for d in j.get("blockdevices", []):
         if d.get("type") != "disk": continue
         kids = d.get("children") or []
-        mounts = [k.get("mountpoint") for k in kids + [d] if k.get("mountpoint")]
-        if any(m in ("/", "/boot", "/boot/efi", "/home", "[SWAP]") for m in mounts): continue
+        every = list(below(d)) + [d]; mounts = [k.get("mountpoint") for k in every if k.get("mountpoint")]; nums = {(k.get("maj:min") or "").strip() for k in every}
+        if any(m in ("/", "/boot", "/boot/efi", "/home", "[SWAP]") for m in mounts) or nums & root: continue
+        if d.get("tran") in ("sata", "ata", "nvme") or is_emmc(d["name"]): continue      # built in, even when it says "hotplug"
         rm = str(d.get("rm")) in ("1", "True", "true") or str(d.get("hotplug")) in ("1", "True", "true") or d.get("tran") in ("usb", "mmc")
         if not rm and not d["name"].startswith("mmcblk"): continue
         out.append(dict(dev=f"/dev/{d['name']}", size=int(d.get("size") or 0), fs=", ".join(k.get("fstype") or "?" for k in kids) or (d.get("fstype") or "none"),
                         label=", ".join(k.get("label") for k in kids if k.get("label")), mounts=mounts, model=(d.get("model") or "").strip(),
-                        bus=d.get("tran") or "", readonly=str(d.get("ro")) in ("1", "True", "true"), is_stick=me in mounts))
+                        bus=d.get("tran") or "", readonly=str(d.get("ro")) in ("1", "True", "true"), is_stick=me in mounts or mine in nums, serial=(d.get("serial") or "").strip()))
     return out
 
 def disks(): return win_disks() if OS == "Windows" else mac_disks() if OS == "Darwin" else linux_disks()
@@ -186,7 +213,7 @@ def plan(d, action, label):
         elif OS == "Windows":
             dp = f"select disk {d['n']}\nclean all\nconvert mbr\ncreate partition primary\nformat fs=exfat label=\"{lab}\" quick\nassign\nexit"
             steps += [["diskpart", "/s", f"<script>\n{dp}"]]
-        else: steps += [["sudo", "umount", f"{dev}*"], ["sudo", "dd", "if=/dev/zero", f"of={dev}", "bs=4M", "status=progress", "conv=fsync"],
+        else: steps += [["sudo", "umount", f"{dev}*"], ["sudo", "dd", "if=/dev/zero", f"of={dev}", "bs=4M", f"count={size}", "iflag=count_bytes", "status=progress", "conv=fsync"],
                         ["sudo", "parted", "-s", dev, "mklabel", "msdos", "mkpart", "primary", "ntfs", "1MiB", "100%"], ["sudo", "mkfs.exfat", "-n", lab, part1(dev)]]
     elif action == "fakecheck":
         notes.append("Non-destructive: writes numbered 1 GB test files into the FREE space only, reads every one back and checks it, then deletes them. Your files are not touched.")
@@ -204,37 +231,79 @@ def show(cmd):
 
 # ---------- doing (only with --apply and a typed confirmation) ----------
 def fakecheck(mp):
-    free = shutil.disk_usage(mp).free; chunk = 1 << 30; n = max(0, free // chunk - 1)
-    d = os.path.join(mp, "UNBRICK-F3"); os.makedirs(d, exist_ok=True); bad = 0
+    du = shutil.disk_usage(mp); free = du.free; chunk = 1 << 30; n = max(0, free // chunk - 1)
+    d = os.path.join(mp, "UNBRICK-F3"); bad = 0
+    try: os.makedirs(d, exist_ok=True)
+    except OSError: say(f"  NOT TESTED: test files can't be written to {mp}. It may be write-protected."); return False
+    if n < 1:
+        shutil.rmtree(d, ignore_errors=True); say(f"  NOT TESTED: only {human(free)} is free and the test needs at least 2 GB of free space."); return False
     say(f"  Writing {n} test files (1 GB each) into free space at {mp} ...")
     try:
         for i in range(n):
             with open(os.path.join(d, f"{i}.h2w"), "wb") as f:
                 for j in range(1024): f.write(hashlib.sha256(f"{i}:{j}".encode()).digest() * 32768)
+                f.flush(); os.fsync(f.fileno())
+                # drop the computer's own copy in memory, or a fake stick would seem to give everything back
+                if hasattr(os, "posix_fadvise"): os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             say(f"    wrote {i + 1}/{n} GB")
         say("  Reading them back ...")
         for i in range(n):
-            with open(os.path.join(d, f"{i}.h2w"), "rb") as f:
+            with open(os.path.join(d, f"{i}.h2w"), "rb", buffering=0) as f:
+                if OS == "Darwin": __import__("fcntl").fcntl(f, 48, 1)      # F_NOCACHE: read the stick, not memory
                 for j in range(1024):
-                    if f.read(1 << 20) != hashlib.sha256(f"{i}:{j}".encode()).digest() * 32768: bad += 1
+                    try: f.seek(j << 20); got = f.read(1 << 20)
+                    except OSError: got = b""
+                    if got != hashlib.sha256(f"{i}:{j}".encode()).digest() * 32768: bad += 1
+    except OSError as e:
+        say(f"  PROBLEM: the test stopped because the stick gave an error ({e.strerror or 'unknown'}). It may be full, write-protected, failing or fake."); return False
     finally: shutil.rmtree(d, ignore_errors=True)
-    if bad: say(f"  PROBLEM: {bad} MB came back wrong. This is a fake or failing stick; it really holds about {human((n * 1024 - bad) * (1 << 20))}.")
-    else: say(f"  ok: all {n} GB came back correctly. The capacity is real.")
+    if bad: say(f"  PROBLEM: {bad} MB came back wrong. This is a fake or failing stick; it really holds about {human(du.used + (n * 1024 - bad) * (1 << 20))}."); return False
+    if OS == "Windows":      # Windows may answer from memory, so a pass here isn't proof
+        say(f"  All {n} GB came back correctly, but Windows may have answered from its memory. For a sure answer use Drive tools > real size test (it erases the stick)."); return True
+    say(f"  ok: all {n} GB of free space tested came back correctly. The capacity looks real."); return True
 
-def apply(d, steps):
+def same_drive(d):
+    """Look again just before writing: names like sdb and disk4 move to another drive after replugging."""
+    now = [x for x in disks() if x["dev"] == d["dev"]]
+    return bool(now) and not now[0]["is_stick"] and all(now[0].get(k) == d.get(k) for k in ("size", "model", "bus", "label", "serial"))
+
+def still_open(d):
+    """Linux: partitions of this disk that are mounted right now."""
+    name = d["dev"].split("/")[-1]; pat = re.compile(rf"/dev/{re.escape(name)}(p?\d+)?$")
+    try: return [x.split()[0] for x in open("/proc/self/mounts", errors="replace") if pat.match(x.split()[0])]
+    except OSError: return []
+
+def apply(d, steps, action=""):
+    if OS != "Windows" and hasattr(os, "geteuid") and os.geteuid() == 0: steps = [c[1:] if c[0] == "sudo" else c for c in steps]
+    gone = sorted({x for c in steps for x in (c[0], c[1] if c[0] == "sudo" else c[0]) if x != "(built-in)" and x != "hdparm" and not shutil.which(x)})
+    if gone: say(f"  Not done: this computer doesn't have {', '.join(gone)}, which this needs. Nothing was changed."); return 2
     say(""); say(f"ABOUT TO CHANGE:  {d['dev']}  {human(d['size'])}  {d['model']}  label: {d['label'] or '-'}")
     want = f"{d['dev'].split('/')[-1]} {human(d['size'])}"
     if not sys.stdin.isatty(): say("  Not done: this needs you to type a confirmation in a terminal window."); return 2
     t = input(f"  Type exactly  {want}  to go ahead (anything else cancels): ").strip()
     if t != want: say("  Cancelled. Nothing was changed."); return 1
+    if not same_drive(d): say(f"  Stopped: {d['dev']} is not the same drive any more (something was unplugged or changed). Nothing was changed. Press Check and start again."); return 1
     for c in steps:
         say(f"  running: {show(c)}")
-        if c[0] == "(built-in)": fakecheck(c[2]); continue
+        if c[0] == "(built-in)": return 0 if fakecheck(c[2]) else 1
         if c[0] == "diskpart":
             p = os.path.join(os.environ.get("TEMP", "."), "unbrick-diskpart.txt"); open(p, "w").write(c[2].split("\n", 1)[1]); c = ["diskpart", "/s", p]
-        if "*" in c[-1]: c = c[:-1] + [x for x in __import__("glob").glob(c[-1])]
-        r = subprocess.run(c, text=True)
-        if r.returncode != 0 and c[:2] != ["sudo", "umount"]: say(f"  Stopped: that step failed (code {r.returncode})."); return 1
+        prog = c[1] if c[0] == "sudo" else c[0]
+        if prog == "umount":      # only what is really open, as often as it is open
+            for p in still_open(d): subprocess.run(c[:-1] + [p])
+            if still_open(d): say(f"  Stopped: {still_open(d)[0]} is still in use. Close programs and windows using it and try again. Nothing was changed."); return 1
+            continue
+        if prog.startswith("mkfs."):      # the new partition can take a moment to appear
+            for _ in range(20):
+                if os.path.exists(c[-1]): break
+                time.sleep(0.5)
+        try: rc = subprocess.run(c, text=True).returncode
+        except OSError: rc = 127
+        if rc != 0 and prog != "hdparm": say(f"  Stopped: that step failed (code {rc}). The disk may be half done: run the same command again."); return 1
+    if action == "unlock":
+        now = [x for x in disks() if x["dev"] == d["dev"]]
+        if now and OS != "Darwin" and not now[0]["readonly"]: say(f"  {time.strftime('%H:%M:%S')} FIXED {d['dev']} is no longer marked read-only."); return 0
+        say("  Still write-protected, or it couldn't be checked. Try the lock switch; if that doesn't help, copy the files off and replace it."); return 1
     say(f"  {time.strftime('%H:%M:%S')} FIXED {d['dev']} done."); return 0
 
 def main(a):
@@ -263,6 +332,9 @@ def main(a):
     if "--apply" not in a:
         say(""); say("DRY RUN: nothing was changed. To really do it, run in a terminal:")
         say(f"  python3 {os.path.join(HERE, 'formatter.py')} plan {short} {action}{' ' + label if label else ''} --apply"); return 0
-    return apply(d, steps)
+    return apply(d, steps, action)
 
-if __name__ == "__main__": sys.exit(main(sys.argv[1:]))
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Unsure: say("  Unbrick can't tell which disk this Mac runs from just now, so no disk is offered. Try again in a minute."); sys.exit(2)
+    except (KeyboardInterrupt, EOFError): say(""); say("  Stopped. If a step was running, the disk may be half done: run the same command again."); sys.exit(130)

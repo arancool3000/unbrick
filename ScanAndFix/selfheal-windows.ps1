@@ -10,13 +10,15 @@ $ErrorActionPreference = 'SilentlyContinue'
 $Dir = Join-Path $env:ProgramData 'UnbrickSelfHeal'; $Log = Join-Path $Dir 'selfheal.log'; $Task = 'Unbrick self-repair'
 function Say($t) { Write-Host "  $t" }
 function Note($t) { New-Item -ItemType Directory -Force $Dir | Out-Null; Add-Content $Log ((Get-Date -Format s) + " $t") }
-function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators') }
+function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 function RunCheck {
   Say 'Checking Windows system files (SFC, look-only)...'
   $v = & sfc.exe /verifyonly 2>&1 | Out-String
   $v = $v -replace "`0", ''
   if ($v -match 'did not find any integrity violations') { Say 'All system files are intact.'; Note 'ok'; return 0 }
+  if ($v -notmatch 'found integrity violations') {   # busy, waiting for a restart, or not in English: no proof of damage, so no repair
+    Say "Windows gave no clear answer about its system files (it may be waiting for a restart, or isn't in English). Nothing was changed."; Note 'no clear answer'; return 1 }
   Say 'Damaged system files found. Repairing the repair store first (DISM), then the files (SFC)...'
   Note 'damage found: repairing'
   & DISM.exe /Online /Cleanup-Image /RestoreHealth | Out-Null
@@ -29,6 +31,9 @@ function RunCheck {
 
 function Install {
   New-Item -ItemType Directory -Force $Dir | Out-Null
+  # what runs as SYSTEM may only be changed by SYSTEM and administrators (IDs, not names: they work in every language)
+  icacls $Dir /setowner '*S-1-5-32-544' /T /C 2>&1 | Out-Null
+  icacls $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' 2>&1 | Out-Null
   $me = Join-Path $Dir 'selfheal-windows.ps1'; Copy-Item $PSCommandPath $me -Force
   $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" run"
   $daily = New-ScheduledTaskTrigger -Daily -At 3am
@@ -38,6 +43,7 @@ function Install {
   $ev.Subscription = '<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[(EventID=41 or EventID=1001)]]</Select></Query></QueryList>'
   $set = New-ScheduledTaskSettingsSet -RunOnlyIfIdle -IdleDuration (New-TimeSpan -Minutes 10) -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 3)
   Register-ScheduledTask -TaskName $Task -Action $act -Trigger @($daily, $ev) -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+  if (-not (Get-ScheduledTask -TaskName $Task) -or -not (Test-Path -LiteralPath $me)) { Say 'WARNING: Windows would not let self-repair be scheduled, so it is not on.'; Note 'install failed'; exit 1 }
   Note 'installed'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair is on: Windows checks its system files daily when idle, and after any crash."
 }
 
@@ -46,7 +52,7 @@ try {
   switch ($Action) {
     'install'   { Install }
     'run'       { exit (RunCheck) }
-    'uninstall' { Unregister-ScheduledTask -TaskName $Task -Confirm:$false; Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair schedule removed." }
+    'uninstall' { Unregister-ScheduledTask -TaskName $Task -Confirm:$false; if (Get-ScheduledTask -TaskName $Task) { Say 'WARNING: Windows would not remove the self-repair schedule.'; exit 1 }; Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair schedule removed." }
     default     { $t = Get-ScheduledTask -TaskName $Task; Say ("Self-repair: " + $(if ($t) { 'on' } else { 'off' }))
                   if (Test-Path $Log) { Say ('Last result: ' + (Get-Content $Log -Tail 1)) } }
   }

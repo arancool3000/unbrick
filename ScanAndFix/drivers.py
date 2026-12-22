@@ -30,6 +30,12 @@ def run(cmd, t=60):
         log(f"$ {cmd if isinstance(cmd, str) else ' '.join(cmd)} -> {r.returncode}\n{r.stdout[-2000:]}{r.stderr[-1000:]}")
         return r.returncode, r.stdout
     except Exception as e: log(f"$ {cmd} failed: {e}"); return -1, ""
+def note_undo(d):
+    try:
+        os.makedirs(REP, exist_ok=True)
+        with open(UNDO, "w") as f: json.dump(d, f)
+        return True
+    except OSError: return False
 def ps(script, t=120): return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], t)
 def online():
     import socket
@@ -64,12 +70,17 @@ def is_net(cls, name):
 
 # ---------------------------------------------------------------- Windows
 def win_problems():
-    _, o = ps("Get-PnpDevice -PresentOnly | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object { "
+    """Devices with a driver problem, or None when Windows didn't answer. Devices someone switched off (code 22) are left alone."""
+    _, o = ps("$ErrorActionPreference='Stop'; Get-PnpDevice -PresentOnly | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object { "
               "$h = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction SilentlyContinue).Data; "
-              "[pscustomobject]@{id=$_.InstanceId; name=$_.FriendlyName; cls=$_.Class; code=[int]$_.ConfigManagerErrorCode; hw=@($h)} } | ConvertTo-Json -Depth 3")
-    try: d = json.loads(o or "[]")
-    except ValueError: return []
-    return d if isinstance(d, list) else [d]
+              "[pscustomobject]@{id=$_.InstanceId; name=$_.FriendlyName; cls=$_.Class; code=[int]$_.ConfigManagerErrorCode; hw=@($h)} } | ConvertTo-Json -Depth 3; 'UNBRICK-DONE'")
+    if "UNBRICK-DONE" not in o: return None
+    try: d = json.loads(o.replace("UNBRICK-DONE", "").strip() or "[]")
+    except ValueError: return None
+    d = d if isinstance(d, list) else [d]
+    global OFF; OFF = [x for x in d if x.get("code") == 22]
+    return [x for x in d if x.get("code") not in (22, 45)]
+OFF = []
 
 def inf_index():
     """Hardware IDs named by .inf files that are already unpacked on the stick (any folder under Tools/Drivers)."""
@@ -91,29 +102,40 @@ def sdio_exe():
     c = sorted(glob.glob(os.path.join(DRV, "SDIO", "SDIO_x64*.exe" if platform.machine().endswith("64") else "SDIO_R*.exe")))
     return c[-1] if c else None
 
-def win_update_drivers():
-    """Windows Update's own driver search (official source), installs what it offers for this PC."""
-    _, o = ps("$s=New-Object -ComObject Microsoft.Update.Session; $r=$s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver'\"); "
-              "if($r.Updates.Count -eq 0){'NONE';return}; $c=New-Object -ComObject Microsoft.Update.UpdateColl; "
-              "foreach($u in $r.Updates){ $null=$c.Add($u); 'FOUND '+$u.Title }; $d=$s.CreateUpdateDownloader(); $d.Updates=$c; $null=$d.Download(); "
+def win_update_drivers(probs):
+    """Windows Update's own driver search (official source). Only drivers for the devices that lack one: its list also
+    holds newer drivers and firmware for parts that already work, and those are none of our business."""
+    os.environ["UNB_HW"] = "|".join(h for d in probs for h in d.get("hw") or [] if h)
+    _, o = ps("$want=@($env:UNB_HW -split '\\|'); $s=New-Object -ComObject Microsoft.Update.Session; $r=$s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver'\"); "
+              "$c=New-Object -ComObject Microsoft.Update.UpdateColl; "
+              "foreach($u in $r.Updates){ if($want -contains $u.DriverHardwareID){ $null=$c.Add($u); 'FOUND '+$u.Title } }; if($c.Count -eq 0){'NONE';return}; $d=$s.CreateUpdateDownloader(); $d.Updates=$c; $null=$d.Download(); "
               "$i=$s.CreateUpdateInstaller(); $i.Updates=$c; $x=$i.Install(); 'RESULT '+$x.ResultCode", 1800)
-    for l in o.splitlines():
-        if l.startswith("FOUND "): say(f"     Windows Update installed: {l[6:]}")
-    return "RESULT 2" in o or "RESULT 3" in o
+    good = "RESULT 2" in o or "RESULT 3" in o; got = [l[6:] for l in o.splitlines() if l.startswith("FOUND ")]
+    for l in got[:10]: say(f"     Windows Update {'installed' if good else 'offered (but it did not install)'}: {l}")
+    if len(got) > 10: say(f"     and {len(got) - 10} more")
+    if not got: say("  Windows Update has no driver for these devices." if "NONE" in o else "  Windows Update didn't answer.")
+    return good
 
 def windows(fix):
     say("[1/5] Find devices without a working driver")
     probs = win_problems()
-    if not probs: say("  Every device has a working driver. Nothing to do."); return 0
+    if probs is None: say("  Windows didn't answer, so the devices could NOT be checked. Restart the PC and try again (Windows 10 or newer)."); return 1
+    for d in OFF[:10]: say(f"  - {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}: switched off by someone in Device Manager; left alone")
+    if not probs: say("  Every other device has a working driver. Nothing to do." if OFF else "  Every device has a working driver. Nothing to do."); return 0
     probs.sort(key=lambda d: not is_net(d.get("cls"), d.get("name")))
-    for d in probs:
+    for d in probs[:30]:
         why = "no driver installed" if d["code"] == 28 else f"driver problem (code {d['code']})"
         say(f"  - {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}: {why}")
+    if len(probs) > 30: say(f"  and {len(probs) - 30} more")
     if not fix: say("  How it works: Windows marks each device it has no driver for; we read that list and its hardware ID (maker and model number).")
     idx = inf_index(); net = [d for d in probs if is_net(d.get("cls"), d.get("name"))]
     if fix:
-        say("  Making a restore point first, so this can be undone."); ps("Enable-ComputerRestore -Drive $env:SystemDrive; Checkpoint-Computer -Description 'Unbrick drivers' -RestorePointType DEVICE_DRIVER_INSTALL", 300)
-        json.dump({"os": "Windows", "when": time.time()}, open(UNDO, "w"))
+        say("  Making a restore point first, so this can be undone.")
+        # Windows makes at most one a day and says nothing when it skips, so look for it afterwards
+        _, o = ps("Checkpoint-Computer -Description 'Unbrick drivers' -RestorePointType DEVICE_DRIVER_INSTALL; "
+                  "if (Get-ComputerRestorePoint | Where-Object { $_.Description -eq 'Unbrick drivers' -and $_.ConvertToDateTime($_.CreationTime) -gt (Get-Date).AddMinutes(-15) }) { 'POINT-OK' }", 300)
+        if "POINT-OK" not in o: say("  Windows made no restore point (it allows one a day, or System Restore is off). A driver can still be put back by hand: Device Manager > the device > Driver > Roll Back or Uninstall.")
+        note_undo({"os": "Windows", "when": time.time(), "point": "POINT-OK" in o})
     say("[2/5] Network first (Wi-Fi and Ethernet), from the stick")
     say("  How it works: a network driver needs no internet when it comes from the stick; with internet, everything else follows.")
     for d in net or []:
@@ -125,11 +147,11 @@ def windows(fix):
     say("[3/5] Online: Windows Update's own driver search")
     say("  How it works: Microsoft keeps drivers matched to each hardware ID; that is the safest source.")
     if not online(): say("  Not online yet; skipping. (Use the Internet doctor once the network driver is in.)")
-    elif fix: win_update_drivers()
+    elif fix: win_update_drivers(probs)
     else: say("  Online. Fix would ask Windows Update for drivers for these devices.")
     say("[4/5] Offline driver packs on the stick")
     say("  How it works: each driver file lists the hardware IDs it fits; we install only exact matches.")
-    left = win_problems() if fix else probs
+    left = (win_problems() or []) if fix else probs
     for d in left:
         inf = match_inf(d.get("hw"), idx)
         if inf:
@@ -137,11 +159,13 @@ def windows(fix):
             if fix: run(["pnputil", "/add-driver", inf, "/install"], 300)
     if left and sdio_exe():
         say("  Snappy Driver Installer (on the stick) can search its driver packs for the rest.")
-        if fix: run([sdio_exe(), "-autoinstall", "-autoclose", "-nologfile"], 3600)
+        # not run by itself: its automatic mode also swaps drivers that already work for "newer" and "better" ones
+        say(f"  Open {sdio_exe()} yourself and tick only the devices listed as missing above.")
     elif left and not idx: say("  No driver packs are on the stick yet. See Tools/Drivers/SDIO to download network + chipset packs.")
     say("[5/5] Check again")
     if not fix: say("  Scan only: nothing was changed. Press Fix to install."); return 1
     after = win_problems()
+    if after is None: say("  Windows didn't answer this time, so the result isn't known. Run Check again."); return 1
     for d in after: say(f"  Still missing: {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}. Get it from the PC maker's support page for this model.")
     if not after: say("  All devices now have drivers. A restart may be needed.")
     return 0 if not after else 1
@@ -158,6 +182,8 @@ FW = [  # firmware path prefix -> (Debian package, plain name). Ubuntu ships all
     (r"intel/sof|sof-", "firmware-sof-signed", "Intel sound"),
 ]
 
+NOLOG = False
+
 def distro():
     try: t = open("/etc/os-release").read().lower()
     except OSError: return ""
@@ -167,9 +193,12 @@ def lin_missing_firmware():
     _, o = run(["dmesg"], 20)
     if not o:
         _, o = run(["journalctl", "-k", "-b", "--no-pager"], 30)
+    global NOLOG; NOLOG = not o.strip()
     out = {}
     for m in re.finditer(r"(?:firmware: failed to load|Direct firmware load for) (\S+?)(?: \(|:| failed)", o):
         f = m.group(1)
+        # Wi-Fi drivers ask for the newest file first and settle for an older one: only a card that loaded nothing is missing firmware
+        if "iwl-debug" in f or re.search(r"iwlwifi", f) and re.search(r"iwlwifi .*loaded firmware version", o): continue
         for pat, pkg, what in FW:
             if re.search(pat, f): out.setdefault(pkg, (what, set()))[1].add(f); break
         else: out.setdefault("?", ("other device", set()))[1].add(f)
@@ -183,6 +212,7 @@ def lin_no_driver():
         for l in open(f"/lib/modules/{os.uname().release}/modules.alias", errors="replace"):
             if l.startswith("alias pci:"): p = l.split(); aliases.append((p[1][4:].lower(), p[2]))
     except OSError: pass
+    if not o.strip(): return None
     res = []
     for blk in re.split(r"\n(?=\S)", o.strip()):
         if not blk or "Kernel driver in use" in blk: continue
@@ -190,8 +220,10 @@ def lin_no_driver():
         m = re.search(r"\[([0-9a-f]{4}):([0-9a-f]{4})\]", head)
         cls = re.search(r"\[([0-9a-f]{4})\]:", head)
         if not m or (cls and cls.group(1).startswith(("06", "0b", "08"))): continue   # bridges/host/system parts need none
-        key = f"v0000{m.group(1)}d0000{m.group(2)}".lower()
-        mod = next((mo for pat, mo in aliases if fnmatch.fnmatch(key + "sv*sd*bc*sc*i*", pat) or fnmatch.fnmatch(key, pat.split("sv")[0])), None)
+        # the kernel's own matching: the whole name, class included. (Vendor and device alone would fit every catch-all driver.)
+        c = cls.group(1) if cls else "0000"
+        key = f"v0000{m.group(1)}d0000{m.group(2)}sv00000000sd00000000bc{c[:2]}sc{c[2:]}i00".lower()
+        mod = next((mo for pat, mo in aliases if fnmatch.fnmatchcase(key, pat)), None)
         res.append((re.sub(r"^\S+\s+", "", head), mod, cls.group(1) if cls else ""))
     return res
 
@@ -199,16 +231,18 @@ def linux(fix):
     d = distro(); done = []
     say("[1/5] Find devices without a working driver")
     say("  How it works: the kernel logs every firmware file it could not load, and lspci shows devices with no driver attached.")
-    fw = lin_missing_firmware(); nd = lin_no_driver()
+    fw = lin_missing_firmware(); nd = lin_no_driver(); blind = [w for w, x in (("the system log (needs administrator rights)", NOLOG), ("the list of parts (the 'lspci' program is missing)", nd is None)) if x]
+    nd = nd or []
+    if blind: say(f"  Couldn't read {' or '.join(blind)}, so this check is NOT complete.")
     for pkg, (what, files) in fw.items(): say(f"  - your {what}: missing firmware {', '.join(sorted(files)[:3])}")
     for name, mod, c in nd: say(f"  - {name}: no driver attached" + (f" (this system has one: {mod})" if mod else ""))
-    if not fw and not nd: say("  Every device has its driver and firmware. Nothing to do."); return 0
+    if not fw and not nd: say("  Nothing missing in what could be read." if blind else "  Every device has its driver and firmware. Nothing to do."); return 1 if blind else 0
     say("[2/5] Network first")
     say("  How it works: a Wi-Fi or Ethernet module that exists but isn't loaded can be loaded now, with no internet.")
     for name, mod, c in sorted(nd, key=lambda x: not x[2].startswith("02")):
         if mod:
             say(f"  Load driver '{mod}' for {name}")
-            if fix and run(["modprobe", mod])[0] == 0: done.append(["modprobe", mod]); say("  Loaded.")
+            if fix and run(["modprobe", "-b", mod])[0] == 0: done.append(["modprobe", mod]); say("  Asked the system to load it (a driver someone has blocked stays blocked).")
     say("[3/5] Online: install firmware packages from the distribution")
     pkgs = [p for p in fw if p != "?"]
     if d == "ubuntu": pkgs = ["linux-firmware"] if pkgs else []
@@ -217,6 +251,7 @@ def linux(fix):
     else:
         say(f"  Needed: {' '.join(pkgs)}" + ("  (Debian: needs 'non-free-firmware' in /etc/apt/sources.list)" if d == "debian" else ""))
         if fix and online():
+            os.environ["DEBIAN_FRONTEND"] = "noninteractive"       # never stop at a question nobody sees
             run(["apt-get", "update"], 600)
             new = [p for p in pkgs if run(["dpkg", "-s", p])[0] != 0]
             if run(["apt-get", "install", "-y", *pkgs], 1800)[0] == 0: done.append(["apt", *new]); say("  Installed.")
@@ -225,24 +260,32 @@ def linux(fix):
     say("[4/5] Offline driver packs on the stick")
     debs = glob.glob(os.path.join(DRV, "Linux", "*.deb"))
     if debs and pkgs and fix and not online():
-        if run(["dpkg", "-i", *debs], 600)[0] == 0: done.append(["debs", *[os.path.basename(x).split("_")[0] for x in debs]]); say("  Installed firmware from the stick.")
+        new = [n for n in (os.path.basename(x).split("_")[0] for x in debs) if run(["dpkg", "-s", n])[0] != 0]   # Undo must not remove what was there before
+        if run(["dpkg", "-i", *debs], 600)[0] == 0: done.append(["debs", *new]); say("  Installed firmware from the stick.")
     else: say("  " + (f"{len(debs)} firmware packages on the stick." if debs else "None on the stick (put .deb firmware files in Tools/Drivers/Linux)."))
     if done:
-        try: json.dump({"os": "Linux", "done": done}, open(UNDO, "w"))
-        except OSError: pass
+        try:      # an earlier run that was not undone still counts
+            with open(UNDO) as f: old = json.load(f)
+            if old.get("os") == "Linux": done = old.get("done", []) + done
+        except (OSError, ValueError): pass
+        if not note_undo({"os": "Linux", "done": done}): say("  The undo notes couldn't be saved (is the stick full or write-protected?).")
     say("[5/5] Check again")
     if not fix: say("  Scan only: nothing was changed. Press Fix to install."); return 1
     if done: say("  Firmware only loads at start-up: restart this computer, then run Check again.")
     return 0 if done else 1
 
 def undo():
-    try: u = json.load(open(UNDO))
+    try:
+        with open(UNDO) as f: u = json.load(f)
     except (OSError, ValueError): say("Nothing to undo."); return 0
     if u.get("os") == "Windows":
+        if u.get("point") is False: say("Windows made no restore point that time. Put a driver back by hand: Device Manager > the device > Properties > Driver > Roll Back or Uninstall."); return 1
         say("Open System Restore (rstrui.exe) and pick the 'Unbrick drivers' restore point."); run(["rstrui.exe"]); return 0
+    bad = 0
     for step in reversed(u.get("done", [])):
         if step[0] == "modprobe": run(["modprobe", "-r", step[1]])
-        elif len(step) > 1: run(["apt-get", "remove", "-y", *step[1:]], 900)
+        elif len(step) > 1 and run(["apt-get", "remove", "-y", *step[1:]], 900)[0] != 0: bad += 1; say(f"  Couldn't remove: {' '.join(step[1:])}")
+    if bad: say("Undo is not finished. Run it again as administrator."); return 1
     os.remove(UNDO); say("Undone: the drivers and packages this tool added were removed."); return 0
 
 def main():

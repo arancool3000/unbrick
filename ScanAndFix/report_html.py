@@ -45,7 +45,7 @@ ASKED = re.compile(r"^(.*?)\s*->\s*(yes \(automatic\)|yes|no|skipped \(scan only
                    r"left for you to decide.*|not done automatically.*)\s*$")
 STILL = re.compile(r"changed file|missing file|could not unlock|repair incomplete|unpacked but not yet configured|"
                    r"could not restart|still differ|still failing|^locked: ", re.I)
-COULDNT = re.compile(r"could not finish|couldn't finish|was skipped", re.I)
+COULDNT = re.compile(r"could not finish|couldn't finish|was skipped|^skipped\b|no virus scanner|needs python3", re.I)
 UNDO_CMD = re.compile(r"(?:to undo(?: later)?(?: run)?|To undo)\s*:\s*(.+?)\)?\s*$")
 OFF = re.compile(r"FIXED:? switched (\S+) off .*rename it back to undo")
 BACKUPS = re.compile(r"^Copies of every system file that was changed: (.+?)(?: \(and (.+?) on this computer\))?\s*$")
@@ -379,6 +379,10 @@ def li(kind, text, where=""):
     return '<li class="%s">%s%s</li>' % (kind, E(text), (' <span class="where">(%s)</span>' % E(where)) if where else "")
 
 
+def more(xs, n):
+    return '<li class="info">and %d more (in the full text report below)</li>' % (len(xs) - n) if len(xs) > n else ""
+
+
 def backup_cmds(folder):
     """Restore commands for the copies the Linux/Mac scan keeps (<folder>/etc__sudoers -> /etc/sudoers)."""
     out = []
@@ -421,12 +425,17 @@ def page(rep, text, share=False, explain=None, local_undo=None):
     needs = [(c.title, k, t) for c in checks for k, t in c.items if k in ("red", "amber", "needs")]
     needs.sort(key=lambda x: {"red": 0, "needs": 1, "amber": 2}[x[1]])
     counts = {s: sum(1 for c in checks if c.status() == s) for s in BADGE}
-    worst = "red" if counts["red"] else "amber" if counts["amber"] else "green"
+    if not checks: rep = dict(rep, footer=[])
+    unfinished = not any(f.startswith("Done.") for f in rep["footer"])      # stopped, crashed or cut off part-way
+    worst = "red" if counts["red"] else "amber" if counts["amber"] or unfinished else "green"
     verdict = {"green": "Everything checked looks fine." + (" %d thing%s fixed." % (len(fixed), "" if len(fixed) == 1 else "s were") if fixed else ""),
                "amber": "Mostly fine, but some things need a look.",
                "red": "Some problems need your attention."}[worst]
     if fixed and worst == "green":
         verdict = "Everything checked looks fine now. %d problem%s fixed." % (len(fixed), " was" if len(fixed) == 1 else "s were")
+    if not checks: verdict = "This report has no finished checks in it, so it can't say whether the computer is fine. Run Check only again."
+    elif unfinished: verdict = ("This scan stopped before the end, so some checks never ran. " + ("Some problems need your attention." if worst == "red" else "Run it again to be sure."))
+    elif counts["grey"]: verdict += " %d check%s couldn't be done." % (counts["grey"], "" if counts["grey"] == 1 else "s")
     mode = {"auto": "Repair (automatic)", "scan": "Check only (nothing changed)", "ask": "Asked before each fix"}.get(rep["mode"], "")
     title = "Scan & Fix report" + (" (for sharing)" if share else "")
     when = rep["date"] or ""
@@ -460,7 +469,7 @@ def page(rep, text, share=False, explain=None, local_undo=None):
         h.append('<p class="muted">From the computer\'s own error logs, worked out by %s. Nothing was sent anywhere.</p></div>' % E(src))
     h.append("<h2>What needs you</h2>")
     if needs:
-        h.append('<div class="card"><ul class="items">%s</ul></div>' % "".join(li(k, t, w) for w, k, t in needs[:60]))
+        h.append('<div class="card"><ul class="items">%s</ul></div>' % "".join(li(k, t, w) for w, k, t in needs[:60]) + more(needs, 60))
     else:
         h.append('<div class="card">Nothing. %s</div>' % badge("green", "All good"))
     h.append("<h2>What was fixed</h2>")
@@ -475,7 +484,7 @@ def page(rep, text, share=False, explain=None, local_undo=None):
         items = [(k, t) for k, t in c.items]
         h.append('<details class="check"%s><summary>%s<span class="t">%s</span></summary><ul class="items">%s</ul></details>'
                  % (" open" if st in ("red", "amber") else "", badge(st), E(c.title),
-                    "".join(li(k, t) for k, t in items[:200]) or '<li class="info">Nothing to report.</li>'))
+                    "".join(li(k, t) for k, t in items[:200]) + more(items, 200) or '<li class="info">Nothing to report.</li>'))
     undo = list(rep["undo"])
     backups = []
     for b in rep["backups"]:
@@ -517,7 +526,12 @@ def find_stick():
 def newest_report(stick):
     fs = [f for f in glob.glob(os.path.join(stick, "Reports", "*.txt"))
           if not re.search(r"-ai(-|\.txt$)|-explain", os.path.basename(f))]
-    return max(fs, key=os.path.getmtime) if fs else None
+    for f in sorted(fs, key=os.path.getmtime, reverse=True):          # other tools keep their logs in Reports too
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                if "=== Scan & Fix" in fh.read(4096): return f
+        except OSError: continue
+    return None
 
 
 def _write_new(path, text):

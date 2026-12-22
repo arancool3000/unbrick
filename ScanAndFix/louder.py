@@ -14,10 +14,12 @@ speakers: too loud in headphones damages hearing. 125% is a careful amount, not 
 """
 import os, re, shutil, sys
 from doctorkit import *
+from slowpc import this_pc
 
 BOOST = 125   # +5.8 dB, on the same scale on every system
 GAIN = 5.8
-EARS = re.compile(r"head(phone|set)|earphone|airpod|\bbuds|bluetooth|bluez|hands-?free", re.I)
+EARS = re.compile(r"head(phone|set)|earphone|airpod|\bbuds|bluetooth|bluez|hands-?free|kopfh|écouteur|casque|auricular|cuffie|hoofdtelefoon|fones|słuchawk|hörlurar|наушник", re.I)
+OWN = re.compile(r"^alsa_output\.(?!usb)(?!.*(hdmi|displayport|iec958))", re.I)   # built in: not USB (often a headset), a screen or an effects app
 TIPS = ["Lift the laptop's back edge, or put it on a hard table: speakers underneath are muffled by a bed or lap.",
         "Brush the speaker grilles with a dry soft toothbrush, laptop off. No liquid, no pins.",
         "Turn the app's own volume up too: YouTube, Spotify and calls each have one."]
@@ -32,9 +34,9 @@ def tips():
     for t in TIPS: say("  - " + t)
 
 # ---------------- Linux ----------------
-def sink():
-    """(name, description, active port, volume %, muted) of the output in use, or None."""
-    name = run(["pactl", "get-default-sink"]).strip()
+def sink(name=None):
+    """(name, description, active port, volume %, muted) of the output in use (or the named one), or None."""
+    name = name or run(["pactl", "get-default-sink"]).strip() or (re.search(r"^Default Sink: (\S+)", run(["env", "LC_ALL=C", "pactl", "info"]), re.M) or [0, ""])[1]   # pactl before 14 can't say it directly
     for b in re.split(r"(?m)^(?=Sink #)", run(["env", "LC_ALL=C", "pactl", "list", "sinks"])):
         if re.search(r"^\s*Name: " + re.escape(name) + r"\s*$", b, re.M) and name:
             g = lambda p: (re.search(p, b, re.M) or [0, ""])[1].strip()
@@ -47,33 +49,42 @@ def linux():
     name, desc, port, vols, muted = s
     say(f"  Sound goes to: {desc or name}; volume {max(vols or [0])}%{', muted' if muted else ''}")
     if EARS.search(" ".join((name, desc, port))): say("  Those are headphones or Bluetooth, so nothing is boosted: too loud damages hearing. Unplug them to boost the speakers."); return 0
+    if not OWN.search(name) or "lineout" in port: say("  That isn't the laptop's own speakers, so nothing is boosted."); return 0
     if vols and min(vols) >= BOOST and not muted: ok(f"already boosted to {min(vols)}%"); return 0
     problem(f"the speakers can go louder than {max(vols or [0])}%", f"Fix boosts them to {BOOST}%. Loud passages may crackle a little; Undo puts it back.")
     if wants_fix():
-        old = load_undo("louder")
-        if not (isinstance(old, dict) and old.get("sink") == name): save_undo("louder", {"sink": name, "vols": vols, "muted": muted})
+        old = load_undo(undo_name())
+        if not (isinstance(old, dict) and old.get("sink") == name): save_undo(undo_name(), {"sink": name, "vols": vols, "muted": muted})
         run(["pactl", "set-sink-mute", name, "0"]); run(["pactl", "set-sink-volume", name, f"{BOOST}%"])
         now = sink()
         if not now or min(now[3] or [0]) < BOOST - 1: say("  The sound system refused the boost."); return 2
         fixed(f"speakers boosted to {BOOST}%")
         say("  The volume keys may pull it back to 100%. On GNOME, Settings > Sound > Over-Amplification keeps it available.")
+        if "speaker" not in port: say("  Before you plug in headphones, press Undo: this computer may treat the socket as the same speakers, so they'd be boosted too.")
     return 0
 def linux_undo(o):
+    if not sink(o["sink"]): raise RuntimeError("Those speakers can't be reached right now, so nothing was changed. Sign in to the desktop as yourself and press Undo again.")
     run(["pactl", "set-sink-volume", o["sink"], *[f"{v}%" for v in o["vols"]]]); run(["pactl", "set-sink-mute", o["sink"], "1" if o["muted"] else "0"])
+    now = sink(o["sink"])
+    if not now or [abs(a - b) > 1 for a, b in zip(now[3], o["vols"])].count(True): raise RuntimeError("The sound system didn't take the old volume back. Turn it down with the volume keys, then press Undo again.")
     return f"volume back to {max(o['vols'] or [0])}%"
 
 # ---------------- Mac ----------------
 def mac():
     from audiodoctor import default_dev
-    out = default_dev(run(["system_profiler", "SPAudioDataType"], 40), "Output") or ""
+    sp = run(["system_profiler", "SPAudioDataType"], 40); out = default_dev(sp, "Output") or ""
+    if not out: say("  Couldn't tell where the sound goes, so nothing is changed."); return 2
+    via = [m.group(1) for b in re.split(r"(?m)^(?= {8}\S)", sp) if b.startswith(f"        {out}:") and "Default Output Device: Yes" in b for m in [re.search(r"Transport: (.+)", b)] if m]
     v = run(["osascript", "-e", "get volume settings"]); m = re.search(r"output volume:(\d+)", v); muted = "output muted:true" in v
     say(f"  Sound goes to: {out or 'unknown'}; volume {m.group(1) if m else '?'} / 100{', muted' if muted else ''}")
     if re.search("eqmac", out, re.I): ok("eqMac is in charge of the sound: set its boost to about 125%, and turn it off before using headphones"); return 0
-    if not re.search(r"speaker", out, re.I) or EARS.search(out): say("  That isn't the Mac's own speakers, so nothing is changed. Pick them in System Settings > Sound > Output."); return 0
+    if not re.search(r"speaker", out, re.I) or EARS.search(out) or via and via[0].strip().lower() != "built-in": say("  That isn't the Mac's own speakers, so nothing is changed. Pick them in System Settings > Sound > Output."); return 0
     if m and int(m.group(1)) < 100 or muted:
         problem("the speakers aren't at full volume", "Fix turns them right up.")
         if wants_fix() and m:
             note({"volume": int(m.group(1)), "muted": muted}); run(["osascript", "-e", "set volume output volume 100 without output muted"])
+            now = run(["osascript", "-e", "get volume settings"])
+            if not re.search(r"output volume:(99|100)\b", now) or "output muted:true" in now: say("  macOS didn't change the volume. Use the volume keys instead."); return 2
             fixed("speakers at full volume")
     else: ok("the speakers are at full volume")
     if can_boost(): return boost()
@@ -105,7 +116,7 @@ def boost():
 def mac_undo(o):
     done = []
     if o.get("boost"):
-        run(["pkill", "-x", "UnbrickBoost"]); shutil.rmtree(BOOST_APP, ignore_errors=True); done.append("Unbrick Boost is closed and removed")
+        run(["pkill", "-x", "UnbrickBoost"]); shutil.rmtree(BOOST_APP, ignore_errors=True); done.append("Unbrick Boost is closed" + (", but couldn't be removed: drag it from Applications in your home folder to the Bin" if os.path.exists(BOOST_APP) else " and removed"))
     if "volume" in o: run(["osascript", "-e", f"set volume output volume {int(o['volume'])} {'with' if o['muted'] else 'without'} output muted"]); done.append(f"volume back to {o['volume']}")
     if not done: raise KeyError("mac")
     return "; ".join(done) + (" (eqMac's boost is separate: turn it off in eqMac)" if os.path.isdir("/Applications/eqMac.app") else "")
@@ -144,6 +155,8 @@ def apo():
     if old == LOUD: ok(f"already boosted to {BOOST}%"); return 0
     problem("the speakers can go louder", f"Fix sets the driver to {BOOST}%, in place of its current settings. Undo puts them back.")
     if not wants_fix(): return 0
+    if EARS.search(ps("Get-PnpDevice -Class AudioEndpoint -PresentOnly -Status OK -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }")):
+        say("  Headphones or a Bluetooth device are connected, so nothing is boosted: too loud damages hearing. Disconnect them and press Fix again."); return 0
     note({"apo": c, "apo_old": old})   # saved before the file is touched
     try:
         with open(c, "w", encoding="utf-8", newline="") as f: f.write(LOUD)
@@ -152,9 +165,10 @@ def apo():
     say("  Before you plug in headphones, press Undo: many laptops treat the socket as the same speakers, so they'd be boosted too.")
     return 0
 
+def undo_name(): return "-".join(filter(None, ("louder", this_pc())))   # one record per computer: the stick moves between them
 def note(d):
     """Add to the undo record; the first value saved for a setting is the original, so it's never overwritten."""
-    o = load_undo("louder"); save_undo("louder", {**d, **(o if isinstance(o, dict) else {})})
+    o = load_undo(undo_name()); save_undo(undo_name(), {**d, **(o if isinstance(o, dict) else {})})
 
 def driver(tid):
     """Download the driver from its maker, check its fingerprint, and open it. Installing is the person's choice."""
@@ -181,12 +195,15 @@ def windows_undo(o):
 
 def main(a):
     if a[:1] == ["undo"]:
-        say("Louder speakers: putting it back"); o = load_undo("louder")
+        say("Louder speakers: putting it back"); un = undo_name(); un = un if load_undo(un) else "louder"; o = load_undo(un)   # "louder": saved by older versions
         if not o: say("  Nothing to undo: Unbrick hasn't changed the speakers here."); return 0
         try: done = {"Linux": linux_undo, "Darwin": mac_undo, "Windows": windows_undo}[OS](o)
         except KeyError: say("  That change was made on another computer, so nothing was touched."); return 2
+        except RuntimeError as e: say(f"  {e}"); return 2
         except OSError: say("  Windows wouldn't let Unbrick put the settings back. Open Unbrick as administrator and press Undo again."); return 2
-        save_undo("louder", []); fixed(done); return 0
+        save_undo(un, []); fixed(done); return 0
     header("louder speakers"); say("[1/2] Volume"); warn(); rc = {"Linux": linux, "Darwin": mac, "Windows": windows}[OS](); tips(); return rc
 
-if __name__ == "__main__": sys.exit(main(sys.argv[1:]))
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")   # a device name Windows can't print must not stop the tool
+    sys.exit(main(sys.argv[1:]))

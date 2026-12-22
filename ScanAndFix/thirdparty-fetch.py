@@ -10,9 +10,10 @@ def get(url):
 def check(t, data):
     """A tool with a pinned fingerprint must match it: a changed file or an error page is never saved."""
     if t.get("sha256") and hashlib.sha256(data).hexdigest() != t["sha256"]: raise ValueError("the download isn't the file Unbrick expects, so it wasn't saved")
+    if data[:200].lstrip().lower().startswith((b"<!doc", b"<html", b"<head")): raise ValueError("the website sent a web page instead of the file, so it wasn't saved")
 def main(a):
     to = a[a.index("--to") + 1] if "--to" in a else os.path.join(os.path.dirname(HERE), "Tools", "3rdparty")
-    tools = json.load(open(os.path.join(HERE, "thirdparty.json")))["tools"]; ok = bad = man = 0
+    tools = json.load(open(os.path.join(HERE, "thirdparty.json"), encoding="utf-8"))["tools"]; ok = bad = man = 0
     for t in tools:
         d = os.path.join(to, t["id"]); exe = os.path.basename(t["run"].replace("\\", "/"))
         if os.path.isdir(d) and any(exe in fs for _, _, fs in os.walk(d)): print(f"  have  {t['name']}"); ok += 1; continue
@@ -28,7 +29,8 @@ def main(a):
             if name.endswith(".zip") or data[:2] == b"PK" and not name.endswith(".exe"):
                 zipfile.ZipFile(io.BytesIO(data)).extractall(d)
             else:
-                open(os.path.join(d, name), "wb").write(data)
+                with open(os.path.join(d, name + ".part"), "wb") as f: f.write(data)   # half a file must never count as "have"
+                os.replace(os.path.join(d, name + ".part"), os.path.join(d, name))
             with open(os.path.join(to, "fetched.txt"), "a") as f:
                 f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}  {t['id']}  {final}  sha256={hashlib.sha256(data).hexdigest()}\n")
             print(f"  got   {t['name']}  ({len(data)//1024} KB)"); ok += 1

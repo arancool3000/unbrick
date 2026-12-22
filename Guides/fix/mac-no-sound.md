@@ -2,7 +2,7 @@
 
 keywords: no sound audio not working mac speakers headphones silent volume
 os: Mac
-tool: peripherals
+tool: audio
 
 ## Symptoms
 - No sound
@@ -18,7 +18,7 @@ tool: peripherals
 3. Restart the audio service: in Terminal run sudo killall coreaudiod (it restarts by itself).
 
 ## Unbrick tool
-Run: peripherals
+- More tools > Audio doctor
 
 ## When to stop and get a pro
 - No output devices listed at all.

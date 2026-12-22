@@ -142,8 +142,10 @@ def build_index(to):
                 if e: e["full"] = sorted(set(e["full"] + [h])); continue
                 lst.append({"inf": rel, "name": name, "ver": ver, "vendor": rel.split("/")[0], "full": [h]})
     cabs = sorted(os.path.relpath(os.path.join(r, f), to).replace(os.sep, "/") for r, _, fs in os.walk(to) for f in fs if f.lower().endswith(".cab"))
-    json.dump({"made": time.strftime("%Y-%m-%d"), "source": "Microsoft Update Catalog", "ids": idx, "unextracted_cabs": cabs},
-              open(os.path.join(to, "index.json"), "w"), indent=1)
+    tmp = os.path.join(to, "index.json.tmp")   # a full stick must not leave a cut-off index
+    with open(tmp, "w") as f:
+        json.dump({"made": time.strftime("%Y-%m-%d"), "source": "Microsoft Update Catalog", "ids": idx, "unextracted_cabs": cabs}, f, indent=1)
+    os.replace(tmp, os.path.join(to, "index.json"))
     return idx
 
 def main(a):

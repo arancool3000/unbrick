@@ -132,9 +132,26 @@ class State:
 
 # ---------------------------------------------------------------- what is installed (trusted) and who is who
 PKG, SUMS, _pkg_cache = {}, {}, {}
+PKG_DB = ("/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
+PKG_STAMP = [None, 0]      # what the package list looked like when it was read, and when that was
+def pkg_stamp():
+    out = []
+    for f in PKG_DB:
+        try: out.append(os.stat(f).st_mtime_ns)
+        except OSError: out.append(0)
+    return tuple(out)
+
+def reload_packages():
+    """After an update the old list is wrong: every updated program (sshd and the desktop too) would look tampered with."""
+    now = pkg_stamp()
+    t = time.time()
+    if now == PKG_STAMP[0] or (t - max(now) / 1e9 < 5 and t - PKG_STAMP[1] < 30): return      # an installer is busy: not after every single package
+    load_packages(); _pkg_cache.clear(); _info.clear()
+
 def load_packages():
     """Installed files (dpkg lists) and their fingerprints (dpkg md5sums), as live.py uses them."""
     import glob
+    PKG_STAMP[:] = [pkg_stamp(), time.time()]
     for f in glob.glob("/var/lib/dpkg/info/*.list"):
         try: t = os.stat(f).st_mtime; lines = open(f, errors="replace").read().split("\n")
         except OSError: continue
@@ -158,6 +175,10 @@ def packaged(p):
     """Installed by the package manager and unchanged: its content still matches the package's fingerprint
     (a replaced or patched system program is not trusted). Checked once per version of the file."""
     if not p or not p.startswith("/"): return False
+    if not PKG:      # Arch, Alpine, NixOS...: no list we can read. What only the administrator can write counts as installed
+        try: st = os.stat(p)
+        except OSError: return False
+        return st.st_uid == 0 and not st.st_mode & 0o022 and os.path.realpath(p).startswith(("/usr/", "/bin/", "/sbin/", "/lib", "/nix/store/", "/gnu/store/"))
     if p.startswith(("/snap/", "/var/lib/flatpak/", "/app/")): return True
     rp = p if p in PKG else os.path.realpath(p)
     if rp not in PKG: return False
@@ -227,6 +248,8 @@ def pinfo(pid):
     except OSError: pass
     i = dict(key=key, pid=pid, ppid=ppid, comm=comm, tty=tty, startticks=start, start=BOOT + start / HZ, exe=path,
              deleted=deleted, base=base, cmd=cmd, ident=ident, inline=inline, script=script, uid=uid)
+    # still running the old version of a program that an update has replaced since: not suspicious
+    if deleted and packaged(path) and PKG.get(path, PKG.get(os.path.realpath(path), 0)) > i["start"]: i["deleted"] = deleted = False
     i["trusted"] = bool(path) and not deleted and not inline and packaged(path) and (not script or packaged(ident))
     i["name"] = f"{base} -c" if inline else (os.path.basename(ident) or comm)
     if len(_info) > 20000: _info.clear()
@@ -414,6 +437,7 @@ def cred_dirs():
 class Suspect:
     def __init__(s, i):
         s.key = (i["pid"], i["startticks"]); s.pid = i["pid"]; s.start = i["startticks"]; s.ident = i["ident"]
+        s.what = (i["ident"], tuple(i["cmd"]) if i["inline"] or INTERP.match(os.path.basename(i["ident"].split(" ")[0])) else ())   # "bash -c" alone says nothing: compare what it runs
         s.name = i["name"]; s.uid = i["uid"]; s.events = []; s.stage = 0; s.once = set(); s.frozen_t = None
         s.after_freeze = 0.0; s.armed = False; s.kinds = collections.Counter(); s.reasons = collections.Counter(); s.first = time.time()
     def score(s, now=None):
@@ -438,7 +462,7 @@ class Engine:
     def handle(e, i, pts, reason, kind, once):
         key = (i["pid"], i["startticks"])
         if ONLY_ENV and not has_env(i["pid"]): return
-        if key in RESUMED or str(i["pid"]) in RESUMED_PIDS or allowed(i) or protected(i): return
+        if key in RESUMED or allowed(i) or protected(i): return
         with e.lock:
             s = e.sus.get(key)
             if not s: s = e.sus[key] = Suspect(i)
@@ -483,7 +507,7 @@ class Engine:
         sc = s.score()
         if s.stage < 1 and s.kinds.get("encrypt") and sc >= 10: e.arm(s)
         others = [o for o in e.sus.values() if o is not s and o.stage >= 2 and o.frozen_t and time.time() - o.frozen_t < NEW_WINDOW]
-        if s.stage < 2 and any(o.ident == s.ident for o in others):
+        if s.stage < 2 and any(o.what == s.what for o in others):
             e.protect(s, sc); e.freeze(s, sc)
             e.do_lockdown(f"a second copy of '{s.name}' started (process {s.pid}) after the first was frozen"); return
         if s.stage < 1 and sc >= PROTECT_AT:
@@ -549,14 +573,14 @@ class Engine:
         e.lockdown = True
         for o in list(e.sus.values()):
             if o.stage == 1: e.freeze(o, o.score())
-        downed = []
+        downed, old = [], routes()
         if shutil.which("nmcli") and not KEEP_IF and run(["nmcli", "networking", "off"]).returncode == 0: downed.append("NetworkManager")
         for n in sorted(os.listdir("/sys/class/net")):
             if n == "lo" or n in KEEP_IF: continue
             try: up = int(open(f"/sys/class/net/{n}/flags").read(), 16) & 1
             except (OSError, ValueError): up = 1
             if up and run(["ip", "link", "set", n, "down"]).returncode == 0: downed.append(n)
-        with State() as st: st["lockdown"] = {"since": time.time(), "why": why, "down": downed}
+        with State() as st: st["lockdown"] = {"since": time.time(), "why": why, "down": downed, "routes": old}
         msg = ("Unbrick: a program on this computer is attacking it. It is frozen and the network is switched off. "
                "Save your work and don't type any passwords. To check: sudo python3 behaviour.py status")
         warn_everyone(msg)
@@ -584,7 +608,6 @@ class Engine:
                 if st["protect"]: st["protect"]["ended"] = time.time(); st["protect"]["copied"] = saved
 
 ENGINE = Engine()
-RESUMED_PIDS = set()
 
 # ---------------------------------------------------------------- protecting files
 PERM_SUSPECTS = set()          # pids at PROTECT or later; their descendants count too
@@ -641,7 +664,7 @@ class Writer(threading.Thread):
         for n, base in enumerate(list(w.dirs)):
             try:
                 v = os.statvfs(base)
-                if v.f_bavail * v.f_frsize < len(data) + (200 << 20):
+                if v.f_bavail * v.f_frsize < len(data) + max(200 << 20, min(v.f_blocks * v.f_frsize // 20, 1 << 30)):   # never fill the disk
                     if not w.warned: say("WARNING not enough free space to keep more copies"); w.warned = True
                     continue
                 dst = os.path.join(base, path.lstrip("/")); k = 1
@@ -719,6 +742,7 @@ class PermGuard(threading.Thread):
         key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
         if key in COPIED: return FAN_ALLOW
         if st.st_size > MAX_COPY or WRITER.inflight + st.st_size > MAX_INFLIGHT:
+            if not any(s.stage >= 1 for s in list(ENGINE.sus.values())): return FAN_ALLOW   # only a first hint so far: don't break a program over it
             g.denied += 1; return FAN_DENY                                       # too big to copy now: keep it closed to the suspect
         parts, off = [], 0
         while off < st.st_size:
@@ -866,6 +890,11 @@ def net_block(root, pids):
             ok = run(["nft", "add", "rule", "inet", TABLE, "out", "meta", "skuid", str(uid), "drop", "comment", f'"{tag}"']).returncode == 0
     out["how"] = "blocked" if (ok or n) else "frozen with it (blocking rules failed)"
     return out
+
+def routes():
+    """Taking a link down forgets its routes; a server with a fixed address wouldn't get them back by itself."""
+    return [[v] + l.split() for v in ("-4", "-6") for l in run(["ip", v, "route", "show"]).stdout.splitlines()
+            if l.strip() and not re.search(r"proto (kernel|ra)| linkdown| dead", l)]
 
 def nft_unblock(tag):
     if not shutil.which("nft"): return
@@ -1175,6 +1204,7 @@ def check_process(pid):
     i = pinfo(pid)
     if not i or not i["exe"]: return
     if CHECKED.get(pid) == i["key"]: return
+    if i["deleted"] and i["exe"].startswith(("/usr/", "/bin/", "/sbin/", "/lib")) and pkg_stamp() != PKG_STAMP[0]: return   # an update is replacing programs: judge it afterwards
     CHECKED[pid] = i["key"]
     if len(CHECKED) > 50000: CHECKED.clear()
     first_seen(i)
@@ -1259,7 +1289,9 @@ def cpu_loop():
                 if hot[k] >= 30 and hot[k] % 30 == 0:
                     i = pinfo(k[0])
                     if i and not i["trusted"] and not protected(i) and not (i["inline"] and i["base"] in SHELLS) and responsible(k[0]):
-                        sig(i, 30, "kept the processor over 90% busy for a long time (like a coin miner)", "cpu")
+                        # games, compilers, video and AI work do this for hours: on its own it is one hint, never enough to act on
+                        odd = i["deleted"] or risky_dir(i["exe"]) or risky_dir(i["ident"])
+                        sig(i, 30, "kept the processor over 90% busy for a long time (like a coin miner)", "cpu", once=None if odd else "cpu")
             else: hot.pop(k, None)
         prev, prevd = cur, curd; time.sleep(5)
 
@@ -1317,7 +1349,7 @@ def sync_state(final=False):
     global ALLOW
     with State() as st:
         ALLOW = list(st["allow"])
-        for p, start in st["resumed"].items(): RESUMED.add((int(p), start)); RESUMED_PIDS.add(p)
+        for p, start in st["resumed"].items(): RESUMED.add((int(p), start))
         if st["lockdown"] is None: ENGINE.lockdown = False
         if SEEN_NEW:
             st["seen"].update(SEEN_NEW); SEEN_NEW.clear()
@@ -1347,8 +1379,10 @@ def cmd_watch(homes):
         other = watcher_alive(st)
         if other and other != MYPID: say(f"WARNING the behaviour guard is already watching (process {other})"); return 1
         SEEN.update(st["seen"]); ALLOW = list(st["allow"])
-        for p, start in st["resumed"].items(): RESUMED.add((int(p), start)); RESUMED_PIDS.add(p)
+        for p, start in st["resumed"].items(): RESUMED.add((int(p), start))
         st["running"] = {"pid": MYPID, "heartbeat": time.time(), "homes": len(HOMES)}
+        # after a restart the network is up again, unless NetworkManager was told to stay off
+        if st["lockdown"] and st["lockdown"].get("since", 0) < BOOT and "NetworkManager" not in st["lockdown"].get("down", []): st["lockdown"] = None
         ENGINE.lockdown = st["lockdown"] is not None
     for c in chain_of(os.getppid()): MY_ANC.add(c["pid"])
     r, w = os.pipe()
@@ -1360,7 +1394,7 @@ def cmd_watch(homes):
     os.close(r); BEAT[0] = w; MY_ANC.add(dog)
     sys.setswitchinterval(0.001)          # react within a millisecond, not five
     load_packages()
-    if not PKG: say("WARNING couldn't read the list of installed programs, so every program is treated as unknown")
+    if not PKG: say("WARNING couldn't read the list of installed programs, so programs in the system's own folders are trusted and all others are treated as unknown")
     WRITER.start()
     mode = []
     notify = None
@@ -1391,7 +1425,7 @@ def cmd_watch(homes):
             except Exception as x: say(f"WARNING couldn't act on a suspicious program ({type(x).__name__}); still watching")
         if time.time() - last > 2:
             last = time.time()
-            try: sync_state(); ENGINE.tick()
+            try: sync_state(); ENGINE.tick(); reload_packages()
             except Exception: pass
 
 def cmd_status():
@@ -1431,6 +1465,7 @@ def cmd_resume(pid, quiet=False):
             say(f"WARNING process {pid} isn't frozen by Unbrick (see: sudo python3 behaviour.py status)"); return 1
         n = unfreeze(f)
         st["resumed"][str(pid)] = f["start"]
+        for p, start, _ in f["pids"]: st["resumed"][str(p)] = start      # its helpers too, or they'd be frozen again
         if len(st["resumed"]) > 500: st["resumed"] = dict(list(st["resumed"].items())[-300:])
     if not n: say(f"FIXED '{f['name']}' (process {pid}) had already ended; its record is cleared"); return 0
     if not quiet: say(f"FIXED '{f['name']}' (process {pid}) is running again and won't be stopped again while it runs. "
@@ -1462,6 +1497,8 @@ def cmd_network_on():
     for n in ld.get("down", []):
         if n == "NetworkManager": run(["nmcli", "networking", "on"])
         else: run(["ip", "link", "set", n, "up"])
+    time.sleep(1)
+    for r in sorted(ld.get("routes") or [], key=lambda r: "via" in r): run(["ip", r[0], "route", "replace"] + r[1:])
     say("FIXED network switched back on. Frozen programs stay frozen (see: sudo python3 behaviour.py status)")
     return 0
 

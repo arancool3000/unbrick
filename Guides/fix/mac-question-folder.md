@@ -2,7 +2,7 @@
 
 keywords: question mark folder flashing folder no startup disk mac can't find system prohibited sign circle slash
 os: Mac
-tool: bootdoctor (Boot doctor), diskhealth
+tool: diskhealth
 
 ## Symptoms
 - Flashing folder with a question mark at startup
@@ -19,7 +19,8 @@ tool: bootdoctor (Boot doctor), diskhealth
 4. If the internal disk does not appear at all, the drive or (on older MacBooks) its cable may have failed.
 
 ## Unbrick tool
-Run: bootdoctor (Boot doctor), diskhealth
+- More tools > Disk health
+- These only help if the Mac still starts. The stick can't repair macOS from outside: use macOS Recovery as above.
 
 ## When to stop and get a pro
 - Internal disk missing in Disk Utility. If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.

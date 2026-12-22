@@ -338,6 +338,8 @@ def luks_header_backup(dev, uuid, run=run):
         path = os.path.join(d, f"luks-header-{tag}-{_stamp()}-{n}.img"); n += 1
     rc, _, _ = run(["cryptsetup", "luksHeaderBackup", dev, "--header-backup-file", path])
     if rc != 0 or not os.path.isfile(path):
+        try: os.remove(path)                     # half a copy (stick full) must never pass for today's good one next time
+        except OSError: pass
         return None, "the safety copy of the encryption header couldn't be made"
     try: os.chmod(path, 0o600)
     except OSError: pass

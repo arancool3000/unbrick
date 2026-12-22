@@ -4,7 +4,7 @@
 
 While ransomware is encrypting, its keys sit in its own memory. Killing it throws them away; freezing it
 (SIGSTOP) keeps them. This:
-  1. finds the processes writing the most into the watched folders right now,
+  1. finds the processes scrambling files in the watched folders right now (browsers, backups and databases are left alone),
   2. freezes them on the spot (no more files get locked),
   3. saves their writable memory to the stick (Quarantine/<computer>-memory/),
   4. searches that memory for AES encryption keys (an expanded AES key schedule is mathematically
@@ -12,13 +12,19 @@ While ransomware is encrypting, its keys sit in its own memory. Killing it throw
   5. lists the keys found, and only then stops the frozen process for good.
 The keys are what a decryptor needs, including for strong ransomware. Standard library only.
 """
-import os, sys, time, signal, json
+import os, sys, time, signal, json, re, shutil
 
 STICK = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WATCH = [os.path.realpath(d) for d in sys.argv[2:] if os.path.isdir(d)] or ["/home"]
 HOST = os.uname().nodename
 SAFE = {"systemd", "systemd-journald", "systemd-logind", "init", "sshd", "python3-unbrick", "inotifywait", "dmesg",
-        "Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "dbus-daemon", "NetworkManager", "journalctl"}
+        "Xorg", "Xwayland", "gnome-shell", "kwin_x11", "kwin_wayland", "dbus-daemon", "NetworkManager", "journalctl",
+        "dpkg", "apt", "apt-get", "rpm", "dnf", "yum", "packagekitd", "snapd", "mysqld", "mariadbd", "postgres", "mongod",
+        "redis-server", "dockerd", "containerd", "clamscan"}
+LOCKED = re.compile(r"\.(locked|encrypted|enc|crypt)$", re.I)
+COPIERS = {"git", "node", "npm", "npm install", "rsync", "cp", "mv", "tar", "unzip", "7z", "7zz", "7za", "zip", "make", "gcc", "cc1", "cargo", "rustc", "go",
+           "firefox", "firefox-bin", "chrome", "chromium", "thunderbird", "code", "steam", "dropbox", "nextcloud", "syncthing"}   # they write many ordinary files
+ENCRYPTERS = {"openssl", "gpg", "gpg2", "age", "ccrypt", "aescrypt", "rclone", "restic", "7z", "7zz", "7za", "zip"}   # a person locking one file on purpose
 
 
 def say(t):
@@ -30,7 +36,8 @@ def out_dir():
     """Where the memory goes: the stick, or this computer if the stick can't be written."""
     for d in (os.path.join(STICK, "Quarantine", f"{HOST}-memory"), f"/var/tmp/unbrick-memory"):
         try:
-            os.makedirs(d, exist_ok=True)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            if d.startswith("/var/tmp") and (os.path.islink(d) or os.lstat(d).st_uid != os.geteuid()): continue   # someone else made it
             t = os.path.join(d, ".write-test"); open(t, "w").close(); os.remove(t)
             return d
         except OSError: continue
@@ -70,16 +77,19 @@ def writes(pid):
     except (OSError, ValueError, IndexError): return None
 
 
-def touches_watch(pid):
-    """Has this process got a file open (or its working folder) inside a watched folder?"""
-    try:
-        if any(os.path.realpath(f"/proc/{pid}/cwd").startswith(w) for w in WATCH): return True
-        for fd in os.listdir(f"/proc/{pid}/fd"):
-            try: t = os.readlink(f"/proc/{pid}/fd/{fd}")
-            except OSError: continue
-            if any(t.startswith(w) for w in WATCH): return True
-    except OSError: pass
-    return False
+def writing_in_watch(pid):
+    """The files inside a watched folder that this process has open for writing right now."""
+    out = set()
+    try: fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError: return out
+    for fd in fds:
+        try:
+            t = os.readlink(f"/proc/{pid}/fd/{fd}")
+            if not any(t.startswith(w.rstrip("/") + "/") for w in WATCH): continue
+            with open(f"/proc/{pid}/fdinfo/{fd}") as f: flags = int(re.search(r"^flags:\s*(\d+)", f.read(), re.M).group(1), 8)
+            if flags & (os.O_WRONLY | os.O_RDWR): out.add(t[:-10] if t.endswith(" (deleted)") else t)
+        except (OSError, AttributeError, ValueError): continue
+    return out
 
 
 def name(pid):
@@ -89,18 +99,29 @@ def name(pid):
 
 
 def culprits():
-    a = {p: writes(p) for p in procs()}; time.sleep(1.0); out = []
+    """Being busy is not enough: downloads, backups and databases write a lot too, and what is picked here gets
+    stopped for good. It must be writing files with a ransomware ending, or many different files, in your folders."""
+    a = {p: writes(p) for p in procs()}; time.sleep(0.5); busy = {}
     for p, w0 in a.items():
         w1 = writes(p)
         if w0 is None or w1 is None or name(p) in SAFE: continue
-        rate = w1 - w0
-        if rate > 200_000 or (rate > 20_000 and touches_watch(p)): out.append((rate, p))
-    return [p for _, p in sorted(out, reverse=True)[:3]]
+        if w1 - w0 > 10_000: busy[p] = w1 - w0
+    files = {p: set() for p in busy}; end = time.time() + 1.0
+    while busy and time.time() < end:
+        for p in busy: files[p] |= writing_in_watch(p)
+        time.sleep(0.002)
+    sure, likely = [], []
+    for p, fs in files.items():
+        n, locked = name(p), sum(1 for f in fs if LOCKED.search(f))
+        if locked >= (2 if n in ENCRYPTERS else 1): sure.append((busy[p], p))
+        elif len(fs) >= 5 and n not in COPIERS: likely.append((busy[p], p))
+    return [p for _, p in sorted(sure or likely, reverse=True)[:3]]
 
 
 def dump(pid, out, limit=1_500_000_000):
     safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name(pid)).lstrip(".") or "proc"  # the program picks its own name: never let it pick the path
     path = os.path.join(out, f"{safe}-{pid}.mem"); total = 0
+    limit = min(limit, max(0, shutil.disk_usage(out).free - 200_000_000))     # never fill the stick to the brim
     with open(f"/proc/{pid}/maps") as maps, open(f"/proc/{pid}/mem", "rb", 0) as mem, open(path, "wb") as o:
         for line in maps:
             try:
@@ -108,9 +129,14 @@ def dump(pid, out, limit=1_500_000_000):
                 a, b = (int(x, 16) for x in addr.split("-"))
             except ValueError: continue
             if "r" not in perms or "w" not in perms: continue          # keys live in writable memory
-            if total + (b - a) > limit: break
-            try: mem.seek(a); o.write(mem.read(b - a)); total += b - a
+            try:
+                mem.seek(a)
+                while a < b and total < limit:                         # in pieces: small computers have little RAM
+                    d = mem.read(min(b - a, limit - total, 16 << 20))
+                    if not d: break
+                    o.write(d); a += len(d); total += len(d)
             except (OSError, ValueError, OverflowError): pass
+            if total >= limit: break
     return path, total
 
 # --- AES key schedule search ---
@@ -127,11 +153,11 @@ def expand(key):
         w.append(bytes(x ^ y for x, y in zip(w[i-nk], t)))
     return b"".join(w)
 
-def find_keys(path, max_bytes=1_500_000_000, chunk=64 << 20):
+def find_keys(path, max_bytes=1_500_000_000, chunk=64 << 20, deadline=None):
     """Read the memory copy in pieces (small computers have little RAM); pieces overlap so no key is cut in two."""
     found = set(); pos = 0; tail = b""
     with open(path, "rb") as f:
-        while pos < max_bytes:
+        while pos < max_bytes and not (deadline and time.time() > deadline):
             block = f.read(chunk)
             if not block: break
             data = tail + block; pos += len(block)
@@ -156,29 +182,50 @@ def stop(p, sig):
 def main():
     if os.geteuid() != 0:
         say("WARNING catching keys needs administrator rights (run from the Unbrick app, or with sudo)"); return 1
+    os.umask(0o077)          # saved memory can hold passwords: only the administrator may read it
     out = out_dir()
     if not out: say("WARNING nowhere to save the program's memory (the stick and this computer are full or read-only)"); return 1
     bad = culprits()
-    if not bad: say("WARNING no process is writing heavily into your folders now (it may have finished)"); return 1
+    if not bad: say("WARNING no program is locking files in your folders right now (it may have finished), so nothing was stopped"); return 1
     frozen = []
     for p in bad:
         n = name(p)
         if stop(p, signal.SIGSTOP): frozen.append(p); say(f"FIXED froze '{n}' (process {p}): it can't lock any more files")
         else: say(f"WARNING could not freeze '{n}' (process {p}): it may already have stopped")
-    report = {}
-    for p in frozen:
+    report = {}; signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try: catch(frozen, out, report)
+    finally:
+        for p in frozen: stop(p, signal.SIGKILL)       # never leave one frozen for ever if we're cut short
+    return save_report(report, out)
+
+
+def catch(frozen, out, report):
+    share = 1200 / len(frozen) if frozen else 0      # whoever started this waits 30 minutes at most
+    for p in list(frozen):
         n = name(p)
         try:
             path, size = dump(p, out); say(f"saved {size // 1048576} MB of its memory")
-            keys = find_keys(path); report[f"{n}-{p}"] = keys
-            say(f"FIXED found {len(keys)} encryption key(s) in its memory" if keys else "no encryption keys in its memory")
+            stopby = time.time() + share
+            keys = find_keys(path, chunk=8 << 20, deadline=stopby); report[f"{n}-{p}"] = keys
+            say(f"FIXED found {len(keys)} encryption key(s) in its memory" if keys else
+                "no encryption keys found yet: searching took too long (its memory is saved)" if time.time() > stopby else "no encryption keys in its memory")
         except MemoryError:
             say("WARNING not enough memory to search its memory for keys (the saved copy can be searched on another computer)")
         except OSError:
             say("WARNING could not read its memory (it may have exited)")
-        stop(p, signal.SIGKILL); say(f"stopped '{n}' for good")
+        stop(p, signal.SIGKILL); frozen.remove(p); say(f"stopped '{n}' for good")
+
+
+def save_report(report, out):
+    old = {}
     try:
-        with open(os.path.join(out, "keys.json"), "w") as f: json.dump(report, f, indent=1)
+        with open(os.path.join(out, "keys.json")) as f: old = json.load(f)
+    except (OSError, ValueError): pass
+    if isinstance(old, dict): report = {**old, **{k: sorted(set(v) | set(old.get(k) or [])) for k, v in report.items()}}   # never lose keys an earlier catch found
+    try:
+        tmp = os.path.join(out, "keys.json.tmp")
+        with open(tmp, "w") as f: json.dump(report, f, indent=1)
+        os.replace(tmp, os.path.join(out, "keys.json"))
         where = "the stick's Quarantine folder" if out.startswith(STICK) else out
         say(f"keys saved to {where} (keys.json: give them to a decryptor, or Unbrick tries them)")
     except OSError:

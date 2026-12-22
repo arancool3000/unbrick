@@ -450,16 +450,18 @@ def _check_target(path, roots, what):
 
 
 def _same_tree(a, b):
-    """Every file under a has a copy of the same size under b."""
-    for it in safe_walk(a, seconds=3600, max_entries=10 ** 7):
-        if it.kind == "file":
-            twin = os.path.join(b, os.path.relpath(it.path, a))
-            try:
-                if os.lstat(twin).st_size != it.size:
-                    return False
-            except OSError:
+    """Every file under a has an identical copy under b, and all of a could be looked at."""
+    w = safe_walk(a, max_depth=10 ** 4, seconds=24 * 3600, max_entries=10 ** 8)
+    for it in w:
+        twin = os.path.join(b, os.path.relpath(it.path, a))
+        try:
+            if it.kind == "file" and (os.lstat(twin).st_size != it.size or _sha256(it.path) != _sha256(twin)):
                 return False
-    return True
+            if it.kind != "file" and not os.path.lexists(twin):
+                return False
+        except (OSError, SafetyError):
+            return False
+    return not (w.stopped or w.too_deep or w.unreadable)
 
 
 def _sha256(path):
@@ -496,15 +498,22 @@ def safe_move(src, dst, root, dst_root=None):
             shutil.copytree(src, dst, symlinks=True)
             if not _same_tree(src, dst):
                 raise OSError("copy differs")
-            shutil.rmtree(src)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
             if _sha256(src) != _sha256(dst):
                 raise OSError("copy differs")
-            os.unlink(src)
     except (OSError, shutil.Error, SafetyError):
+        try:                                  # our own unfinished copy: it fills the drive and blocks a second try
+            shutil.rmtree(dst) if os.path.isdir(dst) and not os.path.islink(dst) else os.unlink(dst)
+        except OSError:
+            pass
         raise SafetyError("Couldn't finish moving %s to the other drive; the original was kept. Check free space."
                           % printable(os.path.basename(src)))
+    try:
+        shutil.rmtree(src) if stat.S_ISDIR(st.st_mode) else os.unlink(src)
+    except OSError:
+        raise SafetyError("%s was copied to the other drive, but the original couldn't be fully removed (in use or no "
+                          "permission). The complete copy is in %s." % (printable(os.path.basename(src)), printable(dst)))
     return dst
 
 
@@ -877,7 +886,7 @@ def linux_undo(dest_root, etc="/etc", run=_run):
             except OSError:
                 return Result(False, "Couldn't save the package list to the stick; check free space.", dest)
     secret = re.compile("|".join(LINUX_SECRET_PATTERNS))
-    skipped = 0
+    skipped = missed = files = 0
     etc = os.path.abspath(etc)
     try:
         with tarfile.open(os.path.join(dest, "etc.tar.gz"), "w:gz") as tar:
@@ -888,10 +897,25 @@ def linux_undo(dest_root, etc="/etc", run=_run):
                 if secret.search(arc):
                     skipped += 1
                     continue
-                try:
-                    tar.add(it.path, arcname=arc, recursive=False)
+                try:                      # read each file first: one that can't be read must not damage the archive
+                    ti = tar.gettarinfo(it.path, arcname=arc)
+                    if ti is None:
+                        continue
+                    data = b""
+                    if it.kind == "file":
+                        ti.type, ti.linkname = tarfile.REGTYPE, ""       # a second name for one file is saved in full
+                        with open(it.path, "rb") as f:
+                            data = f.read()
+                        ti.size = len(data)
                 except (OSError, tarfile.TarError):
                     skipped += 1
+                    missed += 1
+                    continue
+                tar.addfile(ti, io.BytesIO(data) if it.kind == "file" else None)      # a full stick stops it here
+                files += it.kind == "file"
+            missed += w.unreadable + w.too_deep
+        if w.stopped or not files:
+            return Result(False, "The settings folder couldn't be saved completely, so this undo point can't be relied on.", dest)
         saved.append("etc.tar.gz")
     except (OSError, tarfile.TarError):
         return Result(False, "Couldn't finish saving the settings folder to the stick; check free space.", dest)
@@ -908,7 +932,10 @@ def linux_undo(dest_root, etc="/etc", run=_run):
                 "  sudo apt-mark manual $(cat apt-manual.txt)\n\n"
                 "Not saved, on purpose: password hashes, private keys, Wi-Fi passwords and other secrets "
                 "(%d items skipped, including unreadable ones).\n" % skipped)
-    return Result(True, "Undo point saved on the stick (settings and package list).", dest)
+    return Result(True, "Undo point saved on the stick (%s)%s." % (
+        "settings and package list" if len(saved) > 1 else "settings only",
+        "; %d item%s couldn't be read and %s left out" % (missed, "" if missed == 1 else "s", "is" if missed == 1 else "are")
+        if missed else ""), dest)
 
 
 def undo_point(stick=None):

@@ -2,7 +2,7 @@
 
 keywords: no sound audio not working speakers headphones silent volume mute no audio output device
 os: Windows
-tool: peripherals, drivers
+tool: audio, drivers
 
 ## Symptoms
 - No sound at all
@@ -19,7 +19,8 @@ tool: peripherals, drivers
 4. Check Settings > System > Sound > Volume mixer.
 
 ## Unbrick tool
-Run: peripherals, drivers
+- More tools > Audio doctor
+- More tools > Missing drivers
 
 ## When to stop and get a pro
 - No audio device listed at all after a driver reinstall.

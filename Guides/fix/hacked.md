@@ -2,7 +2,7 @@
 
 keywords: hacked virus malware ransomware trojan remote access someone controlling suspicious infected spyware
 os: Both
-tool: shield (Shield), scamcheck
+tool: scamcheck, shield
 
 ## Symptoms
 - Mouse moves by itself
@@ -19,7 +19,8 @@ tool: shield (Shield), scamcheck
 4. Mac: check Login Items and System Settings > General > Device Management for unknown profiles.
 
 ## Unbrick tool
-Run: shield (Shield), scamcheck
+- More tools > Scam and spying check
+- More tools > Defender shield (Windows only)
 
 ## When to stop and get a pro
 - Money taken or ransomware: contact your bank and the police; get professional help.

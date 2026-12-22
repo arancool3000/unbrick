@@ -100,6 +100,7 @@ function StickSpace {
 # ---------- downloading ----------
 $script:Why = ''
 $script:Wait = [int](EnvOr 'UNBRICK_RETRY_WAIT' 3)
+function Gone { return (-not (Test-Path -LiteralPath (OnStick 'ScanAndFix'))) }
 function StickFull { $s = StickSpace; return ($s.Free -lt 50000000) }
 function Grab([string]$url, [string]$out, [long]$want, [long]$start) {
   # Download $want bytes into $out: the whole file ($start -lt 0) or one piece starting at $start. Carries on from
@@ -149,6 +150,7 @@ function Grab([string]$url, [string]$out, [long]$want, [long]$start) {
       while ($x) { if ($x -is [System.Net.WebException]) { $web = $x; break }; $x = $x.InnerException }
       Log "  problem: $($_.Exception.Message)"
       if ($fs) { try { $fs.Dispose() } catch { }; $fs = $null }
+      if (Gone) { $script:Why = 'the stick was unplugged; it carries on next time'; return $false }
       if ($diskFail) {
         if (StickFull) {
           Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
@@ -685,7 +687,8 @@ function Main {
     $exe = (Get-Process -Id $PID).Path
     $a = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass')
     if ($OnWindows) { $a += @('-WindowStyle', 'Hidden') }
-    $a += @('-File', "`"$PSCommandPath`"", 'fetch', '-Quiet', '-Stick', "`"$($script:StickPath)`"", '-Manifest', "`"$($script:ManifestPath)`"")
+    $sp = $script:StickPath -replace '\\$', '\\'   # "E:\" in quotes would swallow the closing quote and the rest of the line
+    $a += @('-File', "`"$PSCommandPath`"", 'fetch', '-Quiet', '-Stick', "`"$sp`"", '-Manifest', "`"$($script:ManifestPath)`"")
     if ($Only) { $a += @('-Only', $Only) }
     if ($OnWindows) { $p = Start-Process -FilePath $exe -ArgumentList $a -WindowStyle Hidden -PassThru }
     else { $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru -RedirectStandardOutput (Join-Path $script:Work 'background.out') -RedirectStandardError (Join-Path $script:Work 'background.err') }
@@ -722,11 +725,13 @@ function Main {
   Say "Getting what's missing, most important first. Repairs don't wait for this."
   $nOk = 0; $nBad = 0
   foreach ($it in $todo) {
+    if (Gone) { Say 'The stick was unplugged, so the download stopped. It carries on next time.'; return }
     $it.State = 'working'; $it.Note = ''; WriteStatus $order
     Say "  $($it.Name) ($(Human $it.Need))..."
     $ok = $true; $script:Why = ''
     if ($it.Method -eq 'freshclam') { $ok = GetDefinitions $it }
     else { foreach ($fe in $it.Files) { if (-not (FilePresent $fe)) { if (-not (GetFile $it $fe)) { $ok = $false; break } } } }
+    if (Gone) { continue }   # the check at the top of the loop, or after it, says so
     $nf = [IO.Path]::Combine($script:Work, 'notes', $it.Id)
     if ($ok) {
       $it.State = 'done'; $it.Note = 'Downloaded and checked.'; $nOk++; Say '    done, checked'
@@ -737,6 +742,7 @@ function Main {
     }
     WriteStatus $order
   }
+  if (Gone) { Say 'The stick was unplugged, so the download stopped. It carries on next time.'; return }
   $script:Running = $false; WriteStatus $order
   $more = ''; if ($nBad -gt 0) { $more = ", $nBad to try again next time" }
   Say "Finished: $nOk added$more. Details: Reports\stick-finishing.txt"

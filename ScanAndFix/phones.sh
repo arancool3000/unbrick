@@ -3,6 +3,13 @@
 # Official methods only: Apple's recovery-mode restore and Android's own recovery / fastboot.
 # This never bypasses Activation Lock or Google Factory Reset Protection: after an erase the phone
 # still asks for its owner's Apple ID or Google account, which is what stops stolen phones being reused.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# every step below asks a question first; without a terminal (the app's window) the menu would repeat for ever
+if ! { : </dev/tty; } 2>/dev/null; then
+  echo "  This tool asks questions, so it needs a Terminal window. Open Terminal and run:"
+  echo "    bash \"$HERE/phones.sh\""
+  exit 1
+fi
 need() { command -v "$1" >/dev/null || { echo "  Needs $1 ($2)."; return 1; }; }
 
 iphone() {
@@ -31,10 +38,13 @@ EOF
         echo "  Then a Finder window offers Restore or Update. Choose $([ "$c" = 1 ] && echo "RESTORE (erases)" || echo "UPDATE (keeps data)")."
         open -a Finder; else
         need idevicerestore "apt install idevicerestore" && {
-          [ "$c" = 1 ] && { read -r -p "  ERASE the phone and reinstall iOS? Type ERASE: " ok; [ "$ok" = ERASE ] && idevicerestore -l -e; } \
-                       || idevicerestore -l; }
+          if [ "$c" = 1 ]; then
+            read -r -p "  This ERASES EVERYTHING on the phone, then reinstalls iOS. Type ERASE: " ok </dev/tty
+            if [ "$ok" = ERASE ]; then idevicerestore -l -e || echo "  The restore didn't finish. Put the phone in recovery mode and try again."
+            else echo "  Nothing was changed."; return; fi
+          else idevicerestore -l || echo "  The update didn't finish. Put the phone in recovery mode and try again."; fi; }
       fi
-      echo "  After an erase it will ask for the owner's Apple ID (Activation Lock). That's expected."
+      [ "$c" = 1 ] && echo "  After an erase it will ask for the owner's Apple ID (Activation Lock). That's expected."
       ;;
     3) need irecovery "brew install libirecovery / apt install libirecovery-1.0-utils" && irecovery -n && echo "  Told it to leave recovery mode.";;
   esac
@@ -57,7 +67,8 @@ EOF
   case $c in
     1)
       if adb get-state 2>/dev/null | grep -q device; then
-        echo "  The phone answers over USB debugging. Trying the gentle fixes first:"
+        echo "  The phone answers over USB debugging. The gentle fixes clear its wallpaper and restart it in Safe Mode."
+        read -r -p "  Do that now? Your apps, photos and messages stay. [y/N] " a </dev/tty; [[ $a =~ ^[yY] ]] || { echo "  Nothing was changed."; return; }
         echo "  - clearing the wallpaper (fixes the 2020 'bad wallpaper' boot loop):"
         adb shell cmd wallpaper clear 2>/dev/null || adb shell "su -c 'rm -f /data/system/users/0/wallpaper*'" 2>/dev/null || echo "    not allowed on this phone"
         echo "  - most recent crash:"; adb logcat -b crash -d 2>/dev/null | tail -15 | sed 's/^/    /'
@@ -80,7 +91,12 @@ EOF
       if fastboot devices 2>/dev/null | grep -q .; then
         read -r -p "  The phone is in fastboot. Reboot it into recovery now? [y/N] " a </dev/tty; [[ $a =~ ^[yY] ]] && fastboot reboot recovery; fi;;
     3) read -r -p "  Path to the maker's OTA .zip: " z </dev/tty
-       echo "  In recovery choose 'Apply update from ADB', then press Enter here."; read -r _ </dev/tty; adb sideload "$z";;
+       z="${z%"${z##*[![:space:]]}"}"; z="${z#[\"\']}"; z="${z%[\"\']}"   # a dragged-in path comes with quotes or a space
+       [ -f "$z" ] || z=$(printf '%s' "$z" | sed 's/\\\(.\)/\1/g')          # the Mac Terminal writes a space as "\ "
+       [ -f "$z" ] || { echo "  There's no file at that path. Nothing was sent."; return; }
+       need python3 "it checks that the update is for your exact model" || return
+       echo "  In recovery choose 'Apply update from ADB', then press Enter here."; read -r _ </dev/tty
+       python3 "$HERE/phonereviver.py" sideload "$z" --confirm SIDELOAD;;   # checks it's a full, signed update for this model
     4) adb shell getprop | grep -E "ro.product.model|ro.build.version.release|ro.build.display.id" | sed 's/^/  /'
        adb logcat -b crash -d | tail -30 | sed 's/^/  /';;
   esac
@@ -88,6 +104,6 @@ EOF
 
 while true; do
   echo; echo "  PHONES:  1 iPhone/iPad   2 Android   q Quit"
-  read -r -p "  Choose: " p </dev/tty
+  read -r -p "  Choose: " p </dev/tty || exit 0
   case $p in 1) iphone;; 2) android;; q|Q) exit 0;; esac
 done

@@ -12,6 +12,7 @@ It can't add memory, and it never pretends to: the computer still reports its re
 """
 import os, re, shutil, sys
 from doctorkit import *
+from slowpc import this_pc
 
 HELPER, UNIT = "/usr/local/sbin/unbrick-zram", "/etc/systemd/system/unbrick-zram.service"
 UNIT_TEXT = """[Unit]
@@ -53,6 +54,8 @@ def helper(*a):
 def linux():
     total = mem_total(); say(f"  memory fitted: {gb(total)}")
     a, b = zram_stats(); on = bool(re.search(r"^/dev/zram", read("/proc/swaps"), re.M)); zswap = read("/sys/module/zswap/parameters/enabled").strip() == "Y"
+    if zswap and not on and len(read("/proc/swaps").splitlines()) < 2:
+        say("  Memory compression (zswap) is switched on, but it only works with a swap file and this computer has none, so it does nothing yet."); return 0
     if on or zswap:
         ok("compressed memory is already on" + ("" if on else " (zswap)")); s = stretch(a, b)
         if s: ok(s)
@@ -98,7 +101,7 @@ def mac():
     ok("macOS compresses memory by itself, all the time; there's nothing to switch on")
     s = stretch(*mac_stats(run(["vm_stat"])))
     if s: ok(s)
-    m = re.search(r"used = ([\d.]+)M", run(["sysctl", "-n", "vm.swapusage"]))
+    m = re.search(r"used = ([\d.]+)M", run(["sysctl", "-n", "vm.swapusage"]).replace(",", "."))
     if m and float(m.group(1)) > 2000: problem(f"{float(m.group(1)) / 1000:.1f} GB has still spilled onto the disk", "close what you don't need (list below), or restart the Mac to clear it.")
     return 0
 
@@ -113,16 +116,18 @@ def windows():
         if wants_fix():
             ps("Enable-MMAgent -MemoryCompression")
             if ps("(Get-MMAgent).MemoryCompression").strip().lower() == "true":
-                save_undo("morememory", ["windows-compression"]); fixed("memory compression is back on; restart Windows to finish")
+                save_undo(undo_name(), ["windows-compression"]); fixed("memory compression is back on; restart Windows to finish")
             else: say("  Windows refused. Check the 'SysMain' service isn't disabled (press Start, type services), restart, and try again."); return 2
-    if not ps_json("Get-CimInstance Win32_PageFileUsage | Select-Object Name"):
+    if j and not ps_json("Get-CimInstance Win32_PageFileUsage | Select-Object Name"):
         problem("Windows has no page file, so programs crash when memory fills up", "press Start, type 'advanced system settings', then Performance > Settings > Advanced > Change, and tick 'Automatically manage'.")
     return 0
+def undo_name(): return "-".join(filter(None, ("morememory", this_pc())))   # one record per computer: the stick moves between them
 def windows_undo():
-    if "windows-compression" not in load_undo("morememory"): say("  Nothing to undo: Unbrick hasn't changed the memory settings here."); return 0
+    un = undo_name(); un = un if load_undo(un) else "morememory"   # "morememory": saved by older versions
+    if "windows-compression" not in load_undo(un): say("  Nothing to undo: Unbrick hasn't changed the memory settings here."); return 0
     ps("Disable-MMAgent -MemoryCompression")
     if ps("(Get-MMAgent).MemoryCompression").strip().lower() != "false": say("  Windows refused; nothing changed."); return 2
-    save_undo("morememory", []); fixed("memory compression is off again, as it was; restart Windows to finish"); return 0
+    save_undo(un, []); fixed("memory compression is off again, as it was; restart Windows to finish"); return 0
 
 # ---------------- what's using it ----------------
 def biggest():
@@ -144,4 +149,6 @@ def main(a):
     say("  Browsers: turn on Memory Saver (Chrome, Edge: Settings > Performance), which puts unused tabs to sleep.")
     return rc
 
-if __name__ == "__main__": sys.exit(main(sys.argv[1:]))
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")   # a program name Windows can't print must not stop the tool
+    sys.exit(main(sys.argv[1:]))

@@ -15,13 +15,15 @@ tool: tvrescue
 - Note any blinking LED pattern; makers use it as an error code.
 
 ## Fixes (safest first)
+Use only firmware for the exact model and region: the wrong file can stop the TV working for good.
+
 1. If the menu still opens: update over the internet from the TV's Settings > Support/System > Software update.
-2. Otherwise run TV firmware rescue: type brand and model; it opens the maker's own firmware page and says which file to pick.
+2. Otherwise run TV firmware rescue: type brand and model; it gives the maker's own firmware page and says which file to pick.
 3. Download that file, press Prepare: Samsung gets its T-xxxx folder at the top level, LG an LG_DTV folder with the .epk, Philips autorun.upg at the top level, on a FAT32 stick.
 4. Plug the stick into the TV while it is on and accept the update. Don't unplug until it restarts.
 
 ## Unbrick tool
-Run: tvrescue (TV firmware rescue)
+- More tools > TV firmware rescue. It hasn't been tried on a real TV yet.
 
 ## Get a professional
 If the TV can't reach its menu at all, makers don't document a self-service USB method (Philips only on some models): contact the maker. TCL and Hisense mostly supply firmware only through support.

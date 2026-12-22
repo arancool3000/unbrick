@@ -8,7 +8,7 @@
 
 Zips are unpacked; .dmg/.pkg/.exe are saved as they are (never mounted or installed). Tools marked manual have no free
 direct link: the page to get them from is printed instead. Linux tools come from apt: their commands are printed."""
-import hashlib, io, json, os, platform, re, subprocess, sys, tarfile, time, urllib.parse, urllib.request, zipfile
+import errno, hashlib, io, json, os, platform, re, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 def _find_stick():
@@ -118,6 +118,7 @@ def get(url):
 def check(t, data):
     """A tool with a pinned fingerprint must match it: a changed file or an error page is never saved."""
     if t.get("sha256") and hashlib.sha256(data).hexdigest() != t["sha256"]: raise ValueError("the download isn't the file Unbrick expects, so it wasn't saved")
+    if data[:200].lstrip().lower().startswith((b"<!doc", b"<html", b"<head")): raise ValueError("the website sent a web page instead of the file, so it wasn't saved")
 
 def fetch_one(t, to):
     st = on_stick(to, t)
@@ -131,7 +132,8 @@ def fetch_one(t, to):
             rel = json.loads(get(f"https://api.github.com/repos/{t['github']}/releases/latest")[0])
             url = next(x["browser_download_url"] for x in rel["assets"] if re.search(t["asset"], x["name"]))
         data, final = get(url); check(t, data)
-        d = tool_dir(to, t); os.makedirs(d, exist_ok=True)
+        final_d = tool_dir(to, t); d = os.path.join(to, "." + t["id"] + ".part")   # only a finished tool counts as "on stick"
+        shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         src = url if t.get("github") else final   # GitHub redirects to a signed, expiring URL: name and log the asset URL
         name = t.get("save") or urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(src).path)) or t["id"]
         name = os.path.basename(name)
@@ -149,11 +151,15 @@ def fetch_one(t, to):
                 tf.extractall(d, filter="data") if hasattr(tarfile, "data_filter") else tf.extractall(d)
         else:   # .dmg, .pkg, .exe, .iso: saved as is, never mounted or run
             open(os.path.join(d, name), "wb").write(data)
+        shutil.rmtree(final_d, ignore_errors=True); os.replace(d, final_d); d = final_d   # it held no files, or on_stick would have said so
         with open(os.path.join(to, "fetched.txt"), "a") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}  {t['id']}  {src}  sha256={hashlib.sha256(data).hexdigest()}\n")
         print(f"  got   {t['name']}  ({len(data) // 1024} KB) -> {d}"); return "ok"
     except Exception as e:
-        print(f"  FAIL  {t['name']}: {e}"); return "bad"
+        shutil.rmtree(os.path.join(to, "." + t["id"] + ".part"), ignore_errors=True)
+        full = getattr(e, "errno", None) == errno.ENOSPC
+        why = "the stick is full" if full else "couldn't reach the website (check the internet connection)" if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) else e
+        print(f"  FAIL  {t['name']}: {why}"); return "bad"
 
 
 def find_run(t, to):
@@ -171,7 +177,7 @@ def find_run(t, to):
 
 def cmd_run(t, to):
     if t["os"] == "linux":
-        cmd = t["run"]; import shutil
+        cmd = t["run"]
         if shutil.which(cmd) and this_os() == "linux":
             print(f"Starting {cmd} (repair tools mostly need sudo: run 'sudo {cmd}' in a terminal if it says permission denied)")
             subprocess.Popen([cmd]); return 0

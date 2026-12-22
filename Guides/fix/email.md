@@ -20,7 +20,8 @@ tool: network, apps
 5. Sign in again through the provider's own page if it uses modern sign-in.
 
 ## Unbrick tool
-Run: network, apps
+- More tools > Internet doctor
+- More tools > Everyday fixes
 
 ## When to stop and get a pro
 - Account locked or hacked: secure it on the provider's official site.

@@ -939,6 +939,7 @@ def check_fs(reader):
         sentences, other = explain_fsck(text)
         if other: sentences.append(f"{other} other problem{'s' if other != 1 else ''} the checker reported.")
         return "errors", sentences or ["macOS says this drive's file system needs repairing."]
+    if not is_admin(): return "unknown", ["Checking the file system needs administrator rights. Run Unbrick as administrator."]   # chkdsk's 'access denied' looks like damage
     letter = reader.dev.rstrip("\\")
     rc, out, err = run(["chkdsk", letter], timeout=3600)
     if rc == 0: return "ok", []
@@ -2038,8 +2039,12 @@ def main(argv):
             if not os.path.isdir(src): raise Stop("The Kindle add-on isn't on this stick yet.")
             if MODE == "scan": say("  (scan only: would copy Unbrick into the Kindle's KUAL menu)"); return 0
             dst = os.path.join(reader.root, "extensions", "unbrick")
-            if os.path.isdir(dst): shutil.rmtree(dst)
+            old = Quarantine(reader)
+            if os.path.isdir(dst) and not old.move(os.path.join("extensions", "unbrick"), "replaced by a newer Unbrick add-on"):
+                raise Stop("The older Unbrick add-on on the Kindle couldn't be moved aside, so nothing was changed.")
             shutil.copytree(src, dst)
+            if any(sha256_file(os.path.join(d, f)) != sha256_file(os.path.join(dst, os.path.relpath(os.path.join(d, f), src))) for d, _, fs in os.walk(src) for f in fs):
+                raise Stop("The copy on the Kindle doesn't match (is it full or was it unplugged?). Run this again.")
             say(f"  {time.strftime('%H:%M:%S')} FIXED Unbrick is on the Kindle: eject it, open KUAL, and choose Unbrick.")
             say("  First thing to do there: 'Save a snapshot' while the Kindle works.")
             return 0

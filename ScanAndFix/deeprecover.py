@@ -66,8 +66,10 @@ def find_stick(explicit=None):
 
 def safe_name(name, limit=150):
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "file"
-    if len(name) > limit:
-        stem, ext = os.path.splitext(name); name = stem[:limit - len(ext)] + ext
+    if len(name) > limit or len(os.fsencode(name)) > limit + 50:       # drives count bytes: a Chinese letter is 3
+        stem, ext = os.path.splitext(name); ext = ext[:20]; stem = stem[:limit - len(ext)]
+        while len(os.fsencode(stem + ext)) > limit + 50: stem = stem[:-1]
+        name = stem + ext
     return name
 
 def new_out_dir(stick):
@@ -103,7 +105,7 @@ def open_map(path):
 
 # ----------------------------------------------------------------------------------------- what the person lost
 
-IMG = {"jpg", "jpeg", "png", "gif", "heic", "heif", "bmp", "tif", "tiff", "webp", "dng", "cr2", "nef", "arw"}
+IMG = {"jpg", "jpeg", "png", "gif", "heic", "heif", "bmp", "tif", "tiff", "webp", "dng", "cr2", "nef", "arw", "avif"}
 WORDDOC = {"doc", "docx", "docm", "dot", "dotx", "odt", "rtf", "asd", "wbk", "pages"}
 SHEET = {"xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "numbers", "xar"}
 SLIDES = {"ppt", "pptx", "pptm", "odp", "key"}
@@ -238,6 +240,7 @@ def magic_kind(head):
     if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"): return "doc"
     if head[4:8] == b"ftyp":
         brand = head[8:12]
+        if brand in (b"avif", b"avis"): return "avif"
         return "mov" if brand == b"qt  " else "heic" if brand in (b"heic", b"heix", b"mif1", b"msf1") else "mp4"
     if head.startswith(b"ID3"): return "mp3"
     if head.startswith(b"RIFF") and head[8:12] == b"WAVE": return "wav"
@@ -298,21 +301,23 @@ def pdf_string(s):
     if out[:2] == b"\xfe\xff": return out[2:].decode("utf-16-be", "replace")
     return out.decode("latin-1")
 
-PDF_TEXT_OPS = re.compile(rb"\(((?:\\.|[^\\)])*)\)\s*(?:Tj|'|\")|\[((?:\\.|[^\]])*)\]\s*TJ|<([0-9A-Fa-f\s]+)>\s*Tj|(ET|T\*|Td|TD)\b", re.S)
+PDF_TEXT_OPS = re.compile(rb"\(((?:\\.|[^\\()])*)\)\s*(?:Tj|'|\")|\[((?:\((?:\\.|[^\\()])*\)|[^\[\]()])*)\]\s*TJ|<([0-9A-Fa-f\s]+)>\s*Tj|(ET|T\*|Td|TD)\b", re.S)
 
 def pdf_text(data):
     """Text from a PDF's page streams (simple fonts only), including streams in a damaged or cut-off file."""
-    out = []
+    out = []; work = 0
     for m in re.finditer(rb"stream\r?\n", data):
+        if work > 400_000_000: break                       # a hostile file can make each piece huge
         start = m.end(); end = data.find(b"endstream", start)
         raw = data[start:end if end > 0 else min(len(data), start + 20_000_000)]
-        before = data[max(0, m.start() - 400):m.start()]
+        before = data[max(0, m.start() - 400):m.start()]; work += len(raw) + (len(data) - start if end < 0 else 0)
         if b"/FlateDecode" in before:
             d = zlib.decompressobj()
             try: raw = d.decompress(raw, 50_000_000)
             except zlib.error: continue
         elif b"/Filter" in before:
             continue
+        work += len(raw)
         if b"BT" not in raw: continue
         line = []
         for t in PDF_TEXT_OPS.finditer(raw):
@@ -414,7 +419,7 @@ def zip_scan(mm, limit_bytes=1_500_000_000):
         entries.append({"name": name, "data": data, "complete": complete, "crc_ok": crc_ok, "method": meth,
                         "date_time": dos_time(mt, md), "utf8": bool(flag & 0x800)})
         total += len(data)
-        if total > limit_bytes: break
+        if total > limit_bytes: entries[-1]["stopped"] = True; break
         pos = end if complete and end > i else i + 4
     return entries
 
@@ -451,7 +456,8 @@ def content_types(names):
 
 def zip_ok(path):
     try:
-        with zipfile.ZipFile(path) as z: return z.testzip() is None
+        with zipfile.ZipFile(path) as z:
+            return sum(i.file_size for i in z.infolist()) > 50 << 30 or z.testzip() is None      # not unpacked if it claims 50 GB
     except Exception:
         return False
 
@@ -487,6 +493,7 @@ def repair_zip(path, out_folder, stem, ext):
             zi.compress_type = zipfile.ZIP_STORED if e["method"] == 0 else zipfile.ZIP_DEFLATED
             z.writestr(zi, e["data"])
     notes = [f"{len(seen)} parts saved"]
+    if entries[-1].get("stopped"): notes.append("this file is too big to go through completely here, so parts near its end are NOT in the copy; use 'Repair broken files' for all of it")
     if parts: notes.append(f"the readable start of {len(parts)} cut-off part(s) saved in '{os.path.basename(pdir)}'")
     if bad: notes.append(f"{len(bad)} damaged or cut-off part(s) left out: " + ", ".join(bad[:6]) + ("..." if len(bad) > 6 else ""))
     if is_ooxml and not any(n in seen for n in ("word/document.xml", "xl/workbook.xml", "ppt/presentation.xml")):
@@ -827,7 +834,8 @@ def repair_mp4(path, ref_path, out_folder, stem, ext):
         if moov and mdat and stco_max(moov, n) < n and b"?" in types:
             last = atoms[-2] if len(atoms) > 1 else atoms[0]
             out = unique_path(out_folder, f"{stem} (repaired){ext}")
-            with open(out, "wb") as o: o.write(mm[:last[1] + last[2]])
+            with open(out, "wb") as o:
+                for p in range(0, last[1] + last[2], 8 << 20): o.write(mm[p:min(last[1] + last[2], p + (8 << 20))])
             return out, ["removed damaged bytes after the end of the video"]
         ref_moov = None; notes = []
         if ref_path:
@@ -1342,6 +1350,21 @@ def whole_disks(dev):
             if rc == 0 and txt.strip().isdigit(): out.add("disk" + txt.strip())
     return out
 
+def drive_known(path, got):
+    """Do we really know which physical disk this is on? If not, searching free space while saving there isn't safe."""
+    if OS == "Linux":
+        if any(os.path.exists("/sys/class/block/" + x) for x in got): return True
+        mp = mount_source(path)[1]; fs = ""
+        try:
+            with open("/proc/self/mounts") as f:
+                for line in f:
+                    p = line.split()
+                    if p[1].replace("\\040", " ") == mp: fs = p[2]
+        except (OSError, IndexError): pass
+        return fs in ("tmpfs", "ramfs", "nfs", "nfs4", "cifs", "smb3", "9p", "virtiofs")       # memory or another computer
+    if OS == "Windows": return path.startswith("\\\\") or any(x.startswith("disk") for x in got)
+    return any(re.match(r"disk\d", x) for x in got) or mount_source(path)[0].startswith("//")
+
 def drives_of(path):
     if OS == "Windows":
         return whole_disks(os.path.splitdrive(os.path.abspath(path))[0] or "C:")
@@ -1370,6 +1393,7 @@ class Session:
         self.hashes = set(); self.mounts = []; self.full = False; self.btrfs_top = {}
         self.deadline = time.time() + 60 * args.max_minutes
         self.walk_cap = 300_000; self.top = args.max_files
+        self.look = False       # the stick is on the drive being searched: say where things are, copy nothing onto it
 
     def time_left(self): return self.deadline - time.time()
 
@@ -1387,7 +1411,15 @@ class Session:
              mtime=None, sub=None):
         """Copy a candidate (file or bytes) onto the stick. Same contents twice are kept once."""
         if self.full: return None
-        size = len(data) if data is not None else (os.path.getsize(src) if src else 0)
+        try: size = len(data) if data is not None else (os.path.getsize(src) if src else 0)
+        except OSError: return None                          # it vanished meanwhile (caches do that)
+        if self.look:
+            if section == "unnamed": return None
+            inside = not src or src.startswith((self.mnt, "\\\\"))      # in a snapshot, or put together from pieces
+            self.found.append({"score": round(score, 3), "file": (orig or name) if inside else src, "source": source, "original": orig or src or "",
+                               "why": why + ("; run Unbrick from its stick to get this copy" if inside else ""), "section": section, "size": size,
+                               "date": fmt_time(mtime) if mtime else ""})
+            return self.found[-1]["file"]
         if not self._room(size):
             self.full = True; say("  The stick is full: stopped saving more files. Free some space and run it again."); return None
         folder = os.path.join(self.out, SECT[section], *( [sub] if sub else []))
@@ -1612,7 +1644,7 @@ def earlier_versions(s, folders):
             if n: s.place("versions", f"{label}: {n} match(es)")
     # rename copies so the version date shows: "budget (version 2026-12-01).xlsx"
     for c in s.found:
-        if c["section"] == "versions" and "(version" not in c["file"]:
+        if c["section"] == "versions" and "(version" not in c["file"] and not s.look:
             m = re.search(r"(\d{4}-\d{2}-\d{2})", c["source"]); stem, ext = os.path.splitext(c["file"])
             if m:
                 new = f"{stem} (version {m.group(1)}){ext}"
@@ -1756,7 +1788,8 @@ def vim_swap(path):
 def name_patterns(s, roots):
     """One walk over the person's folders: similar names (copies, '(1)', .bak), editor swap and autosave files,
     Word temp copies (~WRL....tmp)."""
-    found = 0
+    found = 0; hits = []       # the best ones are copied at the end: "photo" matches every photo on the drive
+    def keep(p=None, **k): hits.append((p, k))
     for root in roots:
         for e in s.walk(root):
             n = e.name
@@ -1769,7 +1802,7 @@ def name_patterns(s, roots):
                     sc, why = s.want.score(os.path.basename(orig), st.st_mtime, None, text)
                     if sc >= THRESH:
                         found += 1
-                        s.keep(data=text.encode("utf-8"), section="apps", name=os.path.basename(orig) or m.group(1),
+                        keep(data=text.encode("utf-8"), section="apps", name=os.path.basename(orig) or m.group(1),
                                source="Vim swap file (left by an editor crash)", orig=orig,
                                score=sc, why=why + "; rebuilt from the editor's swap file", mtime=st.st_mtime)
                 continue
@@ -1778,7 +1811,7 @@ def name_patterns(s, roots):
                 sc, why = s.want.score(em.group(1), st.st_mtime, None)
                 if sc >= THRESH:
                     found += 1
-                    s.keep(e.path, section="apps", name=em.group(1), source="editor / app backup copy", orig=e.path, score=sc, why=why, mtime=st.st_mtime)
+                    keep(e.path, section="apps", name=em.group(1), source="editor / app backup copy", orig=e.path, score=sc, why=why, mtime=st.st_mtime)
                 continue
             if re.match(r"^~WR[LDF]\d+\.tmp$|^~\$|\.asd$|\.wbk$|\.xar$", n, re.I):
                 if st.st_size < 2048: continue                       # Office "owner" lock files hold no content
@@ -1786,13 +1819,16 @@ def name_patterns(s, roots):
                 sc, why = s.want.score(n, st.st_mtime, kind, text)
                 if sc >= THRESH:
                     found += 1; ext = "." + kind if kind in ZIPDOCS | {"doc", "pdf", "rtf"} else os.path.splitext(n)[1]
-                    s.keep(e.path, section="apps", name=os.path.splitext(n)[0] + ext, source="Office temporary copy", orig=e.path,
+                    keep(e.path, section="apps", name=os.path.splitext(n)[0] + ext, source="Office temporary copy", orig=e.path,
                            score=sc, why=why, mtime=st.st_mtime)
                 continue
             sc, why = s.want.score(n, st.st_mtime, quick_kind(e.path, s.want))
             if sc >= THRESH:
                 found += 1
-                s.keep(e.path, section="apps", name=n, source="similar file still on the drive", orig=e.path, score=sc, why=why, mtime=st.st_mtime)
+                keep(e.path, section="apps", name=n, source="similar file still on the drive", orig=e.path, score=sc, why=why, mtime=st.st_mtime)
+                if len(hits) > 20 * s.top: hits.sort(key=lambda h: -h[1]["score"]); del hits[s.top:]
+    hits.sort(key=lambda h: -h[1]["score"])
+    for p, k in hits[:s.top]: s.keep(p, **k)
     return found
 
 def png_text(path):
@@ -1823,7 +1859,7 @@ def thumbnails(s, hs):
         if OS == "Windows" and s.want.wants_pictures():   # Windows thumbcache: pictures without names
             for db in glob.glob(os.path.join(h, "AppData", "Local", "Microsoft", "Windows", "Explorer", "thumbcache_*.db")):
                 unnamed += carve_unnamed(s, db, "Windows thumbnail cache", limit=400)
-    if OS == "Darwin":                                    # QuickLook cache knows file names
+    if OS == "Darwin" and not s.look:                     # QuickLook cache knows file names
         dirs = glob.glob("/private/var/folders/*/*/C/com.apple.QuickLook.thumbnailcache")
         for d in dirs:
             db = os.path.join(d, "index.sqlite"); blob = os.path.join(d, "thumbnails.data")
@@ -1892,6 +1928,7 @@ def ro_sqlite(path, s):
         con.execute("select 1").fetchone(); return con
     except sqlite3.Error:
         pass
+    if s.look: return None
     try:
         os.makedirs(s.work, exist_ok=True); tmp = unique_path(s.work, "db"); shutil.copyfile(path, tmp)
         return sqlite3.connect(tmp)
@@ -1950,7 +1987,7 @@ def cache_entry(path):
         with open(path, "rb") as f: data = f.read(60_000_000)
     except OSError:
         return None, None
-    if data[:8] == CHROME_MAGIC:
+    if data[:8] == CHROME_MAGIC and len(data) >= 24:
         kl = struct.unpack("<I", data[12:16])[0]; key = data[20:20 + kl].decode("latin-1", "replace")
         urls = re.findall(r"https?://\S+", key); body = data[20 + kl:]; e = body.find(CHROME_EOF)
         body = body[:e] if e >= 0 else body
@@ -1970,7 +2007,7 @@ def browser_caches(s, hs):
             if not os.path.isdir(base): continue
             for e in s.walk(base, depth=6, skip=set(), cap=60_000):
                 url, body = cache_entry(e.path)
-                if not url or not body: continue
+                if not url or not body or not os.path.exists(e.path): continue
                 nm = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(url).path)) or "page"
                 k = magic_kind(body[:65536])
                 if k is None and body[:2] == b"\x1f\x8b":
@@ -2134,7 +2171,7 @@ def free_space(s, dev):
     say("  Searching the drive's free space with PhotoRec. This can take hours on a big drive; it only reads the drive.")
     d = dev
     if OS == "Windows" and re.fullmatch(r"[A-Za-z]:", dev): d = "\\\\.\\" + dev
-    run([pr, "/log", "/d", os.path.join(dest, "f"), "/cmd", d, f"options,paranoid,{opts},freespace,search"], timeout=48 * 3600)
+    rc, _ = run([pr, "/log", "/d", os.path.join(dest, "f"), "/cmd", d, f"options,paranoid,{opts},freespace,search"], timeout=48 * 3600)
     hits = []; total = 0
     for e in s.walk(dest, skip=set()):
         if e.name in ("report.xml", "photorec.log"): continue
@@ -2142,6 +2179,7 @@ def free_space(s, dev):
         text = doc_text(e.path) if s.want.words and st.st_size < 30_000_000 else None
         sc, why = s.want.score(e.name, st.st_mtime, kind_of(e.path), text)
         if sc >= THRESH: hits.append((sc, e.path, why, st))
+    if rc != 0 and not total: s.place("free", f"Free space: PhotoRec couldn't search {dev}, so it was NOT checked"); return
     hits.sort(key=lambda h: -h[0])
     for sc, p, why, st in hits[:s.top]:
         s.found.append({"score": round(sc * 0.9, 3), "file": p, "source": "free space on " + dev + " (PhotoRec)", "original": "",
@@ -2221,6 +2259,7 @@ def salvage_text(path, out_folder):
 
 def auto_repair(s):
     """Check every copy found; repair the damaged ones (never touching the copy itself)."""
+    if s.look: return
     dest = os.path.join(s.out, SECT["repaired"]); fixed = 0; broken = 0
     for c in list(s.found):
         if c["section"] in ("repaired", "reconstructed") or c["file"].endswith(".txt") or s.time_left() < -300: continue
@@ -2250,7 +2289,7 @@ def write_report(s, header, extra=()):
     if not s.found: lines.append("  Nothing that matches. See 'If nothing was found' below.")
     for c in s.found[:400]:
         tag = "GUESS, NOT ORIGINAL" if c["section"] == "reconstructed" else f"{c['score'] * 100:3.0f}%  {confidence(c['score']):11}"
-        lines.append(f"  {tag}  {os.path.relpath(c['file'], s.out)}")
+        lines.append(f"  {tag}  {c['file'] if s.look else os.path.relpath(c['file'], s.out)}")
         lines.append(f"        from: {c['source']}" + (f"  (was {c['original']})" if c.get("original") else ""))
         if c.get("why"): lines.append(f"        why:  {c['why']}")
     if s.unnamed:
@@ -2270,7 +2309,7 @@ def write_report(s, header, extra=()):
               "  - Email: if you ever sent or received the file, it is still in your mail.",
               "  - Run it again with fewer or different words, or without a date.",
               "  - Stop using the drive the file was on: every new file can overwrite what is left of it.",
-              "", "Nothing on the computer was changed. Everything above is a copy on the stick."]
+              "", "Nothing on the computer was changed. " + ("Nothing was copied: the list above says where each one is." if s.look else "Everything above is a copy on the stick.")]
     os.makedirs(s.out, exist_ok=True)
     with open(os.path.join(s.out, "report.txt"), "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
     with open(os.path.join(s.out, "report.json"), "w", encoding="utf-8") as f:
@@ -2323,15 +2362,19 @@ def cmd_search(args):
     if same and args.carve:
         say("The stick is on the same drive as the files you want back, and searching free space while saving here could overwrite them. "
             "Run Deep Recovery from the Unbrick stick (or save to another drive with --stick)."); return 1
-    if same:   # snapshots, backups and app copies are frozen, intact copies: saving next to them can't harm them
-        say("Saving on the same drive, so only the safe steps run: earlier versions (snapshots, backups) and app/cloud copies. "
-            "For a deeper search of free space, run it from the Unbrick stick.")
+    if args.carve and not (drive_known(stick, mine) and (OS != "Windows" or any(x.startswith("disk") for x in whole_disks(args.carve)))):
+        say("Unbrick can't tell which physical drive it would save to, and saving on the drive being searched could overwrite your files. "
+            "Run Deep Recovery from the Unbrick stick."); return 1
+    if same:   # saving anything here could land on top of the deleted file
+        say("Unbrick is on the same drive as your files, and saving copies here could overwrite what you lost. So this only lists where copies "
+            "are; nothing is copied. To save them and search deeper, run it from the Unbrick stick.")
         args.no_memory = True
     if not os.path.isdir(stick) or not os.access(stick, os.W_OK):
         say("The stick can't be written to. Check it isn't locked or full, then try again."); return 1
     try: s = Session(stick, want, args)
     except OSError:
         say("The stick's Recovered folder can't be written to. Check the stick isn't locked or full (or was set up by another user), then try again."); return 1
+    s.look = same
     desc = " ".join(x for x in [f'"{want.text}"' if want.text else "", f"type {want.typetext}" if want.types else "",
                                 f"dated around {want.whentext}" if want.when else ""] if x)
     say(f"Deep Recovery: looking for {desc}. Your computer is only read, never changed.")
@@ -2361,7 +2404,7 @@ def cmd_search(args):
         say(f"Found {len(s.found)} candidate(s)" + (f", {s.unnamed} unnamed picture(s)" if s.unnamed else "") +
             (f", {len(s.redownload)} you can download again" if s.redownload else "") + ".")
         if best: say(f"Best match ({best['score'] * 100:.0f}%, {confidence(best['score'])}): {os.path.basename(best['file'])} from {best['source']}")
-        say(f"Everything is on the stick in {s.out}  (read report.txt there)")
+        say(f"The list of where they are: {os.path.join(s.out, 'report.txt')}" if s.look else f"Everything is on the stick in {s.out}  (read report.txt there)")
         return 0
     say("Nothing matching was found. The report on the stick lists what else you can try: " + os.path.join(s.out, "report.txt"))
     return 1
@@ -2389,7 +2432,12 @@ def cmd_repair(args):
     say(f"Repairing {os.path.basename(src)} (the original is only read, never changed)...")
     made, notes, broken = [], [], None
     try:
-        made, notes, broken = check_and_repair(src, dest, ref=args.reference, find_ref_in=None)
+        try: made, notes, broken = check_and_repair(src, dest, ref=args.reference, find_ref_in=None)
+        except OSError as e:
+            shutil.rmtree(dest, ignore_errors=True)          # our own half-written copy, in the folder made for this run
+            say("  The stick is full. Free some space on it and try again." if e.errno == 28 else "  Part of this file or the stick couldn't be read or written."); return 1
+        except (struct.error, ValueError, IndexError, TypeError, RecursionError, MemoryError):
+            shutil.rmtree(dest, ignore_errors=True); notes, broken = ["it is too badly damaged to rebuild"], True
         if broken is False and not args.ai: say("  " + "; ".join(notes))
         for m, kind in made:
             s.found.append({"score": 1.0, "file": m, "source": "repair of " + os.path.basename(src), "original": src,

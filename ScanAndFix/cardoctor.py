@@ -52,9 +52,10 @@ class PosixSerial:
         if not r: return b""
         try: return os.read(self.fd, 4096)
         except (BlockingIOError, InterruptedError): return b""
-        except OSError: return b""
+        except OSError: time.sleep(min(t, 0.05)); return b""     # unplugged: don't spin
     def drain(self):
-        while self.read(0.05): pass
+        end = time.time() + 1                                  # a gadget that never stops talking must not hold us here
+        while time.time() < end and self.read(0.05): pass
     def close(self):
         try: os.close(self.fd)
         except OSError: pass
@@ -98,7 +99,8 @@ class WinSerial:
             if time.time() >= end: return b""
             time.sleep(0.02)
     def drain(self):
-        while self.read(0.05): pass
+        end = time.time() + 1                                  # a gadget that never stops talking must not hold us here
+        while time.time() < end and self.read(0.05): pass
     def close(self): self.k.CloseHandle(self.h)
 
 
@@ -112,7 +114,8 @@ class TcpLink:
         try: return self.s.recv(4096)
         except (socket.timeout, OSError): return b""
     def drain(self):
-        while self.read(0.05): pass
+        end = time.time() + 1                                  # a gadget that never stops talking must not hold us here
+        while time.time() < end and self.read(0.05): pass
     def close(self): self.s.close()
 
 
@@ -172,8 +175,8 @@ class ELM:
         if lines is None: return "timeout", []
         status = None; hexl = []
         for l in lines:
-            u = l.upper()
-            if any(u.startswith(n) for n in NOISE): continue
+            u = re.sub(r"^SEARCHING\.*\s*", "", l.upper())        # some adapters put the answer on the same line
+            if not u or any(u.startswith(n) for n in NOISE): continue
             for k, v in ERRORS.items():
                 if u == k or u.startswith(k + " ") or (k != "?" and k in u): status = status or v; break
             else:
@@ -221,6 +224,8 @@ def init_adapter(elm):
     return re.search(r"ELM327\s*v?[\d.]+\w*", ident, re.I).group(0) if re.search(r"ELM327\s*v?[\d.]+\w*", ident, re.I) else ident.strip()
 
 
+BLOCKED = {}   # port: errno, for ports that exist but would not open
+
 def find_adapter(port_arg, thorough):
     """-> (elm, link name, version) or (None, tried list, None)."""
     tried = []
@@ -230,9 +235,13 @@ def find_adapter(port_arg, thorough):
         is_tcp = bool(re.fullmatch(r"[\d.]+:\d+", p))
         for b in ([0] if is_tcp else bauds):
             try: link = open_link(p, b or 38400)
-            except Exception as e: log(f"open {p}@{b}: {e}"); break
-            tried.append(p)
-            elm = ELM(link); v = init_adapter(elm)
+            except Exception as e:
+                log(f"open {p}@{b}: {e}")
+                if isinstance(e, PermissionError) or getattr(e, "errno", 0) in (13, 16): BLOCKED[p] = e.errno
+                break
+            tried.append(p); elm = ELM(link)
+            try: v = init_adapter(elm)
+            except OSError as e: log(f"talk {p}@{b}: {e}"); link.close(); break     # one bad port must not stop the search
             if v: return elm, link.name, v
             link.close()
             if re.search(r"Bluetooth|rfcomm|OBD|ELM|V-?LINK", p, re.I): break   # BT ignores baud; no point repeating
@@ -240,8 +249,9 @@ def find_adapter(port_arg, thorough):
         for host, port in WIFI:
             try: link = TcpLink(host, port)
             except OSError: continue
-            tried.append(f"Wi-Fi {host}:{port}")
-            elm = ELM(link); v = init_adapter(elm)
+            tried.append(f"Wi-Fi {host}:{port}"); elm = ELM(link)
+            try: v = init_adapter(elm)
+            except OSError as e: log(f"talk {host}: {e}"); v = None
             if v: return elm, link.name, v
             link.close()
     return None, sorted(set(tried)), None
@@ -320,10 +330,11 @@ def read_dtcs(elm, mode):
     """Mode 03/07/0A -> (status, [codes])."""
     st, fr = elm.query(mode, t=8)
     resp = int(mode, 16) + 0x40; codes = []
+    if st == "ok" and not any(f and f[0] == resp for f in fr): st = "refused"    # e.g. 7F: the car said no, which isn't "no codes"
     for f in fr:
         if not f or f[0] != resp: continue
         body = f[1:]
-        if elm.can and len(body) % 2 == 1: body = body[1:]      # CAN replies start with a count byte
+        if len(body) % 2 == 1: body = body[1:]                  # CAN replies start with a count byte (older cars always send 6)
         for i in range(0, len(body) - 1, 2):
             c = cardtc.decode_bytes(body[i], body[i + 1])
             if c and c not in codes: codes.append(c)
@@ -368,7 +379,7 @@ def step1_adapter(port_arg, thorough):
     say(""); say("1. Is an OBD adapter plugged in?")
     how("the adapter turns the car's diagnostic socket into a serial port; USB ones appear as a 'usbserial' or COM port, "
         "Bluetooth ones once paired, Wi-Fi ones at 192.168.0.10 after you join their network.")
-    ports = [port_arg] if port_arg else candidate_ports()
+    ports = [port_arg] if port_arg else ["COM1 to COM40"] if OS == "Windows" else candidate_ports()
     if port_arg: say(f"  Using the port you gave: {port_arg}")
     else: say(f"  Ports to try: {', '.join(ports) if ports else 'none on USB or Bluetooth'}; then Wi-Fi adapters.")
     return ports
@@ -379,6 +390,9 @@ def step2_talks(port_arg, thorough):
     elm, name, ver = find_adapter(port_arg, thorough)
     if not elm:
         say("  BROKEN: no OBD adapter answered." + (f" Tried: {', '.join(name)}." if name else ""))
+        for p, n in sorted(BLOCKED.items()):
+            say(f"  {p} is there but " + ("this account isn't allowed to open it. Run Unbrick as administrator (sudo), or add yourself to the 'dialout' group and sign in again."
+                if n == 13 else "another program is using it. Close other car or serial programs and try again."))
         say("  Check: the adapter's light is on (it's powered by the car's socket); USB: try another cable/port, and on Windows")
         say("  install the CH340 or CP2102 driver from the chip maker; Bluetooth: pair it first (PIN 1234 or 0000);")
         say("  Wi-Fi: join the adapter's Wi-Fi network (often 'WiFi_OBDII') first. See Guide/Cars.md.")
@@ -421,23 +435,27 @@ def step4_battery(elm, sup):
     if r:
         m = re.search(r"(\d+(\.\d+)?)\s*V?", " ".join(r))
         if m: v = float(m.group(1))
+    if v is not None and not 6 <= v <= 32: log(f"ATRV {v} is not a believable voltage"); v = None    # some clones always say 0.0V
     if v is None and 0x42 in sup:
         d = elm.mode01(0x42); v = decode_pid(0x42, d) if d else None
     rpm = None
     if 0x0C in sup:
         d = elm.mode01(0x0C); rpm = decode_pid(0x0C, d) if d else None
     running = bool(rpm and rpm > 300)
-    if v is None: say("  NOTE: this adapter can't read the voltage."); return dict(volts=None, running=running, rpm=rpm, ok=None)
-    state = "engine running" if running else "engine off"
+    if v is None or v < 6: say("  NOTE: this adapter can't read the voltage."); return dict(volts=None, running=running, rpm=rpm, ok=None)
+    if v > 18: say(f"  NOTE: {v:.1f} V: this looks like a 24 V vehicle, which this check can't judge."); return dict(volts=v, running=running, rpm=rpm, ok=None)
+    if rpm is None and v >= 11.8: say(f"  NOTE: {v:.1f} V, but the car didn't say if the engine is running, so this can't be judged."); return dict(volts=v, running=False, rpm=None, ok=None)
+    state = "engine running" if running else "engine off" if rpm is not None else "engine state unknown"
     ok = True
     if running:
-        if v < 13.2: say(f"  PROBLEM: {v:.1f} V with the {state}: the alternator isn't charging. Check the alternator belt and the battery light."); ok = False
-        elif v > 15.0: say(f"  PROBLEM: {v:.1f} V with the {state}: overcharging, which can boil the battery. The alternator's regulator is likely faulty."); ok = False
+        if v < 12.5: say(f"  PROBLEM: {v:.1f} V with the {state}: the alternator doesn't seem to be charging. Check the battery light, and the alternator belt with the engine OFF."); ok = False
+        elif v < 13.2: say(f"  NOTE: {v:.1f} V with the {state}: on the low side. Many newer cars do this on purpose (smart charging); on an older car, or with the battery light on, have the alternator tested."); ok = None
+        elif v > 15.0: say(f"  PROBLEM: {v:.1f} V with the {state}: higher than normal. Overcharging can damage the battery; have the alternator tested (cheap adapters can also read a little high)."); ok = False
         else: say(f"  ok: {v:.1f} V with the {state}: charging normally.")
     else:
-        if v < 11.8: say(f"  PROBLEM: {v:.1f} V with the {state}: the battery is flat or failing; it may not start. Charge it, then have it tested."); ok = False
+        if v < 11.8: say(f"  PROBLEM: {v:.1f} V with the {state}: the battery is flat or failing; the car may not start. Charge it, then have it tested."); ok = False
         elif v < 12.3: say(f"  NOTE: {v:.1f} V with the {state}: the battery is low. A long drive or a charger will help; if it keeps happening, it's worn."); ok = False
-        else: say(f"  ok: {v:.1f} V with the {state}: battery is healthy.")
+        else: say(f"  ok: {v:.1f} V with the {state}: well charged. (Voltage alone can't show how worn a battery is.)")
     return dict(volts=v, running=running, rpm=rpm, ok=ok)
 
 def explain_code(c, kind):
@@ -451,27 +469,35 @@ def step5_codes(elm, sup):
     say(""); say("5. Check-engine light and fault codes")
     how("the engine computer stores a code (like P0420) when a test fails. 'Stored' codes lit the light; 'pending' failed once "
         "and are waiting to see if it happens again; 'permanent' ones only go away once the car proves itself fixed.")
-    res = dict(mil=None, stored=[], pending=[], permanent=[], status=None, explained={})
-    d = elm.mode01(0x01) if 0x01 in sup else None
-    if d and len(d) >= 4:
-        s = decode_status(d); res["status"] = s; res["mil"] = s["mil"]
+    res = dict(mil=None, stored=[], pending=[], permanent=[], status=None, explained={}, unread=[])
+    ds = [f[2:] for f in elm.query("0101")[1] if len(f) >= 6 and f[0] == 0x41 and f[1] == 0x01] if 0x01 in sup else []
+    if ds:   # more than one computer can answer (engine and gearbox): any of them can switch the light on
+        al = [decode_status(d) for d in ds]; s = max(al, key=lambda x: len(x["monitors"]))
+        s["mil"] = any(x["mil"] for x in al); s["count"] = sum(x["count"] for x in al); res["status"] = s; res["mil"] = s["mil"]
         say(f"  Check-engine light: {'ON' if s['mil'] else 'off'}; the car says {s['count']} code(s) are stored.")
     for mode, key, kind in (("03", "stored", "stored"), ("07", "pending", "pending"), ("0A", "permanent", "permanent")):
         st, codes = read_dtcs(elm, mode); res[key] = codes
-        if st not in ("ok", "nodata"): log(f"mode {mode}: {st}")
-    if res["mil"] is not None and res["mil"] and not res["stored"]:
-        say("  NOTE: the light is on but no generic codes came back; the fault is in a part only a brand-specific scanner reads.")
+        if st not in ("ok", "nodata"):
+            log(f"mode {mode}: {st}")
+            if mode != "0A" and not (mode == "07" and st == "refused"): res["unread"].append(kind)   # older cars have no permanent list
+    if res["status"] and res["status"]["count"] > len(res["stored"]) and "stored" not in res["unread"]:
+        if res["stored"]: say(f"  NOTE: the car counts {res['status']['count']} stored code(s) but only {len(res['stored'])} came through. Run Check again to catch the rest.")
+        elif not res["mil"]: res["unread"].append("stored")
+    if res["unread"]: say(f"  NOTE: the {' and '.join(res['unread'])} fault codes could NOT be read, so this check can't say the car has none. Try again; if it repeats, try another adapter.")
+    if res["mil"] is not None and res["mil"] and not res["stored"] and not res["unread"]:
+        say("  NOTE: the light is on but no codes came back. Run Check again; if it's the same, a garage or brand-specific scanner can read more.")
     if 0x21 in sup:
         d = elm.mode01(0x21); km = decode_pid(0x21, d) if d else None
         if km: say(f"  Driven {km:.0f} km ({km * 0.621:.0f} miles) with the light on.")
     allc = [(c, "stored") for c in res["stored"]] + [(c, "pending") for c in res["pending"] if c not in res["stored"]] + \
            [(c, "permanent") for c in res["permanent"] if c not in res["stored"] and c not in res["pending"]]
     if not allc:
-        say("  ok: no fault codes stored, pending or permanent."); return res
+        if not res["unread"] and not res["mil"]: say("  ok: no fault codes in the engine computer. (Airbag, ABS and other computers need a brand-specific scanner.)")
+        return res
     say(f"  {len(allc)} code(s) found:")
     for c, k in allc: res["explained"][c] = explain_code(c, k)
     if any(e["drive"] == cardtc.NO for e in res["explained"].values()):
-        say("  WARNING: at least one code means you shouldn't keep driving far. A FLASHING check-engine light means misfire: stop soon.")
+        say("  WARNING: at least one code means you shouldn't keep driving far. A FLASHING check-engine light means a misfire that can overheat the catalyst: ease off and stop as soon as it's safe.")
     if any(c.startswith("P03") for c in res["stored"] + res["pending"]) and any(c in ("P0420", "P0430") for c in res["stored"]):
         say("  NOTE: fix the misfire before replacing the catalyst; unburnt fuel from misfires is what kills catalysts.")
     lean = {"P0171", "P0174"} & set(res["stored"] + res["pending"])
@@ -486,7 +512,7 @@ def sample_live(elm, sup, n, csv_path):
         row = {"time": time.strftime("%H:%M:%S")}
         for p in pids:
             d = elm.mode01(p)
-            row[PIDS[p][0] + (f" ({PIDS[p][1]})" if PIDS[p][1] else "")] = decode_pid(p, d) if d else ""
+            row[PIDS[p][0] + (f" ({PIDS[p][1]})" if PIDS[p][1] else "")] = "" if not d or decode_pid(p, d) is None else decode_pid(p, d)
         rows.append(row)
         if i < n - 1: time.sleep(0.5)
     if rows and csv_path:
@@ -505,7 +531,7 @@ def step6_live(elm, sup, n, csv_path):
     how(f"we read each sensor {n} times about half a second apart. Fuel trims are how much the computer is correcting the fuel: "
         "within +-10% is normal; more than +10% means it's adding fuel to make up for extra air (a leak), less than -10% means too much fuel.")
     pids, rows = sample_live(elm, sup, n, csv_path)
-    if not rows or not pids: say("  NOTE: the car offers no live readings."); return dict(ok=None)
+    if not rows or not any(col(rows, p) for p in pids): say("  NOTE: the car offers no live readings."); return dict(ok=None)
     ok = True
     rpm = col(rows, 0x0C); running = bool(rpm and max(rpm) > 300)
     last = rows[-1]
@@ -515,7 +541,8 @@ def step6_live(elm, sup, n, csv_path):
     if not running: say("  NOTE: the engine isn't running, so live checks are limited. Start the engine and run Check again for the full test.")
     ct = col(rows, 0x05); rt = col(rows, 0x1F)
     if ct:
-        if max(ct) >= 115: say(f"  PROBLEM: coolant at {max(ct)} C is overheating. Stop the engine; check coolant (only when cold) and the fan."); ok = False
+        if max(ct) >= 115: say(f"  PROBLEM: coolant at {max(ct)} C is overheating. Stop the engine and let it cool for an hour. Never open the coolant cap while it's hot: it can scald you. Then check the coolant level and the fan."); ok = False
+        elif max(ct) <= -38: say(f"  PROBLEM: the coolant sensor reads {max(ct)} C, which means it's unplugged or its wire is broken, not that the engine is that cold. Watch the temperature gauge."); ok = False
         elif running and rt and max(rt) > 900 and max(ct) < 70:
             say(f"  PROBLEM: after {int(max(rt) // 60)} minutes running the engine is only {max(ct)} C. The thermostat is probably stuck open (P0128)."); ok = False
         elif running and max(ct) < 70: say(f"  ok: engine still warming up ({ct[0]} -> {ct[-1]} C). Let it reach 80-100 C for the trim checks to mean much.")
@@ -524,7 +551,8 @@ def step6_live(elm, sup, n, csv_path):
         st, lt = col(rows, s), col(rows, l)
         if not (st or lt) or not running: continue
         tot = (sum(st) / len(st) if st else 0) + (sum(lt) / len(lt) if lt else 0)
-        if tot > 10: say(f"  PROBLEM: bank {bank} fuel trims total {tot:+.0f}%: running lean (adding fuel). Look for vacuum leaks, a dirty MAF or a weak fuel pump."); ok = False
+        if abs(tot) > 10 and ct and max(ct) < 70 and not (rt and max(rt) > 900): say(f"  NOTE: bank {bank} fuel trims total {tot:+.0f}%, but the engine is still cold, so they don't mean much yet. Warm it up and check again.")
+        elif tot > 10: say(f"  PROBLEM: bank {bank} fuel trims total {tot:+.0f}%: running lean (adding fuel). Look for vacuum leaks, a dirty MAF or a weak fuel pump."); ok = False
         elif tot < -10: say(f"  PROBLEM: bank {bank} fuel trims total {tot:+.0f}%: running rich (taking fuel away). Look for a leaking injector or a stuck purge valve."); ok = False
         else: say(f"  ok: bank {bank} fuel trims total {tot:+.0f}% (within +-10%).")
     o2 = col(rows, 0x14)
@@ -537,9 +565,11 @@ def step6_live(elm, sup, n, csv_path):
     if mf is not None:
         bad = {c: n for c, n in mf.items() if n > 0}
         if bad:
-            ok = False
-            say("  PROBLEM: misfires counted: " + ", ".join(f"cylinder {c}: {n}" for c, n in sorted(bad.items())) +
-                ". Swap that cylinder's coil with a neighbour's; if the misfire moves, it's the coil, otherwise the plug or injector.")
+            many = max(bad.values()) >= 20      # a handful over a whole drive is normal; the car stores a P03xx code when it's too many
+            if many: ok = False
+            say(f"  {'PROBLEM' if many else 'NOTE'}: misfires counted: " + ", ".join(f"cylinder {c}: {n}" for c, n in sorted(bad.items())) +
+                (". On a petrol engine, with it OFF and cool, swap that cylinder's coil with a neighbour's; if the misfire moves, it's probably the coil, otherwise the plug or injector."
+                 if many else ". A few are normal; it only matters if there is also a P03xx code or the engine shakes."))
         else: say(f"  ok: no misfires counted on {len(mf)} cylinders.")
     else: say("  (Misfire counters: this car doesn't share them over generic OBD.)")
     return dict(ok=ok, rows=rows)
@@ -559,7 +589,8 @@ def step7_readiness(codes):
         say(f"  NOT READY: {len(todo)} monitors unfinished. US inspections allow at most 1 (2 for 1996-2000 cars).")
         say("  Drive normally for a few days (a mix of town and a steady 20 minutes on a main road, with a cold start each morning) and check again.")
         ok = False
-    elif ok: say("  ok: the emissions self-tests are done and the light is off.")
+    elif ok and not done: say("  NOTE: the car lists no finished self-tests, so this can't be judged."); return None
+    elif ok: say(f"  ok: the light is off and {'the emissions self-tests are done' if not todo else 'only one self-test is unfinished, which is allowed'}.")
     return ok
 
 
@@ -573,7 +604,7 @@ def clear_codes(elm, sup, codes, save_report):
     ff = {}
     st, fr = elm.query("020200")
     for f in fr:
-        if len(f) >= 5 and f[0] == 0x42 and f[1] == 0x02: ff["caused by"] = cardtc.decode_bytes(f[3], f[4])
+        if len(f) >= 5 and f[0] == 0x42 and f[1] == 0x02 and cardtc.decode_bytes(f[3], f[4]): ff["caused by"] = cardtc.decode_bytes(f[3], f[4])
     for p in (0x04, 0x05, 0x0C, 0x0D, 0x06, 0x07):
         if p in sup:
             st, fr = elm.query(f"02{p:02X}00")
@@ -581,7 +612,9 @@ def clear_codes(elm, sup, codes, save_report):
                 if len(f) >= 4 and f[0] == 0x42 and f[1] == p: ff[PIDS[p][0]] = decode_pid(p, f[3:])
     if ff:
         say("  Freeze frame: " + "; ".join(f"{k}: {v}" for k, v in ff.items()))
+    else: say("  Freeze frame: the car didn't give one.")
     path = save_report()
+    if not path: say("  Stopped: the codes couldn't be saved first (is the stick full or write-protected?), so nothing was cleared."); return False
     say(f"  Saved first: {path}")
     try: ans = input('  Type CLEAR (in capitals) to clear the codes, anything else to stop: ').strip()
     except EOFError: ans = ""
@@ -589,7 +622,9 @@ def clear_codes(elm, sup, codes, save_report):
     st, fr = elm.query("04", t=10)
     ok = st == "ok" and any(f and f[0] == 0x44 for f in fr)
     st2, left = read_dtcs(elm, "03")
-    if ok and not left:
+    if ok and st2 not in ("ok", "nodata"): say("  The car accepted the clear, but the codes couldn't be read back to prove it. Run Check again."); return True
+    if ok and left: say(f"  The car cleared the codes, but {', '.join(left)} came straight back: that fault is still there and needs repairing."); return False
+    if ok:
         say("  Cleared. The light should be off now; codes listed as 'permanent' stay until the car proves the fault fixed.")
         return True
     say("  The car didn't clear the codes. The engine must be OFF with the ignition ON for most cars to accept this; try again like that.")
@@ -602,7 +637,8 @@ def parse(argv):
     it = iter(argv)
     for x in it:
         if x == "--port": a["port"] = next(it, None)
-        elif x == "--samples": a["samples"] = max(1, min(600, int(next(it, "10"))))
+        elif x == "--samples":
+            n = next(it, "10"); a["samples"] = max(1, min(600, int(n))) if n.isdigit() else None
         elif x == "--clear": a["clear"] = True
         elif x == "--out": a["out"] = next(it, None)
         elif x in ("-h", "--help"): print(__doc__); sys.exit(0)
@@ -618,12 +654,15 @@ def main(argv):
     rep, csvp, logp = (os.path.join(out, f"car-{stamp}{x}") for x in (".txt", "-live.csv", "-log.txt"))
     def save():
         try:
-            with open(rep, "w") as f: f.write("\n".join(OUT_LINES) + "\n")
-            with open(logp, "w") as f: f.write("\n".join(LOG) + "\n")
+            with open(rep, "w", encoding="utf-8", errors="replace") as f: f.write("\n".join(OUT_LINES) + "\n")
+        except OSError: return None
+        try:
+            with open(logp, "w", encoding="utf-8", errors="replace") as f: f.write("\n".join(LOG) + "\n")
         except OSError: pass
         return rep
 
-    say("Car doctor: checking the car through its OBD-II socket, step by step. Nothing on the car is changed.")
+    say("Car doctor: checking the car through its OBD-II socket, step by step. Nothing on the car is changed" + (" until you type CLEAR." if a["clear"] else "."))
+    say("Only do this parked, in neutral or Park with the handbrake on. If the engine runs, be outdoors: exhaust gas in a garage can kill.")
     elm = None
     try:
         step1_adapter(a["port"], thorough)
@@ -641,11 +680,15 @@ def main(argv):
             if not (codes["stored"] or codes["pending"] or codes["mil"]): say(""); say("No codes to clear.")
             else: clear_codes(elm, sup, codes, save)
         say("")
-        problems = [x for x, ok in (("battery", bat.get("ok")), ("fault codes", not (codes["stored"] or codes["pending"])),
-                                    ("live data", live.get("ok")), ("inspection readiness", ready)) if ok is False]
-        say("Summary: " + ("all checks passed." if not problems else "look at: " + ", ".join(problems) + " (details above)."))
-        say(f"Report: {rep}"); say(f"Live data (opens in Excel/Numbers): {csvp}")
-        save(); return 1 if problems else 0
+        checks = (("battery", bat.get("ok")), ("fault codes", False if codes["stored"] or codes["pending"] or codes["mil"] else None if codes["unread"] else True),
+                                    ("live data", live.get("ok")), ("inspection readiness", ready))
+        problems = [x for x, ok in checks if ok is False]; unsure = [x for x, ok in checks if ok is None]
+        say("Summary: " + ("look at: " + ", ".join(problems) + " (details above)." if problems else "all checks passed." if not unsure else "no problems found in what could be checked."))
+        if unsure: say(f"Not fully checked: {', '.join(unsure)} (see the notes above).")
+        if os.path.isfile(csvp): say(f"Live data (opens in Excel/Numbers): {csvp}")
+        say(f"Report: {rep}")
+        if not save(): say("The report couldn't be saved (is the stick full or write-protected?).")
+        return 1 if problems else 0
     except KeyboardInterrupt:
         say("Stopped."); save(); return 2
     except Exception as e:

@@ -2,7 +2,7 @@
 
 keywords: turns off randomly shuts down randomly restarts randomly power cuts out sudden shutdown
 os: Both
-tool: explain, hardware, lifesupport
+tool: hwdetective, explain
 
 ## Symptoms
 - Turns off without warning
@@ -16,7 +16,8 @@ tool: explain, hardware, lifesupport
 3. Test memory: Windows Memory Diagnostic; Mac Apple Diagnostics (Apple silicon: hold power, then Cmd+D at startup options; Intel: hold D at startup).
 
 ## Unbrick tool
-Run: explain, hardware, lifesupport
+- More tools > Hardware detective
+- More tools > Explain what went wrong
 
 ## When to stop and get a pro
 - Power supply or battery failure suspected.

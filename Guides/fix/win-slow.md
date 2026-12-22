@@ -2,7 +2,7 @@
 
 keywords: slow sluggish laggy takes forever freezing hangs high cpu 100% disk usage fan loud crawling
 os: Windows
-tool: slowpc (Slow computer), or lifesupport (Life support) for old machines
+tool: slowpc, lifesupport
 
 ## Symptoms
 - Everything takes ages to open
@@ -23,7 +23,8 @@ tool: slowpc (Slow computer), or lifesupport (Life support) for old machines
 6. If the disk is an old hard drive (not SSD), check its health; an SSD upgrade is the biggest speed-up for old PCs.
 
 ## Unbrick tool
-Run: slowpc (Slow computer), or lifesupport (Life support) for old machines
+- More tools > Slow computer doctor
+- More tools > Life support
 
 ## When to stop and get a pro
 - The disk shows SMART warnings, clicks, or the PC is slow even in Safe Mode: the hardware may be failing.

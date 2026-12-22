@@ -9,13 +9,15 @@ The reviver works in layers and stops at the first one that answers:
   3 bootloader  does the board's first program answer? (ESP ROM sync, Arduino STK500 / Caterina, Pico drive)
   4 chip        which chip is it really, and what does it say about itself? (chip type, MAC, signature)
   5 test        put a known-good "hello / blink" program on it to prove the board works
-MODE=scan explains only. MODE=auto also saves the board's current program to the stick (so it can be put back)
+MODE=scan explains only and never opens a port (that would restart the board). MODE=auto opens it, saves the board's current program to the stick (so it can be put back)
 and wakes the board back into its normal program, then tests again. Changing what is on the board is never
 automatic; each needs a typed word:
   mcureviver.py flash-test [PORT|DRIVE] --confirm FLASH   put the known-good test program on (old one saved first)
   mcureviver.py erase [PORT|DRIVE] --confirm ERASE        wipe the board's memory (old one saved first)
+    (if the old program can't be saved, both stop and say so; adding --no-backup goes ahead without a copy)
   mcureviver.py undo [PORT|DRIVE] --confirm RESTORE       put the saved program back
-  mcureviver.py doctor | info [PORT]
+  mcureviver.py doctor | info [PORT]                      list what is plugged in; no port is opened
+  mcureviver.py doctor [PORT] --restart-board             closer look: RESTARTS whatever is on the port
 """
 import os, sys, re, json, glob, time, shutil, struct, hashlib, platform, subprocess, traceback, urllib.request, urllib.parse
 
@@ -189,7 +191,8 @@ def esp_reset_to_boot(s):
     s.set_lines(dtr=False)
 def esp_reset_run(s): s.set_lines(dtr=False, rts=True); time.sleep(0.1); s.set_lines(rts=False)
 
-def esp_probe(port):
+def esp_probe(port, wake=False):
+    """wake: start the board's own program again afterwards, so a check doesn't leave it sitting in its bootloader."""
     s = open_serial(port, 115200)
     try:
         esp_reset_to_boot(s); rom = EspRom(s)
@@ -198,7 +201,9 @@ def esp_probe(port):
         try: mac = rom.mac(chip)
         except Stop: mac = None
         return {"chip": chip, "mac": mac}
-    finally: s.close()
+    finally:
+        if wake: esp_reset_run(s)
+        s.close()
 
 # ------------------------------------------------------------------ 3/4 Arduino bootloaders
 def stk500v1(port):
@@ -262,7 +267,13 @@ def rp2_drives():
     if OS == "Darwin": c = glob.glob("/Volumes/RPI-RP2*") + glob.glob("/Volumes/RP2350*")
     elif OS == "Linux": c = glob.glob("/media/*/RPI-RP2*") + glob.glob("/run/media/*/RPI-RP2*") + glob.glob("/media/*/RP2350*") + glob.glob("/run/media/*/RP2350*")
     else: c = [f"{chr(l)}:\\" for l in range(68, 91) if os.path.exists(f"{chr(l)}:\\INFO_UF2.TXT")]
-    return [d for d in c if os.path.exists(os.path.join(d, "INFO_UF2.TXT"))]
+    return [d for d in c if is_rp2(d)]
+
+def is_rp2(d):
+    """A real Pico drive. Other boards (Adafruit, micro:bit-like) also have an INFO_UF2.TXT, and need other firmware."""
+    try: t = open(os.path.join(d, "INFO_UF2.TXT"), errors="replace").read()
+    except OSError: return False
+    return bool(re.search(r"RPI-RP2|RP2350|Raspberry Pi RP2", t))
 
 def rp2_info(d):
     try: t = open(os.path.join(d, "INFO_UF2.TXT"), errors="replace").read()
@@ -275,7 +286,8 @@ UF2_MAGIC = (0x0A324655, 0x9E5D5157)
 def uf2_ok(path):
     try:
         with open(path, "rb") as f: h = f.read(512)
-        a, b = struct.unpack("<II", h[:8]); return len(h) == 512 and (a, b) == UF2_MAGIC and h[-4:] == b"\x30\x6f\xb1\x0a"
+        a, b = struct.unpack("<II", h[:8]); size = os.path.getsize(path)   # every block is 512 bytes and says how many there are
+        return len(h) == 512 and (a, b) == UF2_MAGIC and h[-4:] == b"\x30\x6f\xb1\x0a" and size % 512 == 0 and size >= 512 * struct.unpack("<I", h[24:28])[0]
     except (OSError, struct.error): return False
 
 OFFICIAL = {"datasheets.raspberrypi.com", "github.com", "objects.githubusercontent.com", "downloads.arduino.cc"}
@@ -345,11 +357,12 @@ def esp_firmware(chip):
     if not all(os.path.exists(os.path.join(d, f)) for _, f in parts): return None
     return [x for o, f in parts for x in (hex(o), os.path.join(d, f))]
 
-def esp_backup(port, chip):
+def esp_backup(port, chip, mac=None):
     os.makedirs(BACKUPS, exist_ok=True); dst = os.path.join(BACKUPS, time.strftime(f"{chip.lower()}-%Y%m%d-%H%M%S.bin"))
     say("  saving the board's whole memory to the stick first (a minute or two)...")
     esp_run(["--port", port, "--baud", "460800", "read_flash", "0", "ALL", dst], 1200)
-    save_state({"kind": "esp", "file": dst, "chip": chip}); return dst
+    if not os.path.isfile(dst) or os.path.getsize(dst) < 1 << 18: raise Stop("The board's memory couldn't be saved, so nothing on it was changed.")
+    save_state({"kind": "esp", "file": dst, "chip": chip, "mac": mac}); return dst
 
 # ------------------------------------------------------------------ the doctor
 def help_bootloader(fam):
@@ -365,7 +378,9 @@ REBURN = ("If the board never answers its bootloader, the bootloader itself is g
           "failed upload through a programmer). It can't be fixed over USB: you need a second Arduino (File > Examples > "
           "ArduinoISP) or a USBasp programmer wired to the 6-pin ICSP header, then Tools > Burn Bootloader in the Arduino IDE.")
 
-def doctor(target=None):
+def doctor(target=None, closer=False):
+    """closer: may open the ports, which restarts whatever is on them. Without it (a check) no port is touched."""
+    closer = closer or MODE == "auto"
     say("Microcontroller reviver: " + ("checking and waking boards" if MODE == "auto" else "checking only, nothing is changed"))
     say("\n[1/5] USB: is the board seen at all?")
     say("  How it works: every USB gadget says who made it and what it is; we look those numbers up.")
@@ -395,17 +410,22 @@ def doctor(target=None):
         if fams <= {"rp2run"}: note("The Pico is running a program and has no port to talk on. That is normal for a C program.")
         else: found("The board is on USB but got no port: its driver is missing (CH340: wch.cn, CP210x: silabs.com).")
     say("\n[3/5] Bootloader: does the board's first program answer?")
+    if pl and closer:
+        say("  WARNING: this opens " + ", ".join(pl) + " now, which RESTARTS whatever is connected there. A 3D printer or other machine in the middle of a job would stop.")
+    elif pl:
+        say("  Not looked at: opening a port restarts whatever is connected there, and would stop a 3D print or other running job.")
+        note("If nothing plugged in is busy, press Fix, or run:  mcureviver.py doctor --restart-board")
     say("  How it works: the bootloader sits in memory that uploads never touch; if it answers, the board can always be revived.")
     results = []
     fams = {x[3][0] for x in boards}
     for d in drives:
         i = rp2_info(d); results.append(("rp2", d, i)); note(f"{i['model']} answers as drive {d} (board {i['board']}): fully revivable.")
-    for p in pl:
+    for p in pl if closer else []:
         if port_busy(p): continue
         r = None
         try:
             if fams & {"esp", "serial"} or not fams:
-                r = esp_probe(p)
+                r = esp_probe(p, wake=True)
                 if r: results.append(("esp", p, r)); note(f"{p}: Espressif ROM bootloader answered."); continue
             if fams & {"leo"}:
                 r = caterina(p)
@@ -423,7 +443,7 @@ def doctor(target=None):
         if fams & {"avr", "avr2", "leo"}: note(REBURN)
     for f in sorted(fams & {"rp2run"}):
         if not drives: note(help_bootloader(f))
-    if not results: return 1
+    if not results: return 0 if pl and not closer else 1
     say("\n[4/5] Chip: what is it really?")
     say("  How it works: the bootloader reports the chip's own id, which can differ from what the seller claimed.")
     for kind, where, r in results:
@@ -439,8 +459,9 @@ def doctor(target=None):
                 if kind == "rp2":
                     b = rp2_backup(where)
                     if b: fixed(f"saved the Pico's current program to {b} (undo puts it back)")
+                    else: note("This Pico doesn't let its program be copied off this way, so it was not saved. Nothing on it was changed.")
                 elif kind == "esp" and esptool():
-                    b = esp_backup(where, r["chip"]); fixed(f"saved the board's memory to {b} (undo puts it back)")
+                    b = esp_backup(where, r["chip"], r.get("mac")); fixed(f"saved the board's memory to {b} (undo puts it back)")
                     s = open_serial(where, 115200); esp_reset_run(s); s.close(); fixed("woke the board back into its own program")
                 elif kind == "esp": note("Install esptool (python3 -m pip install esptool) so the board's memory can be saved before any change.")
             except Stop as e: found(str(e))
@@ -448,7 +469,7 @@ def doctor(target=None):
             if kind == "esp" and not esptool():
                 try:
                     s = open_serial(where, 115200); esp_reset_run(s); s.close()
-                    again = esp_probe(where); note("re-test: the bootloader still answers" if again else "re-test: board restarted into its own program")
+                    again = esp_probe(where, wake=True); note("re-test: the bootloader still answers" if again else "re-test: board restarted into its own program")
                 except Exception: log(traceback.format_exc())
         arg = where
         note(f"To put the known-good test program on:  mcureviver.py flash-test {arg} --confirm FLASH")
@@ -458,8 +479,15 @@ def doctor(target=None):
     return 0
 
 # ------------------------------------------------------------------ actions that change the board (typed confirm)
+def no_backup(argv, what):
+    if "--no-backup" not in argv:
+        raise Stop(f"{what} can't be saved first, so this can NOT be undone: the program on it now will be gone. Nothing was changed. "
+                   "If you have your own copy (or don't need it), run the same command again with  --no-backup  added.")
+
 def pick(target):
-    if target and os.path.isdir(target): return "rp2", target, rp2_info(target)
+    if target and os.path.isdir(target):
+        if not is_rp2(target): raise Stop("That folder isn't a Pico in BOOTSEL mode (its drive is called RPI-RP2 or RP2350). Nothing was changed.")
+        return "rp2", target, rp2_info(target)
     d = rp2_drives()
     if not target and d: return "rp2", d[0], rp2_info(d[0])
     for p in ([target] if target else ports()):
@@ -477,18 +505,19 @@ def flash_test(target, argv):
     need(argv, "FLASH"); kind, where, r = pick(target)
     if kind == "rp2":
         if r["rp2350"]: raise Stop("The bundled blink is for the RP2040 Pico. For a Pico 2, get blink from raspberrypi.com/documentation/microcontrollers.")
-        b = rp2_backup(where); b and fixed(f"saved the Pico's current program to {b}")
+        b = rp2_backup(where); fixed(f"saved the Pico's current program to {b}") if b else no_backup(argv, "This Pico's program")
         rp2_send(where, official_get("blink", RP2_FILES["blink"])); fixed("blink copied: the Pico restarts and its LED blinks (Pico W: LED is on the Wi-Fi chip, use blink_picow)")
     elif kind == "esp":
         fw = esp_firmware(r["chip"])
         if not fw: raise Stop(f"There's no test program for {r['chip']} on the stick yet.")
-        esp_backup(where, r["chip"]); esp_run(["--port", where, "--baud", "460800", "write_flash"] + fw)
+        esp_backup(where, r["chip"], r.get("mac")); esp_run(["--port", where, "--baud", "460800", "write_flash"] + fw)
         fixed(f"test program written. Open a serial monitor at 115200: it prints 'Unbrick hello' every second.")
     else:
         hexf = os.path.join(FW, {"ATmega2560": "mega", "ATmega32U4": "leonardo"}.get(r["chip"], "uno" if r["baud"] == 115200 else "nanoold"), "firmware.hex")
         avr = shutil.which("avrdude")
         if not (avr and os.path.exists(hexf)):
             raise Stop("The bootloader works, so the easiest test is the Arduino IDE: File > Examples > 01.Basics > Blink, then Upload.")
+        no_backup(argv, "An Arduino's sketch")
         part, prog = {"ATmega2560": ("m2560", "wiring"), "ATmega32U4": ("m32u4", "avr109")}.get(r["chip"], ("m328p", "arduino"))
         r2 = subprocess.run([avr, "-p", part, "-c", prog, "-P", where, "-b", str(r["baud"]), "-D", "-U", f"flash:w:{hexf}:i"], capture_output=True, text=True, timeout=120)
         log(r2.stdout + r2.stderr)
@@ -499,10 +528,10 @@ def erase(target, argv):
     need(argv, "ERASE"); kind, where, r = pick(target)
     if kind == "rp2":
         if r["rp2350"]: raise Stop("flash_nuke is for the RP2040. On a Pico 2 use picotool erase (raspberrypi.com).")
-        b = rp2_backup(where); b and fixed(f"saved the Pico's current program to {b}")
+        b = rp2_backup(where); fixed(f"saved the Pico's current program to {b}") if b else no_backup(argv, "This Pico's program")
         rp2_send(where, official_get("nuke", RP2_FILES["nuke"])); fixed("memory wiped; the Pico comes back as the RPI-RP2 drive, ready for a fresh program")
     elif kind == "esp":
-        esp_backup(where, r["chip"]); esp_run(["--port", where, "erase_flash"]); fixed("memory wiped; upload your sketch again")
+        esp_backup(where, r["chip"], r.get("mac")); esp_run(["--port", where, "erase_flash"]); fixed("memory wiped; upload your sketch again")
     else: raise Stop("Wiping an Arduino isn't needed: uploading any sketch replaces the old one. " + REBURN)
 
 def undo(target, argv):
@@ -515,14 +544,18 @@ def undo(target, argv):
         if not d: raise Stop("Hold BOOTSEL and plug the Pico in first.")
         rp2_send(d, last["file"])
     else:
-        kind, where, r = pick(target); esp_run(["--port", where, "--baud", "460800", "write_flash", "0", last["file"]], 1200)
+        if not os.path.isfile(last["file"]): raise Stop("The saved program isn't on the stick any more, so nothing was changed.")
+        kind, where, r = pick(target)
+        if kind != "esp" or r["chip"] != last.get("chip"): raise Stop(f"The saved program came from an {last.get('chip')}, but this board is a different kind. Nothing was changed.")
+        if last.get("mac") and r.get("mac") and last["mac"] != r["mac"]: raise Stop("This isn't the board the program was saved from (its built-in number differs). Plug in the right one. Nothing was changed.")
+        esp_run(["--port", where, "--baud", "460800", "write_flash", "0", last["file"]], 1200)
     fixed("the saved program was put back"); return 0
 
 def main(argv):
     cmd = argv[0] if argv else "doctor"
     target = next((a for a in argv[1:] if not a.startswith("--") and a not in ("FLASH", "ERASE", "RESTORE")), None)
     try:
-        if cmd in ("doctor", "check", "scan", "info"): return doctor(target)
+        if cmd in ("doctor", "check", "scan", "info"): return doctor(target, "--restart-board" in argv)
         if cmd == "flash-test": flash_test(target, argv); return 0
         if cmd == "erase": erase(target, argv); return 0
         if cmd == "undo": return undo(target, argv)

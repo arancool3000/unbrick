@@ -215,7 +215,7 @@ cfg_list() {
   return 0
 }
 wait_for_dfu() {
-  local waited=0 hinted=0
+  local waited=0 hinted=0 t0=$SECONDS
   say "  Waiting for the broken Mac to appear in DFU mode (up to $( [ "$WAIT_SECS" -ge 60 ] && echo "$((WAIT_SECS/60)) min" || echo "$WAIT_SECS s"), Ctrl-C to stop)..."
   while [ $waited -lt "$WAIT_SECS" ]; do
     cfg_list
@@ -241,7 +241,7 @@ wait_for_dfu() {
     - Click Allow if this Mac asked about a new accessory.
 EOF
     fi
-    sleep "$POLL"; waited=$((waited + POLL))
+    sleep "$POLL"; waited=$((SECONDS - t0))      # real time: looking can itself take up to 30 s
   done
   say "  No Mac showed up in DFU mode. Check the cable and port above, redo the key sequence, then run this again."
   note "timed out waiting for DFU"
@@ -276,11 +276,10 @@ run_cfg() { # run_cfg revive|restore  -> returns cfgutil's exit code
     sleep 5; t=$((t + 5))
   done
   wait "$CHILD"; local rc=$?; CHILD=""; echo
-  # scrubbed copy for the report: no device IDs, serials or names
   # scrubbed copy for the report: no device IDs, serials, names, home folders or e-mail addresses
   { LC_ALL=C sed -E 's/0x[0-9A-Fa-f]{6,}/0x(id)/g; s/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}/(id)/g; s/[0-9A-Fa-f]{25,}/(id)/g;
       s#/Users/[^/[:space:]]+#/Users/(you)#g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/(email)/g;
-      s/(Name|SerialNumber|serial)[:= ].*/\1: (hidden)/I; s/[^[:print:]]//g' "$TMP/run.log" \
+      s/([Nn]ame|NAME|[Ss]erial[Nn]umber|[Ss]erial|SERIAL)[:= ].*/\1: (hidden)/; s/[^[:print:]]//g' "$TMP/run.log" \
       | tail -n 20 | sed 's/^/      cfgutil: /' >>"${REPORT:-/dev/null}"; } 2>/dev/null
   return $rc
 }

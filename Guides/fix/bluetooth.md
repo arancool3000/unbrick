@@ -2,7 +2,7 @@
 
 keywords: bluetooth won't connect pair pairing headphones airpods mouse keyboard speaker
 os: Both
-tool: peripherals
+tool: bluetooth
 
 ## Symptoms
 - Device not found
@@ -19,7 +19,7 @@ tool: peripherals
 4. Restart the computer.
 
 ## Unbrick tool
-Run: peripherals
+- More tools > Bluetooth doctor
 
 ## When to stop and get a pro
 - Bluetooth missing from Settings entirely.

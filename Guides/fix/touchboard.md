@@ -2,7 +2,7 @@
 
 keywords: smart board touch board interactive whiteboard interactive panel promethean activpanel activboard benq viewsonic clevertouch newline boxlight touch not working touch offset wrong place ghost touches pen not working no picture frozen panel android classroom
 os: Both
-tool: touchboard (Smart touch board doctor)
+tool: touchboard
 
 ## Symptoms
 - The picture shows but touching the board does nothing
@@ -30,7 +30,7 @@ tool: touchboard (Smart touch board doctor)
 9. Factory reset (last resort, removes accounts and apps): usually in the panel's Settings > System > Reset / Restore factory settings. The exact menu differs per brand and model (SMART, Promethean, BenQ, ViewSonic, Clevertouch, Newline): see the maker's manual. Schools often lock this with an admin password from IT.
 
 ## Unbrick tool
-Run: touchboard (Smart touch board doctor)
+- More tools > Smart touch board doctor. It hasn't been tried on a real board yet.
 
 ## When to stop and get a pro
 - Cracked glass, a burning smell, lines across the picture, or a panel that will not power on at all.

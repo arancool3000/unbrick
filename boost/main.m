@@ -38,6 +38,7 @@ static BOOL isOwnSpeakers(AudioObjectID d) {
     if (!d || getU32(d, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, NULL) != kAudioDeviceTransportTypeBuiltIn) return NO;
     BOOL has; UInt32 src = getU32(d, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, &has);
     if (has) return src == 'ispk';
+    if ([getStr(d, kAudioDevicePropertyDeviceUID) isEqualToString:@"BuiltInSpeakerDevice"]) return YES;      // the name below is translated on Macs not set to English
     return [getStr(d, kAudioObjectPropertyName) rangeOfString:@"speaker" options:NSCaseInsensitiveSearch].length > 0;
 }
 

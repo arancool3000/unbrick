@@ -58,6 +58,11 @@ def readf(p, n=None):
     except OSError: return None
 def text(p):
     b = readf(p); return b.decode("utf-8", "replace") if b is not None else None
+def edit_text(p):
+    """Like text(), but every byte (an old accent in a comment, say) survives being written back with put_text()."""
+    b = readf(p); return b.decode("utf-8", "surrogateescape") if b is not None else None
+def put_text(p, t):
+    with open(p, "w", encoding="utf-8", errors="surrogateescape", newline="") as f: f.write(t); f.flush(); os.fsync(f.fileno())
 def ifind(base, rel):
     """Case-insensitive path lookup (FAT doesn't care about case, firmware paths are written any old way)."""
     cur = base
@@ -70,13 +75,15 @@ def ifind(base, rel):
 
 # ---------------------------------------------------------------- disks
 def lsblk():
-    rc, o = run(["lsblk", "-J", "-b", "-p", "-o", "NAME,PKNAME,TYPE,FSTYPE,PARTTYPE,PARTUUID,UUID,LABEL,PARTLABEL,MOUNTPOINT,SIZE"])
+    rc, o = run(["lsblk", "-J", "-b", "-p", "-o", "NAME,PKNAME,TYPE,FSTYPE,PARTTYPE,PARTUUID,UUID,LABEL,PARTLABEL,MOUNTPOINT,SIZE,TRAN,RM"])
     try: tree = json.loads(o)["blockdevices"]
     except Exception: return []
     out = []
     def walk(nodes, parent=None):
         for n in nodes:
+            raw = n.get("uuid")   # FAT and NTFS IDs are written in capitals, and /etc/fstab only finds them written that way
             n = {k: (v.lower() if isinstance(v, str) and k in ("parttype", "partuuid", "uuid") else v) for k, v in n.items()}
+            n["uuid_raw"] = raw
             if not n.get("pkname") and parent: n["pkname"] = parent
             out.append(n); walk(n.get("children") or [], n["name"])
     walk(tree)
@@ -87,7 +94,7 @@ def lsblk():
                 run(["udevadm", "settle", "-t", "5"], 10); time.sleep(1); rc, o = run(["blkid", "-p", "-o", "export", n["name"]], 15)
             kv = dict(l.split("=", 1) for l in o.splitlines() if "=" in l)
             if kv.get("TYPE"):
-                n["fstype"] = kv["TYPE"]; n["uuid"] = n.get("uuid") or kv.get("UUID", "").lower() or None
+                n["fstype"] = kv["TYPE"]; n["uuid_raw"] = n.get("uuid_raw") or kv.get("UUID"); n["uuid"] = n.get("uuid") or kv.get("UUID", "").lower() or None
                 n["label"] = n.get("label") or kv.get("LABEL")
                 n["partuuid"] = n.get("partuuid") or kv.get("PART_ENTRY_UUID", "").lower() or None
                 n["parttype"] = n.get("parttype") or kv.get("PART_ENTRY_TYPE", "").lower() or None
@@ -99,6 +106,22 @@ def disk_of(dev, devs):
         n = next((d for d in devs if d["name"] == n["pkname"]), None)
     return n["name"] if n else None
 
+def disks_of(dev, devs):
+    """Every disk under dev (a system on LVM or RAID can sit on several)."""
+    out, todo, seen = set(), [dev], set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen: continue
+        seen.add(cur)
+        for n in (d for d in devs if d["name"] == cur):
+            if n.get("type") in ("disk", "loop"): out.add(cur)
+            elif n.get("pkname"): todo.append(n["pkname"])
+    return out
+
+def removable(disk, devs):
+    n = next((d for d in devs if d["name"] == disk), {})
+    return n.get("tran") == "usb" or str(n.get("rm")).lower() in ("1", "true")
+
 def protected(devs):
     """Disks never written to: the stick, the system running now, and the rescue system's own medium."""
     out = {}
@@ -107,22 +130,30 @@ def protected(devs):
         rc, src = run(["findmnt", "-n", "-o", "SOURCE", "-T", path], 10)
         src = re.sub(r"\[.*\]$", "", src.strip())
         if src.startswith("/dev/"):
-            d = disk_of(os.path.realpath(src), devs) or disk_of(src, devs)
-            if d: out.setdefault(d, why)
+            for d in disks_of(os.path.realpath(src), devs) or disks_of(src, devs): out.setdefault(d, why)
+    for p in devs:   # the stick itself when it was copied into memory, or a second Unbrick stick: known by its files, not its name
+        if p.get("fstype") not in ("vfat", "exfat") or not removable(disk_of(p["name"], devs), devs) or disk_of(p["name"], devs) in out: continue
+        mp = M.get(p["name"])
+        if mp and any(os.path.exists(os.path.join(mp, f)) for f in ("unbrick/unbrick-stick.txt", "UNBRICK-USB.txt", "ScanAndFix/bootdoctor.py", "System files/ScanAndFix")):
+            out[disk_of(p["name"], devs)] = "an Unbrick stick"
     return out
 
-def resolve(spec, devs):
-    """fstab / cmdline style device name -> partition, or None. ('unknown' when it can't be checked from here.)"""
+def resolve(spec, devs, disk=None):
+    """fstab / cmdline style device name -> partition, or None. ('unknown' when it can't be checked from here.)
+    A cloned disk has the same IDs as the original: the partition on 'disk' (the system being repaired) comes first."""
     spec = spec.strip().strip('"')
     m = re.match(r"(UUID|PARTUUID|LABEL|PARTLABEL)=(.+)", spec, re.I)
     if not m and spec.startswith("/dev/disk/by-"):
-        kind = spec.split("/")[3][3:]; val = spec.split("/", 4)[4]
+        kind = spec.split("/")[3][3:]
+        if kind not in ("uuid", "partuuid", "label", "partlabel") or spec.count("/") < 4: return "unknown"
+        val = spec.split("/", 4)[4]
         m = re.match(r"(.+)=(.+)", f"{ {'uuid': 'UUID', 'partuuid': 'PARTUUID', 'label': 'LABEL', 'partlabel': 'PARTLABEL'}.get(kind, '?')}={val}")
     if m:
         k, v = m.group(1).upper(), m.group(2)
         key = {"UUID": "uuid", "PARTUUID": "partuuid", "LABEL": "label", "PARTLABEL": "partlabel"}[k]
         if key in ("uuid", "partuuid"): v = v.lower()
-        return next((d for d in devs if (d.get(key) or "") == v), None)
+        hits = [d for d in devs if (d.get(key) or "") == v]
+        return next((d for d in hits if disk and disk in disks_of(d["name"], devs)), hits[0] if hits else None)
     return "unknown"
 
 class Mounts:
@@ -138,6 +169,7 @@ class Mounts:
         if not mp:
             mp = os.path.join(MNT, os.path.basename(dev)); os.makedirs(mp, exist_ok=True)
             opt = "rw" if rw else "ro"
+            if n.get("fstype") == "xfs" and not rw: opt += ",norecovery"   # looking must not write, not even the journal
             if (fstype or n.get("fstype")) in ("ext4", "ext3"): opt += ",noload" if not rw else ""
             cmd = ["mount", "-o", opt, dev, mp]
             if (fstype or n.get("fstype")) == "ntfs" and have("ntfs-3g"): cmd = ["ntfs-3g", "-o", "ro", dev, mp]
@@ -192,6 +224,14 @@ class Undo:
 
 U = Undo()
 
+def undo_part(it, devs):
+    """The one partition an undo item belongs to. -> (partition or None, why not)"""
+    hits = {d["name"]: d for d in devs if it.get("uuid") and d.get("uuid") == it["uuid"]}
+    exact = {k: d for k, d in hits.items() if it.get("partuuid") and d.get("partuuid") == it["partuuid"]}
+    hits = exact or hits or {d["name"]: d for d in devs if it.get("partuuid") and d.get("partuuid") == it["partuuid"]}
+    if len(hits) > 1: return None, f"two disks look the same ({', '.join(sorted(hits))}: one is a copy); unplug the one that wasn't repaired and undo again"
+    return next(iter(hits.values()), None), "couldn't find the partition"
+
 def undo():
     sessions = sorted(d for d in os.listdir(UNDO_ROOT) if re.fullmatch(r"\d{8}-\d{6}", d)) if os.path.isdir(UNDO_ROOT) else []
     if not sessions: say("Nothing to undo: the boot doctor hasn't changed anything."); return 0
@@ -199,13 +239,14 @@ def undo():
     try: items = json.load(open(os.path.join(last, "manifest.json")))
     except Exception: say("The undo record of the last change couldn't be read; nothing was changed."); return 1
     devs = lsblk(); prot = protected(devs); bad = 0
+    if any(it["kind"] in ("tree", "efientry", "bootorder", "winrecover") or it["kind"] == "file" and it["rel"] not in ("etc/fstab", "@/etc/fstab") for it in items) and not boot_gate(own_disks(devs)):
+        say("Nothing was put back."); return 1
     say(f"Putting back what the boot doctor changed at {sessions[-1][9:11]}:{sessions[-1][11:13]} on {sessions[-1][:4]}-{sessions[-1][4:6]}-{sessions[-1][6:8]}.")
     for it in reversed(items):
         try:
             if it["kind"] in ("file", "tree"):
-                part = next((d for d in devs if it.get("uuid") and d.get("uuid") == it["uuid"]), None) or \
-                       next((d for d in devs if it.get("partuuid") and d.get("partuuid") == it["partuuid"]), None)
-                if not part: say(f"  couldn't find the partition that held {it['rel']}; skipped"); bad += 1; continue
+                part, why = undo_part(it, devs)
+                if not part: say(f"  {it['rel']} was not put back: {why}"); bad += 1; continue
                 if disk_of(part["name"], devs) in prot: say(f"  {it['rel']} is on a protected disk; skipped"); bad += 1; continue
                 mp = M.rw(part["name"])
                 if not mp: say(f"  couldn't open {part['name']} to put {it['rel']} back"); bad += 1; continue
@@ -214,14 +255,16 @@ def undo():
                     if it["existed"]: os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy2(os.path.join(last, it["saved"]), dst)
                     elif os.path.exists(dst): os.remove(dst)
                 else:
+                    if it["existed"]:
+                        with tarfile.open(os.path.join(last, it["saved"])) as t: t.getmembers()   # the saved copy must open before anything is removed
                     if os.path.isdir(dst): shutil.rmtree(dst)
                     if it["existed"]:
                         os.makedirs(dst, exist_ok=True)
                         with tarfile.open(os.path.join(last, it["saved"])) as t: t.extractall(dst)
                 say(f"  put back: {it['rel']}" if it["existed"] else f"  removed (the doctor had added it): {it['rel']}")
             elif it["kind"] == "mkdir":
-                part = next((d for d in devs if d.get("uuid") == it["uuid"]), None)
-                mp = M.rw(part["name"]) if part else None
+                part, _ = undo_part(it, devs)
+                mp = M.rw(part["name"]) if part and disk_of(part["name"], devs) not in prot else None
                 if mp and os.path.isdir(os.path.join(mp, it["rel"])):
                     try: os.rmdir(os.path.join(mp, it["rel"])); say(f"  removed the folder made: {it['rel']}")
                     except OSError: say(f"  left {it['rel']} in place (something was saved in it since)")
@@ -238,8 +281,9 @@ def undo():
                 subprocess.run(["bash", os.path.join(HERE, "winrecover.sh"), "undo"], env={**os.environ, "STICK": STICK, "WINRECOVER_DISK": it.get("disk") or ""})
         except Exception:
             log(traceback.format_exc()); bad += 1; say(f"  couldn't put one change back ({it.get('rel') or it['kind']}); details in the log")
-    os.rename(last, os.path.join(UNDO_ROOT, "undone-" + sessions[-1])); M.done()
-    say(""); say(f"{time.strftime('%H:%M:%S')} FIXED the last boot doctor change was undone." if not bad else "Undone, except the items noted above.")
+    if not bad: os.rename(last, os.path.join(UNDO_ROOT, "undone-" + sessions[-1]))   # otherwise keep it, so undo can be run again
+    M.done()
+    say(""); say(f"{time.strftime('%H:%M:%S')} FIXED the last boot doctor change was undone." if not bad else "Undone, except the items noted above. The saved copies are kept, so undo can be run again.")
     return 0 if not bad else 1
 
 # ---------------------------------------------------------------- typed confirmation
@@ -254,6 +298,31 @@ def confirmed(disk, what):
     say(f"  Skipped: {what} needs the disk's name typed first. Run the boot doctor from the rescue system's terminal")
     say(f"  (MODE=auto python3 bootdoctor.py) and type {name} when asked.")
     return False
+
+GATES = {}   # disk -> may its start-up be changed? Asked once per run
+def boot_gate(disks):
+    """The stick's own encryption check (encryption.py) before start-up files or the firmware's list change: BitLocker, or a
+    disk the security chip unlocks, may then ask for its recovery key. True only if every disk may be changed."""
+    for d in sorted(disks):
+        if d not in GATES:
+            try:
+                if HERE not in sys.path: sys.path.insert(0, HERE)
+                import encryption; encryption.STICK = STICK
+                g = encryption.encryption_gate(d, "boot", mode="ask" if sys.stdin and sys.stdin.isatty() else "auto")   # only a person can say "I have the key"
+                for n in g.notes: say(f"  {n}")
+                GATES[d] = g.verdict != encryption.SKIP; why = g.reason
+            except Exception: log(traceback.format_exc()); GATES[d] = False; why = f"Unbrick couldn't check whether {d} is encrypted, so its start-up wasn't changed."
+            if not GATES[d]:
+                say(f"  WARNING: {why}")
+                say("  Once you have the recovery key, run this in the rescue system's terminal, where it can ask you: MODE=auto python3 bootdoctor.py")
+        if not GATES[d]: return False
+    return True
+
+def own_disks(devs):
+    """The computer's own disks: the firmware's start-up list concerns every system on them."""
+    prot = protected(devs)
+    return {d["name"] for d in devs if d.get("type") == "disk" and d["name"] not in prot and not removable(d["name"], devs)
+            and (d.get("fstype") or any(x.get("pkname") == d["name"] for x in devs))}
 
 # ---------------------------------------------------------------- inspecting files
 def elf_arch(root):
@@ -340,7 +409,7 @@ def spec_like(old, part):
     """A new device name for part, written the same way the old one was (UUID= stays UUID=, PARTUUID= stays PARTUUID=)."""
     o = old.upper()
     if (o.startswith("PARTUUID=") or "/BY-PARTUUID/" in o) and part.get("partuuid"): return "PARTUUID=" + part["partuuid"]
-    if part.get("uuid"): return "UUID=" + part["uuid"]
+    if part.get("uuid"): return "UUID=" + (part.get("uuid_raw") or part["uuid"])
     return "PARTUUID=" + part["partuuid"]
 
 def os_name(root):
@@ -356,7 +425,8 @@ def discover(only_disk=None):
     for p in parts:
         disk = disk_of(p["name"], devs)
         if only_disk and disk != only_disk: continue
-        if disk in prot: skipped.add(f"{disk} ({prot[disk]})"); continue
+        off = next((d for d in sorted(disks_of(p["name"], devs)) if d in prot), None)
+        if off: skipped.add(f"{off} ({prot[off]})"); continue
         fs = p.get("fstype")
         if fs == "vfat":
             mp = M.get(p["name"])
@@ -384,25 +454,27 @@ def discover(only_disk=None):
         esp = None
         for e in fstab:
             if e["mp"] in ("/boot/efi", "/efi", "/boot/firmware", "/boot") and e["type"] in ("vfat", "auto", "msdos", ""):
-                r = resolve(e["spec"], devs)
+                r = resolve(e["spec"], devs, s["disk"])
                 if isinstance(r, dict): esp = next((x for x in esps + piboots if x["name"] == r["name"]), None)
                 s["esp_mp_in_root"] = e["mp"]
         if not esp: esp = next((x for x in piboots if x["disk"] == s["disk"]), None)
         if not esp: esp = next((x for x in esps if x["disk"] == s["disk"]), None)
-        if not esp and len(esps) == 1: esp = esps[0]
+        if not esp:   # on another disk only if this system's own loader is on it: never guess a disk to write to
+            own = [x for x in esps if s["id"] in [n.lower() for n in os.listdir(ifind(x["mp"], "EFI") or x["mp"])]]
+            if len(own) == 1: esp = own[0]
         s["esp"] = esp; s["pi"] = esp in piboots
         if s["pi"]: s["esp_mp_in_root"] = s.get("esp_mp_in_root") or ("/boot/firmware" if os.path.isdir(os.path.join(s["root"], "boot/firmware")) else "/boot")
         # a separate /boot partition
         s["boot"] = None
         for e in fstab:
             if e["mp"] == "/boot" and e["type"] not in ("vfat",):
-                r = resolve(e["spec"], devs)
+                r = resolve(e["spec"], devs, s["disk"])
                 if isinstance(r, dict):
                     mp = M.get(r["name"])
                     if mp: s["boot"] = dict(r, mp=mp)
         s["arch"] = elf_arch(s["root"]) or platform.machine()
     for e in esps:
-        if ifind(e["mp"], "EFI/Microsoft/Boot") and not any(x["kind"] == "windows" and x["disk"] == e["disk"] for x in systems):
+        if ifind(e["mp"], "EFI/Microsoft/Boot") and not removable(e["disk"], devs) and not any(x["kind"] == "windows" and x["disk"] == e["disk"] for x in systems):
             systems.append({"kind": "windows", "part": None, "disk": e["disk"], "name": "Windows (start-up files only)"})
     for s in systems:
         if s["kind"] == "windows": s["esp"] = next((x for x in esps if x["disk"] == s["disk"] and ifind(x["mp"], "EFI/Microsoft")), None) or next((x for x in esps if x["disk"] == s["disk"]), None)
@@ -452,7 +524,7 @@ def efi_entries():
     order = (re.search(r"BootOrder: (\S+)", o) or [None, ""])[1].split(",")
     ents = []
     for m in re.finditer(r"^Boot([0-9A-F]{4})(\*?) (.+?)\t(.*)$", o, re.M | re.I):
-        hd = re.search(r"HD\((\d+),GPT,([0-9a-f-]+)", m.group(4), re.I); f = re.search(r"File\(([^)]+)\)", m.group(4))
+        hd = re.search(r"HD\((\d+),GPT,([0-9a-f-]+)", m.group(4), re.I); f = re.search(r"File\(([^)]+)\)", m.group(4)) or re.search(r"\)/(\\.*?\.efi)", m.group(4), re.I)   # efibootmgr 18 dropped the "File(...)"
         ents.append({"num": m.group(1).upper(), "active": m.group(2) == "*", "label": m.group(3).strip(),
                      "partuuid": hd.group(2).lower() if hd else None, "file": f.group(1) if f else None})
     return {"order": [x.upper() for x in order if x], "entries": ents}
@@ -494,7 +566,7 @@ def stage_firmware(s, devs):
     mine = [e for e in fw["entries"] if e["partuuid"] and e["partuuid"] == esp.get("partuuid")]
     want = "Windows Boot Manager" if s["kind"] == "windows" else None
     good = [e for e in mine if e["file"] and ifind(esp["mp"], e["file"])]
-    broken = [e for e in mine if e not in good]
+    broken = [e for e in mine if e["file"] and e not in good]
     for e in broken:
         out.append(P(1, f"the start-up entry \"{e['label']}\" (Boot{e['num']}) points to {e['file']}, which isn't on the EFI partition.",
                      "the firmware tries each entry in its list; one pointing at a missing file is skipped or shows 'no bootable device'.", critical=not good))
@@ -611,7 +683,7 @@ def boot_file(s, p):
 
 def root_arg_ok(arg, s, devs):
     if arg.startswith("/dev/") and not arg.startswith("/dev/disk/"): return None
-    r = resolve(arg, devs)
+    r = resolve(arg, devs, s["disk"])
     if r == "unknown": return None
     return isinstance(r, dict) and r["name"] == s["part"]["name"]
 
@@ -683,10 +755,10 @@ def replace_in(part, path, old, new):
     mp = M.rw(part["name"])
     if not mp: return False
     real = os.path.join(mp, os.path.relpath(path, part["mp"]))
-    t = text(real)
+    t = edit_text(real)
     if t is None or old not in t: return False
     U.file(part, mp, real)
-    with open(real, "w") as f: f.write(t.replace(old, new))
+    put_text(real, t.replace(old, new))
     return True
 
 def regen_grub(s, bad_root=None):
@@ -815,12 +887,16 @@ def stage_root(s, devs):
     if not fstab: out.append(P(5, "the list of disks to open at start-up (/etc/fstab) is empty or missing.", "it tells Linux which disk is the main one and where the others go.", critical=False))
     for e in fstab:
         if e["type"] in ("proc", "tmpfs", "sysfs", "devpts", "none", "nfs", "nfs4", "cifs", "fuse", "bind") or "bind" in e["opts"].split(","): continue
-        r = resolve(e["spec"], devs)
+        r = resolve(e["spec"], devs, s["disk"])
         if r == "unknown" or isinstance(r, dict): continue
+        if {"noauto", "x-systemd.automount"} & set(e["opts"].split(",")): continue   # not opened at start-up, so it can't stop it
         target = None
         if e["mp"] == "/": target = s["part"]
         elif s.get("esp") and e["mp"] == s.get("esp_mp_in_root") or e["mp"] in ("/boot/efi", "/efi") and s.get("esp"): target = s["esp"]
         elif e["mp"] == "/boot" and s.get("boot"): target = s["boot"]
+        locked = [d for d in devs if (d.get("fstype") or "").lower() in ("crypto_luks", "lvm2_member", "linux_raid_member", "zfs_member") and not any(x.get("pkname") == d["name"] for x in devs)]
+        if not target and locked:
+            say(f"  note: {e['mp']} ({e['spec']}) wasn't found, but {locked[0]['name']} is locked or part of a disk group, so it's probably in there. Left alone."); continue
         nofail = "nofail" in e["opts"].split(",")
         if target:
             new = spec_like(e["spec"], target)
@@ -838,7 +914,7 @@ def fstab_edit(s, e, spec=None, nofail=False):
     mp = M.rw(s["part"]["name"])
     if not mp: return False
     path = os.path.join(s["root"].replace(s["part"]["mp"], mp, 1), "etc/fstab")
-    lines = (text(path) or "").split("\n")
+    lines = (edit_text(path) or "").split("\n")
     i = e["line"]; f = lines[i].split()
     if not f or f[0] != e["spec"]: return False
     U.file(s["part"], mp, path)
@@ -846,8 +922,9 @@ def fstab_edit(s, e, spec=None, nofail=False):
     if nofail:
         while len(f) < 4: f.append("defaults")
         f[3] += ",nofail,x-systemd.device-timeout=10s"
+    while len(f) < 6: f.append("defaults" if len(f) == 3 else "0")   # with fewer, the note below would be read as part of the line
     lines[i] = "\t".join(f) + f"\t# boot doctor {time.strftime('%F')}: was {e['spec'] if spec else 'not optional'}"
-    with open(path, "w") as fh: fh.write("\n".join(lines))
+    put_text(path, "\n".join(lines))
     return True
 
 # ---- stage 6: start-up services (journal of the last start)
@@ -933,11 +1010,11 @@ def stage_pi_boot(s, devs):
     return out
 
 def comment_line(part, name, pat):
-    mp = M.rw(part["name"]); path = os.path.join(mp, name); t = text(path)
+    mp = M.rw(part["name"]); path = os.path.join(mp, name); t = edit_text(path)
     if t is None: return False
     U.file(part, mp, path)
     t2 = "\n".join(("#" + l + "  # boot doctor") if re.match(pat, l) else l for l in t.split("\n"))
-    with open(path, "w") as f: f.write(t2)
+    put_text(path, t2)
     return True
 
 def stage_pi_cmdline(s, devs):
@@ -1034,6 +1111,10 @@ def check(s, devs, fix):
             if p.critical and first_broken is None: first_broken = title
             if not p.fix: continue
             if not fix: say(f"  Fix available: {p.fixmsg}. (Press Fix, or run with MODE=auto.)"); continue
+            if p.stage <= 4:   # the security chip can measure everything up to the kernel; fstab and logs it doesn't
+                disks = own_disks(devs) if p.stage == 1 or s["kind"] == "windows" else set()
+                for x in (s.get("part"), s.get("boot"), s.get("esp")): disks |= disks_of(x["name"], devs) if x else set()
+                if not boot_gate(disks | {s["disk"]}): say("  Not fixed, because of the encryption check above."); continue
             try: ok = p.fix()
             except Exception: log(traceback.format_exc()); ok = False
             if ok: fixed(p.fixmsg); applied += 1
@@ -1045,6 +1126,7 @@ def doctor(only_disk):
     say("Boot doctor: finding the stage where start-up stops, from the firmware to the services.")
     if os.geteuid() != 0: say("The boot doctor needs the rescue system's administrator rights (run it with sudo)."); return 1
     fix = MODE == "auto"
+    if fix and not have("findmnt"): fix = False; say("This system has no findmnt, so the stick can't be told apart from the computer's disks. Only checking; nothing will be changed.")
     for rnd in range(3):
         devs, systems, esps, piboots, skipped = discover(only_disk)
         if rnd == 0 and skipped: say(f"Not touched: {', '.join(sorted(skipped))}.")

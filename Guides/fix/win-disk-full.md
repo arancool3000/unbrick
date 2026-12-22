@@ -2,7 +2,7 @@
 
 keywords: disk full low disk space storage full c drive full red bar no space out of space
 os: Windows
-tool: diskspace (Disk space)
+tool: diskspace
 
 ## Symptoms
 - C: drive bar is red
@@ -17,10 +17,10 @@ tool: diskspace (Disk space)
 3. Empty the Recycle Bin and clear old installers from Downloads.
 4. Uninstall big unused apps: Settings > Apps > Installed apps, sort by size.
 5. Move photos and videos to an external drive or the cloud.
-6. Run Disk Cleanup > Clean up system files to remove old update files.
+6. Run Disk Cleanup > Clean up system files to remove old update files. Leave Downloads unticked, and only tick Previous Windows installations if you won't need to go back.
 
 ## Unbrick tool
-Run: diskspace (Disk space)
+- More tools > Disk space doctor
 
 ## When to stop and get a pro
 - Space vanishes again quickly: check for runaway logs or malware.

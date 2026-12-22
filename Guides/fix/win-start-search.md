@@ -2,7 +2,7 @@
 
 keywords: start menu not working search not working taskbar unresponsive windows key does nothing
 os: Windows
-tool: explain, reinstall
+tool: apps, reinstall
 
 ## Symptoms
 - Start won't open
@@ -12,12 +12,13 @@ tool: explain, reinstall
 - Restart Windows Explorer from Task Manager.
 
 ## Fixes (safest first)
-1. Run sfc /scannow and DISM /Online /Cleanup-Image /RestoreHealth.
+1. Run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow.
 2. Install updates: Settings > Windows Update.
 3. Create a new user to test.
 
 ## Unbrick tool
-Run: explain, reinstall
+- More tools > Everyday fixes
+- More tools > Reinstall (keeping your files)
 
 ## When to stop and get a pro
 - Still broken after a repair install.

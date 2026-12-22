@@ -142,7 +142,11 @@ KNOWN_TOKEN_RE = re.compile(r"""(?x)
   | \b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b   # AWS key IDs
   | \bAIza[0-9A-Za-z_-]{35}                     # Google API
   | \bya29\.[0-9A-Za-z_-]{20,}                  # Google OAuth
-  | \bxox[abprs]-[A-Za-z0-9-]{10,}              # Slack
+  | \bx(?:ox[abeprs]|app)-[A-Za-z0-9-]{10,}      # Slack
+  | (?<=hooks\.slack\.com/services/)[\w/-]+    # web addresses that let anyone post
+  | (?<=/api/webhooks/)\d+/[\w-]+
+  | (?<![\dA-Za-z-])\d{6}(?:[ -]\d{6}){7}(?![\dA-Za-z])                          # BitLocker recovery key
+  | (?<![\w-])(?=[A-Z0-9-]*\d)[A-Z0-9]{4}(?:-[A-Z0-9]{4}){5}(?![\w-])            # FileVault recovery key
   | \bglpat-[A-Za-z0-9_-]{20,}                  # GitLab
   | \bhf_[A-Za-z0-9]{30,}                       # Hugging Face
   | \b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}   # Stripe
@@ -154,8 +158,9 @@ SECRET_LABEL_RE = re.compile(r"""(?ix)
         api[_-]?key | apikey | access[_-]?key(?:[_-]?id)? | secret(?:[_-]?(?:access[_-]?)?key)?
       | client[_-]?secret | (?:auth|access|refresh|id|bearer|session|csrf|api)[_-]?token
       | token | session[_-]?(?:id|key) | passw(?:or)?d | passwd | passphrase | pwd | psk
-      | key[ ]content | wpa[_-]?psk | private[_-]?key | credentials? )\b["']?)
-    (?P<sep>[ \t]*(?:=>|=|:)[ \t]*)
+      | key[ ]content | wpa[_-]?psk | private[_-]?key | credentials? | passwort | kennwort | mot[ ]de[ ]passe
+      | contrase[n\u00f1]a )\b["']?)
+    (?P<sep>[ \t]*(?:=>|=|:)[ \t]*|(?<=pass|word)[ \t]+is[ \t]+)
     (?P<val>"[^"\n]*"|'[^'\n]*'|[^\s,;]+)""")
 # whole-line passwords that may contain spaces (netsh "Key Content : two words")
 LINE_PASSWORD_RE = re.compile(
@@ -165,10 +170,13 @@ HEADER_SECRET_RE = re.compile(
     r"(?im)\b(?P<label>authorization|proxy-authorization|x-api-key|api-key|x-auth-token|cookie|set-cookie)"
     r"(?P<sep>[ \t]*:[ \t]*)(?P<val>[^\r\n\"']+)")
 BEARER_RE = re.compile(r"(?i)\b(bearer|basic|token)([ \t]+)([A-Za-z0-9._~+/-]{16,}=*)")
+PASS_OPTION_RE = re.compile(r"(?i)(?<!\S)(--?(?:password|passwd|passphrase|token|api-key)[ \t]+)(?!-)(\S+)")   # tool --password x
 URL_CRED_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)([^/\s:@]+):([^/\s@]+)@")
 URL_QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:token|key|api_key|apikey|access_token|auth|sig|signature|password|secret|code)=)([^&\s\"'#]+)")
-EMAIL_RE = re.compile(r"(?<![\w.+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,24}))(?![\w-])")
+EMAIL_RE = re.compile(r"(?<![\w.+-])([\w.%+-]+)@([\w-]+(?:\.[\w-]+)*\.([^\W\d_]{2,24}))(?![\w-])")
+# "Jane Doe <jane@...>": the name in front of an address
+MAIL_NAME_RE = re.compile(r"\b([^\W\d_]{2,20}(?: [^\W\d_]{2,20}){1,2})\"? <[^<>\s@]+@[^<>\s]+>")
 FILE_TLDS = {"png", "jpg", "jpeg", "gif", "svg", "pdf", "json", "txt", "js", "css", "html",
              "log", "plist", "app", "zip", "tiff", "heic", "webp", "ico", "icns", "car"}
 
@@ -180,15 +188,25 @@ SERIAL_LABEL_RE = re.compile(r"""(?imx)
       | platform[ ]uuid | provisioning[ ]udid | udid | uniquedeviceid | imei | meid | iccid
       | imsi | internationalmobileequipmentidentity | integratedcircuitcardidentity
       | machine[ -]?id | product[ ]id | asset[ ]tag | serial[_]number | system[ ]uuid
-      | identifyingnumber | mlbserialnumber | ethernet[ ]id
+      | identifyingnumber | mlbserialnumber | ethernet[ ]id | s/n | sn | id_serial_short | service[ ]tag
+      | seriennummer | lu[ ]wwn[ ]device[ ]id
     )(?!\w)"?)
     (?P<sep>[ \t]*(?:=>|=|:)[ \t]*"?)
     (?P<val>[^\s",;]+)""")
+# without a colon ("SerialNumber   S3Z9...", "SN S3Z9..."): only a value with capitals and at least two digits
+SERIAL_SPACE_RE = re.compile(r"(?P<label>\b(?:[Ss]erial(?: ?[Nn]umber| [Nn]o\.?)?|SERIAL|SN|S/N)[ \t]+)(?P<val>(?=[A-Z0-9-]*\d[A-Z-]*\d)(?=[0-9-]*[A-Z])[A-Z0-9-]{8,30})(?![\w-])")
+WWN_RE = re.compile(r"(?i)(?P<label>\bLU WWN Device Id:[ \t]*)(?P<val>[0-9a-f](?: [0-9a-f]{6,9}){2})\b")
+# /dev/disk/by-id/ata-Samsung_SSD_860_<serial>, ID_SERIAL=Samsung_SSD_860_<serial>: keep the model
+DISK_ID_RE = re.compile(r"(?P<label>(?:by-id/|\bID_SERIAL=)(?:[\w.+:-]*_)?)(?P<val>[A-Za-z0-9-]{6,})(?P<end>(?:-\d+:\d+)?(?:-part\d+)?)(?![\w-])")
+# USB\VID_0781&PID_5581\<serial>  (Windows makes up an ID with "&" in it when the device has no serial)
+USB_ID_RE = re.compile(r"(?i)(?P<label>\bVID_[0-9a-f]{4}&PID_[0-9a-f]{4}\\)(?P<val>[A-Z0-9]{6,})(?![\w&])")
+SID_RE = re.compile(r"\bS-1-5-21(?:-\d{3,10}){3}(?=-|\b)")          # Windows: the computer's own ID inside an account number
 WMIC_SERIAL_RE = re.compile(r"(?im)^(?P<label>[ \t]*(?:SerialNumber|IdentifyingNumber|UUID)[ \t]*\n[ \t]*)(?P<val>\S+)[ \t]*$")
 DMI_UUID_RE = re.compile(r"(?im)^(?P<label>[ \t]*UUID[ \t]*:[ \t]*)(?P<val>[0-9A-Fa-f-]{32,36})[ \t]*$")
 NAME_LABEL_RE = re.compile(r"""(?imx)
     ^(?P<label>[ \t]*(?P<key>computer[ ]?name|local[ ]?host[ ]?name|host[ ]?name|static[ ]hostname
       |pretty[ ]hostname|transient[ ]hostname|device[ ]?name|bluetooth[ ]name|registered[ ]?owner
+      |benutzername|nom[ ]d['\u2019]utilisateur|nombre[ ]de[ ]usuario|nome[ ]utente
       |registered[ ]?organi[sz]ation|full[ ]?name|real[ ]?name|owner|user[ ]?name|account[ ]name
       |logged[ -]?in[ ]user|current[ ]user|logon[ ]server|apple[ ]?id
       |(?:phone|mobile|cell|tel|telephone)(?:[ ]?(?:number|no\.?))?)
@@ -210,6 +228,24 @@ UNAME_RE = re.compile(r"(?m)^[ \t]*(?:Linux|Darwin|FreeBSD)[ \t]+(?P<val>[A-Za-z
 SYSLOG_RE = re.compile(
     r"(?m)^[ \t]*(?:[A-Z][a-z]{2}[ \t]+\d{1,2}[ \t]+\d\d:\d\d:\d\d|\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?)"
     r"[ \t]+(?P<val>[A-Za-z0-9][\w.-]*)[ \t]+[\w./@()-]+(?:\[\d+\])?:")
+# user names as system logs and "id" write them
+LOG_USER_RES = [re.compile(x) for x in (
+    r"\b(?:uid|gid|euid)=\d+\((?P<val>[^()\s]{2,32})\)",
+    r"(?i)\bsession (?:opened|closed) for user (?P<val>[\w.-]+)",
+    r"\b(?:Accepted|Failed) [\w/-]+ for (?:invalid user )?(?P<val>[\w.-]+) from\b",
+    r"\b[Ii]nvalid user (?P<val>[\w.-]+) from\b",
+    r"\bsudo(?:\[\d+\])?:[ \t]+(?P<val>[\w.-]+) : ",
+    r"(?<![\w-])(?:[Uu]ser|USER|ruser|username|LOGNAME|USERNAME)=[\"']?(?P<val>[A-Za-z][\w.-]*)",
+    r"(?i)(?<!\S)user (?P<val>[\w.-]+) logged in\b",
+)]
+SSH_KEY_RE = re.compile(r"(?m)\b(?:ssh-\w+|ecdsa-sha2-\w+) AAAA\S+[ \t]+(?P<user>[\w.-]+)@(?P<host>[\w.-]+)")
+UNC_RE = re.compile(r"(?<![\\\w:])\\\\(?P<val>[A-Za-z0-9][\w.-]*)\\(?=[\w$])")
+# "Jane's iPhone" anywhere in a line
+DEVICE_OWNER_RE = re.compile(r"\b(?P<val>[^\W\d_a-z][^\W\d_]{2,20})['\u2019]s (?=(?:Mac|MacBook|iMac|iPhone|iPad|AirPods|Watch|PC|Laptop|Computer|Phone|Galaxy|Pixel)\b)")
+NOT_OWNERS = {"apple", "today", "that", "what", "here", "there", "microsoft", "google", "samsung", "unbrick", "this", "who", "everyone", "someone"}
+VOLUME_RE = re.compile(r"(?<=/Volumes/)(?P<val>[^/\n\r\t\"'<>|*?:,;]{1,60})(?=/)")
+KEEP_VOLUMES = {"macintosh hd", "macintosh hd - data", "data", "preboot", "recovery", "vm", "update", "bootcamp", "untitled",
+                "no name", "unbrick", "repair", "com.apple.timemachine.localsnapshots", "..."}
 PROMPT_RE = re.compile(r"(?<![\w.-])(?P<user>[a-z_][a-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9][A-Za-z0-9.-]{0,62})(?=:[ \t]*[~/]|[ \t]+~(?:/[^\s\]]*)?[ \t]*\]?[ \t]*[$#%])")
 HOME_START_RE = re.compile(
     r"(?P<prefix>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?P<sep>\\\\|\\|/)"
@@ -235,7 +271,8 @@ WIFI_LINE_RES = [
     # airport -I, ipconfig getsummary, netsh wlan show interfaces / networks
     re.compile(r"(?im)^[ \t]*SSID(?:[ \t]+\d+)?[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # netsh wlan show interfaces / profiles
-    re.compile(r"(?im)^[ \t]*(?:All User Profile|Current User Profile|Profile)[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
+    re.compile(r"(?im)^[ \t]*(?:All User Profile|Current User Profile|Profile|SSID name|Profil(?: Tous les utilisateurs| f\u00fcr alle Benutzer)?|"
+               r"Perfil de todos los usuarios)[ \t]*:[ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     # iwgetid, iwconfig
     re.compile(r"(?i)\bESSID[ \t]*[:=][ \t]*\"(?P<val>[^\"\n]+)\""),
     # wpa_supplicant.conf, wpa_cli status
@@ -254,6 +291,12 @@ WIFI_LINE_RES = [
     # plain words
     re.compile(r"(?im)\b(?:Wi-?Fi|wireless)[ \t]+(?:network|SSID)(?:[ \t]+name)?[ \t]*[:=][ \t]*(?P<val>\S(?:[^\n]*\S)?)[ \t]*$"),
     re.compile(r"(?i)\bconnected to (?:the )?(?:Wi-?Fi (?:network )?)\"(?P<val>[^\"\n]+)\""),
+    re.compile(r"(?im)\bWi-?Fi:? connected to (?P<val>[^\s\"](?:[^\"\n]*[^\s\".])?)\.?[ \t]*$"),
+    # quoted names in system logs (wpa_supplicant, NetworkManager) and in plain words
+    re.compile(r"(?i)\bSSID[ \t]*[=:]?[ \t]*(?P<q>[\"'])(?P<val>[^\n]{1,64}?)(?P=q)(?!\w)"),
+    re.compile(r"(?i)\bWi-?Fi(?: network)?[ \t]+(?P<q>[\"'])(?P<val>[^\n]{1,64}?)(?P=q)(?!\w)"),
+    re.compile(r"\bactivat\w+:? (?:starting )?connection '(?!Wired connection|lo')(?P<val>[^\n]{1,64}?)'(?!\w)", re.I),
+    re.compile(r"system-connections/(?!Wired connection)(?P<val>[^/\n]{1,64}?)\.nmconnection"),
 ]
 WIFI_BLOCK_HEAD_RE = re.compile(r"^([ \t]*)(?:Current Network Information|Other Local Wi-Fi Networks|Preferred networks on \S+):[ \t]*$")
 
@@ -486,6 +529,23 @@ class Redactor:
         for m in PROMPT_RE.finditer(text):
             self.add("USER", m.group("user"))
             self.add("COMPUTER", m.group("host"))
+        for m in UNC_RE.finditer(text):
+            self.add("COMPUTER", m.group("val"))
+        for rx in LOG_USER_RES:
+            for m in rx.finditer(text):
+                self.add("USER", m.group("val"))
+        pcs = [re.escape(o) for c, o in self.terms.values() if c == "COMPUTER"]
+        if pcs:                          # QUIMBYPC\zelda: an account on a computer whose name is known
+            for m in re.finditer(r"(?<![\w\\])(?:%s)\\([\w.-]{2,32})" % "|".join(pcs), text):
+                self.add("USER", m.group(1))
+        for m in SSH_KEY_RE.finditer(text):
+            self.add("USER", m.group("user"))
+            self.add("COMPUTER", m.group("host"))
+        for m in DEVICE_OWNER_RE.finditer(text):
+            if m.group("val").lower() not in NOT_OWNERS:
+                self.add("NAME", m.group("val"))
+        for m in MAIL_NAME_RE.finditer(text):
+            self.add("NAME", m.group(1))
         for m in NAME_LABEL_RE.finditer(text):
             cat = self._name_cat(m.group("key"))
             if cat == "PHONE" and not _is_phone(m.group("val")):
@@ -497,7 +557,7 @@ class Redactor:
         k = re.sub(r"[\s-]", "", key.lower())
         if "host" in k or k in ("computername", "devicename", "bluetoothname", "logonserver"):
             return "COMPUTER"
-        if k in ("username", "loggedinuser", "currentuser", "accountname", "appleid"):
+        if k in ("username", "loggedinuser", "currentuser", "accountname", "appleid", "benutzername", "nombredeusuario", "nomeutente") or "utilisateur" in k:
             return "USER"
         if k.startswith(("phone", "mobile", "cell", "tel")):
             return "PHONE"
@@ -590,6 +650,7 @@ class Redactor:
                 return m.group(0)
             return m.group("label") + self.tag("SECRET", "")
         text = LINE_PASSWORD_RE.sub(line_pw, text)
+        text = PASS_OPTION_RE.sub(lambda m: m.group(1) + self.tag("SECRET", ""), text)
         text = BEARER_RE.sub(lambda m: m.group(1) + m.group(2) + self.tag("SECRET", ""), text)
 
         def label(m):
@@ -598,7 +659,9 @@ class Redactor:
             low = m.group("label").lower()
             if not bare or bare.lower() in EMPTY_VALUES or PLACEHOLDER_RE.fullmatch(bare) or bare.startswith("$"):
                 return m.group(0)
-            passwordish = any(w in low for w in ("pass", "pwd", "psk", "key content"))
+            if m.group("sep").strip().lower() == "is" and not re.search(r"\d", bare):
+                return m.group(0)                      # "the password is typed into ..."
+            passwordish = any(w in low for w in ("pass", "pwd", "psk", "key content", "kennwort", "contrase"))
             if not passwordish and len(bare) < 8 and not (len(bare) >= 6 and re.search(r"\d", bare)):
                 return m.group(0)
             q = val[0] if val[:1] in "\"'" and val[-1:] == val[:1] and len(val) > 1 else ""
@@ -773,6 +836,8 @@ class Redactor:
             last = end
         out.append(text[last:])
         text = "".join(out)
+        text = VOLUME_RE.sub(lambda m: m.group(0) if m.group("val").lower() in KEEP_VOLUMES or PLACEHOLDER_RE.fullmatch(m.group("val"))
+                             else self.tag("PRIVATE", m.group("val")), text)      # the name someone gave a disk
 
         out, last = [], 0
         for m in PRIVATE_DIR_RE.finditer(text):
@@ -797,7 +862,13 @@ class Redactor:
                 return m.group(0)
             self.add("SERIAL", val, min_len=6)
             return m.group("label") + (m.groupdict().get("sep") or "") + self.tag("SERIAL", val)
+        text = WWN_RE.sub(lambda m: m.group("label") + self.tag("SERIAL", m.group("val")), text)
+        text = DISK_ID_RE.sub(lambda m: m.group("label") + self.tag("SERIAL", m.group("val")) + m.group("end")
+                              if len(re.findall(r"\d", m.group("val"))) >= 2 else m.group(0), text)
+        text = USB_ID_RE.sub(serial, text)
+        text = SID_RE.sub(lambda m: self.tag("ID", m.group(0)), text)
         text = SERIAL_LABEL_RE.sub(serial, text)
+        text = SERIAL_SPACE_RE.sub(serial, text)
         text = WMIC_SERIAL_RE.sub(serial, text)
         text = DMI_UUID_RE.sub(serial, text)
 
@@ -841,6 +912,7 @@ class Redactor:
             return self.tag("MAC", hexes)
         text = MAC_RE.sub(mac, text)
         text = LABELLED_MAC_RE.sub(lambda m: m.group("label") + mac_value(m.group("val")), text)
+        text = re.sub(r"\b(wlx|enx)([0-9a-f]{12})\b", lambda m: m.group(1) + mac_value(m.group(2)), text)   # Linux names a USB adapter after its address
         text = DUID_RE.sub(lambda m: m.group("label") + self.tag("ID", m.group("val")), text)
         text = PHONE_RE.sub(lambda m: self.tag("PHONE", m.group(0)) if _free_phone(m.group(0)) else m.group(0), text)
 

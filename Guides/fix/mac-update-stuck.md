@@ -2,7 +2,7 @@
 
 keywords: mac update stuck software update won't install macos install failed preparing update
 os: Mac
-tool: reinstall (official macOS installers)
+tool: reinstall
 
 ## Symptoms
 - Update stuck at 'Preparing'
@@ -18,7 +18,7 @@ tool: reinstall (official macOS installers)
 3. Install from Recovery: Reinstall macOS (keeps files).
 
 ## Unbrick tool
-Run: reinstall (official macOS installers)
+- More tools > Reinstall (keeping your files)
 
 ## When to stop and get a pro
 - The update fails from Recovery too.

@@ -15,7 +15,7 @@ deleted). Formatting a stick erases it, so it needs --format plus --yes-format a
   consoles.py [--device ps5|ps4|xbox|switch|samsung|lg|sony|firetv|chromecast|roku] [--file F] [--target FOLDER]
               [--format] [--yes-format] [undo]
 """
-import hashlib, json, os, platform, plistlib, re, shutil, subprocess, sys, time, traceback, zipfile
+import hashlib, json, os, platform, plistlib, re, shutil, subprocess, sys, time, traceback, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
@@ -76,7 +76,7 @@ DEV = {
  "xbox": dict(name="Xbox One / Series X|S", fs=("ntfs",), dest="$SystemUpdate/", min=1 * GB, max=12 * GB,
               pat=r"^\$?OSU[123]( ?\(\d+\))?(\.zip)?$", page="https://support.xbox.com/help/hardware-network/console/offline-system-update-diagnostic-tool"),
  "samsung": dict(name="Samsung smart TV", fs=("vfat",), dest="T-*/", min=50 * MB, max=6 * GB,
-                 pat=r"^T-[A-Z0-9]+.*\.(zip|exe)$|^T-[A-Z0-9]+.*$", page="https://www.samsung.com/support/ (search your TV's model, Manuals & Software)"),
+                 pat=r"^T-[A-Z0-9]{7,}[^ ]*\.(zip|exe)$|^T-[A-Z0-9]{7,}$", page="https://www.samsung.com/support/ (search your TV's model, Manuals & Software)"),
  "lg": dict(name="LG smart TV", fs=("vfat", "ntfs"), dest="LG_DTV/", min=50 * MB, max=6 * GB,
             pat=r".*\.epk$|^LG.*\.zip$", page="https://www.lg.com/support/software-firmware-drivers"),
  "sony": dict(name="Sony Android TV / Google TV", fs=("vfat",), dest="(root)", min=50 * MB, max=6 * GB,
@@ -132,7 +132,8 @@ def check_file(dev, path):
     if size > d["max"]: bad.append(f"it is {hsize(size)}, far bigger than any official file")
     if dev in ("ps4", "ps5") and os.path.isfile(path):
         with open(path, "rb") as f: head = f.read(4)
-        if head != b"\x4f\x15\x3d\x1d": bad.append("its first bytes aren't a PlayStation update file's (it may be an error page saved with the wrong name)")
+        # checked on Sony's own PS4 and PS5 files: they start "SLB2" (4F 15 3D 1D only appears deeper inside)
+        if head != b"SLB2": bad.append("its first bytes aren't a PlayStation update file's (it may be an error page saved with the wrong name)")
     if path.lower().endswith(".zip"):
         try:
             with zipfile.ZipFile(path) as z:
@@ -203,6 +204,10 @@ def find_targets():
         for n in os.listdir("/Volumes"):
             m = os.path.join("/Volumes", n)
             if m not in out and os.path.ismount(m) and vol_info(m)[0] == "ntfs": out.append(m)
+    elif OS == "Windows":   # the card finder lists FAT and exFAT only; an Xbox needs NTFS
+        _, o = run(["powershell", "-NoProfile", "-Command", "Get-Disk | ? { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } | "
+                    "Get-Partition | ? DriveLetter | % { $v=Get-Volume -DriveLetter $_.DriveLetter; if($v.FileSystem -eq 'NTFS'){ \"$($_.DriveLetter):\\\" } }"])
+        out += [m for m in o.split() if re.fullmatch(r"[A-Z]:\\", m) and m not in out and os.path.splitdrive(os.path.abspath(STICK))[0].upper() != m[:2]]
     return [t for t in out if os.path.realpath(t) != os.path.realpath(STICK)]
 
 
@@ -216,26 +221,56 @@ def fat32_limit_ok(dev, fs, size):
     return not (fs == "vfat" and size >= 4 * GB - 1 and dev in ("ps5", "ps4"))
 
 
+def check_erasable(folder, whole):
+    """Erasing takes the WHOLE drive, not just this folder: refuse the computer's own disks, the Unbrick stick, a plain
+    folder, and a drive with other partitions (their files wouldn't show up in the 'is it empty' look)."""
+    import rescuekit
+    try: d = rescuekit.pick_drive(folder)
+    except rescuekit.Stop as e: raise Stop(f"Not formatted: {e}")
+    if d["whole"] != whole: raise Stop("Not formatted: Unbrick couldn't be sure which drive that is.")
+    if OS == "Linux": n = run(["lsblk", "-n", "-r", "-o", "TYPE", whole])[1].split().count("part")
+    elif OS == "Darwin":
+        try: ps = plistlib.loads(run(["diskutil", "list", "-plist", whole])[1].encode())["AllDisksAndPartitions"][0].get("Partitions", [])
+        except Exception: ps = None
+        n = 99 if ps is None else len([p for p in ps if p.get("Content") != "EFI"])
+    else:
+        o = run(["powershell", "-NoProfile", "-Command", f"@(Get-Partition -DiskNumber {int(whole)} | ? Type -notin 'Reserved','System').Count"])[1].strip()
+        n = int(o) if o.isdigit() else 99
+    if n > 1: raise Stop("Not formatted: that drive has more than one part (partition), and formatting would erase them all. Use a plain, empty USB stick.")
+
+
 def format_stick(dev, folder, fs):
     """Erase the stick and make one MBR partition of the right kind. Only called on an empty stick."""
     _, scheme, whole = vol_info(folder)
     label = "UNBRICK"
     if not whole: raise Stop("Couldn't tell which device that stick is, so it wasn't formatted.")
+    check_erasable(folder, whole)
+    if OS == "Windows" and fs == "vfat" and shutil.disk_usage(folder).total > 32 * GB:
+        if "exfat" not in DEV[dev]["fs"]: raise Stop("Windows can't make a FAT32 stick bigger than 32 GB. Use a stick of 32 GB or less. Nothing was erased.")
+        fs = "exfat"
+    say(f"  ERASING the whole stick at {folder} now...")
     log(f"format {whole} as {fs} (mbr) for {dev}")
     if OS == "Darwin":
         if fs == "ntfs": raise Stop("A Mac can't make NTFS sticks. Format it on a Windows PC (Unbrick does it there), or let the Xbox Startup Troubleshooter tell you it can't read it.")
         rc, _ = run(["diskutil", "eraseDisk", {"vfat": "FAT32", "exfat": "ExFAT"}[fs], label, "MBRFormat", whole], 600)
-        mnt = f"/Volumes/{label}"
+        # by device, not by name: another stick called UNBRICK (this one!) may already be open under that name
+        try: mnt = plistlib.loads(run(["diskutil", "info", "-plist", whole + "s1"])[1].encode()).get("MountPoint") or ""
+        except Exception: mnt = ""
     elif OS == "Linux":
-        run(["umount", folder]); run(["parted", "-s", whole, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], 120)
+        if os.geteuid() != 0: raise Stop("Formatting on Linux needs Unbrick started with sudo. Nothing was erased.")
+        mk = {"vfat": ["mkfs.vfat", "-F", "32", "-n", label], "exfat": ["mkfs.exfat", "-L", label] if shutil.which("mkfs.exfat") else ["mkexfatfs", "-n", label],
+              "ntfs": ["mkfs.ntfs", "-f", "-L", label]}[fs]
+        for need in (mk[0], "parted", "sfdisk"):
+            if not shutil.which(need): raise Stop(f"This computer is missing a tool needed to make {FSNAME[fs]} ({need}). Nothing was erased.")
+        run(["umount", folder])
+        if os.path.ismount(folder): raise Stop("The stick is in use. Close any window or program showing its files and try again. Nothing was erased.")
+        if run(["parted", "-s", whole, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], 120)[0]:
+            raise Stop(f"The stick couldn't be prepared (it may be locked or failing). Details are in {LOG}.")
         run(["parted", "-s", whole, "set", "1", "lba", "on"]); run(["partprobe", whole]); run(["udevadm", "settle"]); time.sleep(1)
         part = whole + ("p1" if whole[-1].isdigit() else "1")
         run(["sfdisk", "--part-type", whole, "1", {"vfat": "c", "exfat": "7", "ntfs": "7"}[fs]])
-        mk = {"vfat": ["mkfs.vfat", "-F", "32", "-n", label], "exfat": ["mkfs.exfat", "-L", label] if shutil.which("mkfs.exfat") else ["mkexfatfs", "-n", label],
-              "ntfs": ["mkfs.ntfs", "-f", "-L", label]}[fs]
-        if not shutil.which(mk[0]): raise Stop(f"This computer is missing the tool to make {FSNAME[fs]} ({mk[0]}). Nothing was erased.")
         rc, _ = run(mk + [part], 600)
-        os.makedirs(folder, exist_ok=True); run(["mount", part, folder]); mnt = folder
+        os.makedirs(folder, exist_ok=True); run(["mount", part, folder]); mnt = folder if os.path.ismount(folder) else ""   # never copy into the empty folder left behind
     else:
         f = {"vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS"}[fs]
         rc, o = run(["powershell", "-NoProfile", "-Command",
@@ -253,11 +288,13 @@ def format_stick(dev, folder, fs):
 class Session:
     def __init__(self):
         self.id = time.strftime("%Y%m%d-%H%M%S"); self.dir = os.path.join(QUAR, self.id)
-        self.acts = []
+        self.acts = []; self.root = None
     def save(self):
         os.makedirs(self.dir, exist_ok=True)
         with open(os.path.join(self.dir, "undo.json"), "w") as f: json.dump(self.acts, f, indent=1)
-    def add(self, **a): self.acts.append(a); self.save()
+    def add(self, **a):
+        if self.root: a.update(root=self.root, mounted=os.path.ismount(self.root))
+        self.acts.append(a); self.save()
     def move_aside(self, path, target):
         dst = os.path.join(self.dir, "aside", os.path.relpath(path, target))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -273,6 +310,13 @@ def sha(path):
     return h.hexdigest()
 
 
+def crc(path):
+    c = 0
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(4 * MB), b""): c = zlib.crc32(b, c)
+    return c
+
+
 def copy_checked(src, dst, s):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     s.add(kind="new", path=dst)
@@ -284,7 +328,7 @@ def copy_checked(src, dst, s):
 
 def layout(dev, src, target, s):
     """Put the file where the device looks for it. Anything already there is moved aside first."""
-    d = DEV[dev]
+    d = DEV[dev]; s.root = target
     def clear(p):
         if os.path.lexists(p): s.move_aside(p, target)
     if dev in ("ps4", "ps5"):
@@ -295,13 +339,17 @@ def layout(dev, src, target, s):
             with zipfile.ZipFile(src) as z:
                 epk = [n for n in z.namelist() if n.lower().endswith(".epk")]
                 tmp = os.path.join(s.dir, "unzip"); z.extract(epk[0], tmp); src = os.path.join(tmp, epk[0])
-        dst = os.path.join(target, "LG_DTV", os.path.basename(src))
-        clear(dst); copy_checked(src, dst, s); return ["LG_DTV/" + os.path.basename(src)]
+        box = os.path.join(target, "LG_DTV"); dst = os.path.join(box, os.path.basename(src))
+        clear(box); s.add(kind="new", path=box)   # the whole folder: another model's .epk must not stay beside it
+        copy_checked(src, dst, s); return ["LG_DTV/" + os.path.basename(src)]
     if dev == "sony":
         dst = os.path.join(target, os.path.basename(src))
         clear(dst); copy_checked(src, dst, s); return [os.path.basename(src)]
     # xbox and samsung: a folder tree, either a zip to unpack or a folder already unpacked
     done = []
+    if dev == "samsung":   # firmware for another model must not stay on the stick beside this one
+        for n in os.listdir(target):
+            if re.match(r"T-[A-Z0-9]{7,}$", n) and os.path.isdir(os.path.join(target, n)): clear(os.path.join(target, n))
     if src.lower().endswith(".zip"):
         with zipfile.ZipFile(src) as z:
             tops = sorted({n.split("/")[0] for n in z.namelist() if n.split("/")[0]})
@@ -312,7 +360,7 @@ def layout(dev, src, target, s):
                 out = os.path.join(target, *i.filename.split("/"))
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 with z.open(i) as a, open(out, "wb") as b: shutil.copyfileobj(a, b, 4 * MB)
-                if os.path.getsize(out) != i.file_size: raise Stop("A file on the stick came out the wrong size (the stick may be failing). Try another stick.")
+                if os.path.getsize(out) != i.file_size or crc(out) != i.CRC: raise Stop("A file on the stick doesn't match the download (the stick may be failing). Try another stick.")
             done = tops
     else:
         top = os.path.basename(src.rstrip("/\\"))
@@ -320,6 +368,10 @@ def layout(dev, src, target, s):
         for x in srcs:
             dst = os.path.join(target, os.path.basename(x)); clear(dst); s.add(kind="new", path=dst)
             shutil.copytree(x, dst); done.append(os.path.basename(x))
+            for r, _, fs in os.walk(x):
+                for f in fs:
+                    if sha(os.path.join(r, f)) != sha(os.path.join(dst, os.path.relpath(os.path.join(r, f), x))):
+                        raise Stop("A file on the stick doesn't match the download (the stick may be failing). Try another stick.")
     try: os.sync()
     except AttributeError: pass
     return done
@@ -331,7 +383,10 @@ def undo():
     if not runs: say("Nothing to undo: every change was already undone."); return
     sd = os.path.join(QUAR, runs[-1])
     with open(os.path.join(sd, "undo.json")) as f: acts = json.load(f)
-    say(f"Undoing the stick layout from {runs[-1]}")
+    root = next((a["root"] for a in acts if a.get("root")), None); news = [a["path"] for a in acts if a["kind"] == "new"]
+    gone = not os.path.isdir(root) or (acts[0].get("mounted") and not os.path.ismount(root)) if root else news and not any(map(os.path.lexists, news))
+    if gone: raise Stop(f"The stick that was changed isn't plugged in{f' at {root}' if root else ''}. Plug it in and run undo again. Nothing was changed.")
+    say(f"Undoing the stick layout from {runs[-1]}"); bad = 0
     for a in reversed(acts):
         try:
             if a["kind"] == "new" and os.path.lexists(a["path"]):
@@ -342,7 +397,8 @@ def undo():
                 os.makedirs(os.path.dirname(a["orig"]), exist_ok=True); shutil.move(a["saved"], a["orig"])
                 say(f"  put back {a['orig']}")
         except OSError as e:
-            say(f"  couldn't undo {a.get('path') or a.get('orig')}: is the stick still plugged in?"); log(f"undo: {e}")
+            bad += 1; say(f"  couldn't undo {a.get('path') or a.get('orig')}: is the stick still plugged in?"); log(f"undo: {e}")
+    if bad: say(f"  {bad} thing(s) couldn't be put back. The old files are still safe in {sd}. Run undo again to retry."); return
     open(os.path.join(sd, "undone"), "w").close()
     fixed("the stick is back the way it was")
 
@@ -455,6 +511,9 @@ def main(argv):
         say(f"  Download it again from {d['page']} and run this again. Nothing was copied.")
         say(""); say(STEPS[dev]); return
     say(f"  {src} ({hsize(size)}) looks like the official file.")
+    if dev in ("samsung", "lg", "sony"):
+        say(f"  CHECK THIS YOURSELF: it must be the file for your exact TV model (the sticker on the back, every letter). Unbrick can't")
+        say("  tell the model from the file, and firmware for another model can stop the TV working for good.")
 
     say("\n[3/5] The USB stick")
     how("the stick's file system and partition table are read and compared with what the device can read.")

@@ -46,7 +46,7 @@ class Stop(Exception): """A plain-English reason to stop."""
 # ---------------------------------------------------------------- the disk, read and written in whole sectors
 class Disk:
     def __init__(self, path, write=False):
-        self.path = path
+        self.path = path; self.bad = 0
         if OS == "Darwin" and re.fullmatch(r"/dev/disk\d+(s\d+)?", path): path = path.replace("/dev/disk", "/dev/rdisk")
         self.fd = os.open(path, (os.O_RDWR if write else os.O_RDONLY) | getattr(os, "O_BINARY", 0))
         self.is_dev = stat.S_ISBLK(os.fstat(self.fd).st_mode) or stat.S_ISCHR(os.fstat(self.fd).st_mode)
@@ -61,13 +61,15 @@ class Disk:
         os.lseek(self.fd, a, 0); buf = b""
         while len(buf) < e - a:
             try: c = os.read(self.fd, e - a - len(buf))
-            except OSError: c = b"\0" * min(SEC, e - a - len(buf)); os.lseek(self.fd, a + len(buf) + len(c), 0)   # unreadable: zeros
+            except OSError: c = b"\0" * min(SEC, e - a - len(buf)); self.bad += len(c); os.lseek(self.fd, a + len(buf) + len(c), 0)   # unreadable: zeros
             if not c: break
             buf += c
         return buf[off - a: off - a + n]
     def write(self, off, data):
         assert off % SEC == 0 and len(data) % SEC == 0
-        os.lseek(self.fd, off, 0); os.write(self.fd, data); os.fsync(self.fd)
+        os.lseek(self.fd, off, 0); mv = memoryview(data)
+        while mv: mv = mv[os.write(self.fd, mv):]
+        os.fsync(self.fd)
     def close(self): os.close(self.fd)
 
 # ---------------------------------------------------------------- recognising a file system's first page
@@ -136,6 +138,20 @@ def identify(chunk):
     if chunk[1024:1026] in (b"H+", b"HX"): return "HFS+", be(chunk, 1024 + 40, 4) * be(chunk, 1024 + 44, 4), ""
     if chunk[32:36] == b"NXSB": return "APFS", le(chunk, 36, 4) * le(chunk, 40, 8), ""
     return None
+
+def foreign(d, start):
+    """Healthy things the surgeon can't rebuild (and must not mistake for a lost FAT, NTFS or ext) -> name, or ''."""
+    b = d.read(start, 72 * 1024)
+    if b[:6] == b"LUKS\xba\xbe": return "a Linux encrypted volume (LUKS)"
+    if b[3:11] == b"-FVE-FS-": return "a BitLocker encrypted volume"
+    if any(b[i * SEC:i * SEC + 8] == b"LABELONE" for i in range(4)): return "a Linux volume group (LVM)"
+    if b[4096:4100] == b"\xfc\x4e\x2b\xa9" or b[:4] == b"\xfc\x4e\x2b\xa9": return "part of a RAID set"
+    if b[65536 + 64:65536 + 72] == b"_BHRfS_M": return "a btrfs file system"
+    if b[:4] == b"XFSB": return "an XFS file system"
+    if b[1024:1028] == b"\x10\x20\xf5\xf2": return "an F2FS file system"
+    if b[4086:4096] in (b"SWAPSPACE2", b"SWAP-SPACE"): return "Linux swap space"
+    if b[32769:32774] == b"CD001": return "a disc image"
+    return ""
 
 WHAT = {"NTFS": "the Windows file system", "exFAT": "the file system on most memory cards and big USB sticks",
         "FAT32": "the simple file system on USB sticks, cameras and boot partitions", "FAT16": "an older FAT file system",
@@ -288,6 +304,8 @@ def fat_score(raw, f):
 def check_fs(d, start, size, kind_hint, plan, fix):
     """Looks at one file system's master records and their spares; adds the repairs it needs to the plan."""
     ch = d.read(start, 48 * 1024); r = identify(ch); kind = r[0] if r else kind_hint
+    other = "" if r else foreign(d, start)
+    if other: say(f"  at {human(start)}: {other}. The surgeon doesn't repair these, so it is left alone."); return None
     if not kind:
         for o in range(start + size - SEC, max(start, start + size - 8 * MB), -SEC):
             n = ntfs_bs(d.read(o, SEC))
@@ -304,7 +322,7 @@ def check_fs(d, start, size, kind_hint, plan, fix):
             if ch[3 * SEC - 2:3 * SEC] != b"\x55\xaa": w.append((start + 2 * SEC, ch[8 * SEC:9 * SEC]))
             plan.add(f"{tag}: restore the boot sector from its spare at sector 6", w); f = spare
         elif not f: say("  no usable spare boot sector, so this one can't be rebuilt safely. Copy files off with PhotoRec (on the stick)."); return
-        elif f["kind"] == "FAT32" and not spare and fix:
+        elif f["kind"] == "FAT32" and not spare and fix and f["bps"] == SEC and f["res"] > 6 and le(ch, 50, 2) == 6:   # only where this file system keeps its spare
             plan.add(f"{tag}: refresh the out-of-date spare boot sector from the good one", [(start + 6 * SEC, ch[:SEC])])
         say(f"  The FAT (the map of which clusters belong to which file) has {f['nfats']} cop{'ies' if f['nfats'] > 1 else 'y'}.")
         how("Windows keeps two identical copies; if they differ, the one with broken chains is rebuilt from the other.")
@@ -379,7 +397,7 @@ def copy_repair(d, plan, item, work, fix):
             if start <= o < start + size: f.seek(o - start); f.write(data)
     rc, out = run(["e2fsck", "-fy", "-b", str(bk[0]), "-B", str(bk[1]), img])
     rc2, out2 = run(["e2fsck", "-fn", img])
-    if rc2 not in (0, ) : say(f"  e2fsck could not make the copy clean (code {rc}/{rc2}); details are in the log."); return False
+    if rc2 not in (0, ) : say(f"  e2fsck could not make the copy clean (code {rc}/{rc2}); details are in the log."); os.remove(img); return False
     say(f"  TESTED: e2fsck -b {bk[0]} rebuilt the copy and a second check finds it clean.")
     n = 0
     with open(img, "rb") as f:
@@ -405,10 +423,28 @@ def refuse_unsafe(path):
     sysd = disk_of("/"); stickd = disk_of(STICK) if os.path.isdir(STICK) else ""
     if OS == "Darwin" and sysd:      # APFS: the system is a synthesized disk; find the physical store
         m = re.search(r"APFS Physical Store:\s+(\S+)", run(["diskutil", "info", sysd], 30)[1]); sysd = re.sub(r"s\d+$", "", m.group(1)) if m else sysd
+    try:      # the drive tools see through encryption, LVM, RAID and swap, which "mount" doesn't show
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import drivetools as dt
+        dt.STICK = STICK; dd = dt.find_disk(real)[0]
+    except Exception as e: log(f"drivetools: {e}"); dd = None
+    if dd and dd.system: whole = sysd = dd.name
+    if dd and dd.stick: whole = stickd = dd.name
     if whole and whole == sysd: raise Stop("That's the disk this computer is running from. Start the computer from the Unbrick stick and work on it from there, or image it first.")
     if whole and whole == stickd: raise Stop("That's the Unbrick stick itself. Pick the broken disk instead.")
     if re.search(rf"^/dev/r?{re.escape(whole)}(p?\d+|s\d+)*\s", mounts, re.M):
         raise Stop("Part of that disk is mounted (open). Eject/unmount its volumes first, so nothing writes to it while it's repaired.")
+    if dd and dd.busy: raise Stop(f"That disk is being used by this computer: {'; '.join(dd.busy)}. Nothing was written.")
+
+def look(path):
+    """A fingerprint of a disk (size, first and last MB): names like sdb move to another disk after replugging."""
+    d = Disk(path)
+    try: return d.size, zlib.crc32(d.read(0, MB)), zlib.crc32(d.read(max(0, d.size - MB), MB))
+    finally: d.close()
+
+def describe(path):
+    if not path.startswith("/dev/"): return path
+    try: import drivetools as dt; return f"{path} ({dt.find_disk(os.path.realpath(path))[0].desc()})"
+    except Exception: return f"{path} ({human(look(path)[0])})"
 
 def confirm(word, what):
     say(""); say(f"This will rewrite {what}. The old bytes are saved first and 'undo' can put them back.")
@@ -422,11 +458,12 @@ def save_and_write(target, writes, bdir, extra):
     os.makedirs(bdir, exist_ok=True); d = Disk(target, write=True); man = dict(target=os.path.realpath(target), size=d.size, regions=[], extra=[])
     with open(os.path.join(bdir, "old-bytes.bin"), "wb") as f:
         for o, data in writes:
-            man["regions"].append([o, len(data), f.tell()]); f.write(d.read(o, len(data)))
+            man["regions"].append([o, len(data), f.tell(), zlib.crc32(data)]); f.write(d.read(o, len(data)))
+        f.flush(); os.fsync(f.fileno())
     for name, o, n in extra:
         with open(os.path.join(bdir, name), "wb") as f: f.write(d.read(o, n))
         man["extra"].append([name, o, n])
-    with open(os.path.join(bdir, "undo.json"), "w") as f: json.dump(man, f)
+    with open(os.path.join(bdir, "undo.json"), "w") as f: json.dump(man, f); f.flush(); os.fsync(f.fileno())
     for o, data in writes:
         pad = (-len(data)) % SEC; d.write(o, data + d.read(o + len(data), pad) if pad else data)
     d.close(); return bdir
@@ -435,11 +472,17 @@ def undo(bdir):
     man = json.load(open(os.path.join(bdir, "undo.json")))
     t = man["target"]; refuse_unsafe(t); d = Disk(t)
     if d.size != man["size"]: raise Stop("That disk isn't the same size as the one this backup came from, so the undo is refused.")
-    d.close(); confirm("UNDO", t)
+    with open(os.path.join(bdir, "old-bytes.bin"), "rb") as f:      # each spot must hold what the repair wrote (or already the old bytes)
+        for r in man["regions"]:
+            f.seek(r[2]); now = d.read(r[0], r[1])
+            if len(r) > 3 and zlib.crc32(now) != r[3] and now != f.read(r[1]):
+                raise Stop("That isn't the disk this backup came from, or it has been used since the repair. Putting the old bytes back would damage it, so the undo is refused.")
+    d.close(); seen = look(t); confirm("UNDO", describe(t)); refuse_unsafe(t)
+    if look(t) != seen: raise Stop(f"{t} is a different disk now, or it changed. Nothing was written.")
     d = Disk(t, write=True)
     with open(os.path.join(bdir, "old-bytes.bin"), "rb") as f:
-        for o, n, fo in reversed(man["regions"]):
-            f.seek(fo); data = f.read(n); pad = (-n) % SEC; d.write(o, data + d.read(o + n, pad) if pad else data)
+        for r in reversed(man["regions"]):
+            o, n, fo = r[:3]; f.seek(fo); data = f.read(n); pad = (-n) % SEC; d.write(o, data + d.read(o + n, pad) if pad else data)
     d.close(); say(f"Undone: the old bytes are back on {t}."); return 0
 
 # ---------------------------------------------------------------- the survey
@@ -452,14 +495,19 @@ def survey(target, args, fix):
     how("the first sector (MBR) or sectors 1-33 plus a spare copy at the very end (GPT) list where each partition starts.")
     s0 = d.read(0, SEC); mbr = parse_mbr(s0); g1 = parse_gpt(d, 1); g2 = parse_gpt(d, nsec - 1) if nsec > 34 else None
     parts = None; whole_fs = identify(d.read(0, 48 * 1024))
+    if d.read(4096, 8) == b"EFI PART" and not g1: d.close(); raise Stop("This disk counts in 4 KB sectors, which the surgeon can't repair safely yet. Use TestDisk (on the stick). Nothing was written.")
+    other = "" if whole_fs or g1 or mbr else foreign(d, 0)
+    if other:
+        say(f"  no table: the whole disk is {other}. That's not damage, and the surgeon doesn't repair these, so it is left alone."); d.close(); return plan, d
     if whole_fs and not (mbr and any(p["type"] == 0xEE for p in mbr)):
         say(f"  no table: the whole {'disk' if not args.get('part') else 'partition'} is one {whole_fs[0]} file system (that's normal for a partition, an image of one, or some USB sticks).")
         parts = [dict(start=0, size=d.size, kind=whole_fs[0])]
     elif g1 and g1.get("entries"):
         say(f"  ok: GPT with {len(g1['parts'])} partition(s)"); parts = g1["parts"]
         if not (g2 and g2.get("entries")): say("  the spare GPT at the end of the disk is missing; it can be rewritten from the good one.")
-        if not (g2 and g2.get("entries")) and fix:
-            h = g1["header"]; ents = g1["entries"]; last = nsec - 1; el = last - len(ents) // SEC
+        h = g1["header"]; ents = g1["entries"]; last = nsec - 1; el = last - len(ents) // SEC
+        if not (g2 and g2.get("entries")) and le(h, 48, 8) >= el: say("  ...but the disk looks smaller than when the table was made, so there's no safe room for it. Left alone.")
+        elif not (g2 and g2.get("entries")) and fix:
             plan.add("rewrite the spare GPT at the end of the disk", [(el * SEC, ents), (last * SEC, gpt_header(h[56:72], last, 1, le(h, 40, 8), le(h, 48, 8), el, g1["n"], g1["es"], le(h, 88, 4)))])
     elif g2 and g2.get("entries"):
         say(f"  DAMAGED: the main GPT is gone but the spare at the end of the disk is intact ({len(g2['parts'])} partition(s)).")
@@ -515,16 +563,20 @@ def main(argv):
     if rest[0] == "image" and len(rest) > 2:
         d = Disk(rest[1]); say(f"Copying {rest[1]} ({human(d.size)}) to {rest[2]}; unreadable spots become zeros.")
         how("a failing disk gets worse each time it's read, so it's read once, and every repair is tried on the copy.")
+        if os.path.exists(rest[2]): raise Stop(f"{rest[2]} already exists. Pick a new file name, so nothing is overwritten.")
         if shutil.disk_usage(os.path.dirname(os.path.abspath(rest[2]))).free < d.size: raise Stop("Not enough free space there for the image.")
-        sparse_copy(d, 0, d.size, rest[2]); d.close(); say("Image done."); return 0
+        sparse_copy(d, 0, d.size, rest[2]); d.close()
+        if d.bad: say(f"WARNING: {human(d.bad)} couldn't be read and is zeros in the image. The rest was copied."); return 1
+        say("Image done: every part of the disk was read."); return 0
     target = rest[0]
     if not os.path.exists(target): raise Stop(f"Couldn't find {target}.")
-    if OS == "Windows": raise Stop("On Windows the disk surgeon works on image files only; start the computer from the stick's Linux to repair a disk.")
+    if OS == "Windows" and target.startswith(("\\\\.\\", "\\\\?\\")): raise Stop("On Windows the disk surgeon works on image files only; start the computer from the stick's Linux to repair a disk.")
     args["part"] = bool(re.search(r"(\d+p\d+|[a-z]\d+|s\d+)$", target)) and target.startswith("/dev/")
     try: Disk(target).close()
     except PermissionError: raise Stop("Reading a whole disk needs admin rights. Run it with sudo (or from the Unbrick menu).")
     fix = MODE == "auto" or args["apply"]
     if args["apply"]: refuse_unsafe(target)
+    seen = look(target) if args["apply"] else None
     plan, _ = survey(target, args, fix)
     say(""); say("[3/3] Repairs")
     if not plan.writes:
@@ -536,7 +588,8 @@ def main(argv):
         say(""); say(f"Nothing has been written. To do it: sudo python3 {os.path.abspath(__file__)} --apply {target}" + ("" if fix else "  (run with MODE=auto or --apply to test it first)"))
         return 1
     refuse_unsafe(target)
-    confirm("REBUILD", target)
+    confirm("REBUILD", describe(target)); refuse_unsafe(target)
+    if look(target) != seen: raise Stop(f"{target} is a different disk now, or it changed while you were deciding. Nothing was written; start again.")
     bdir = args.get("backup") or os.path.join(os.path.dirname(LOGF), "disksurgeon-undo", time.strftime("%Y%m%d-%H%M%S"))
     save_and_write(target, plan.writes, bdir, plan.extra_backup)
     say(f"  WRITTEN. The old bytes are saved in {bdir}; undo with: sudo python3 {os.path.abspath(__file__)} undo {bdir}")

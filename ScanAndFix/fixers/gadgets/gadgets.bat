@@ -8,6 +8,6 @@ if not exist "%PY%" set "PY=python"
 "%PY%" -I "%~dp0gadgets.py" %*
 exit /b %errorlevel%
 :hw
-shift
+shift /1
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0hwfix.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%

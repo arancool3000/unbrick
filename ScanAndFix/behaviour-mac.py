@@ -43,7 +43,7 @@ MASS_SLOW = 30            # ...or 30 within 10 minutes (ransomware that goes slo
 
 def say(t): print(time.strftime("%H:%M:%S ") + t, flush=True)
 def run(cmd, timeout=20, **k):
-    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **k)
+    try: return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, **k)
     except (OSError, subprocess.SubprocessError): return subprocess.CompletedProcess(cmd, 1, "", "")
 
 HOMES = sorted(os.path.join("/Users", d) for d in (os.listdir("/Users") if os.path.isdir("/Users") else [])
@@ -301,6 +301,9 @@ class FileWatch(threading.Thread):
                 changed = [p for p, v in cur.items() if p in self.prev and self.prev[p][0] != v[0]]
                 gone = [p for p in self.prev if p not in cur]
                 gone_set = set(gone); gone_stem = {os.path.splitext(p)[0] for p in gone}
+                # an odd new ending in place of the old one counts by itself only for photos, documents and the like:
+                # source files swap endings all day (a compiler, or app.js becoming app.tsx)
+                gone_media = {s for s, x in map(os.path.splitext, gone) if x.lower() in MAGIC}
                 renamed = {p for p in new if os.path.splitext(p)[0] in gone_set or os.path.splitext(p)[0] in gone_stem}
                 hits, fresh, archives = [], [], []
                 for p in list(dict.fromkeys(list(renamed) + changed + new))[:300]:
@@ -309,7 +312,8 @@ class FileWatch(threading.Thread):
                     if ext == ".zip" and encrypted_zip(p): archives.append(p)
                     # a changed file turned random; a renamed one counts if it turned random or got an odd new ending
                     # (photo.jpeg -> photo.jpg is a tidy-up, report.docx -> report.docx.locked is not)
-                    if (p in renamed and (bad or ext not in KNOWN_EXT)) or (p not in renamed and p in self.prev and bad): hits.append(p)
+                    odd = ext not in KNOWN_EXT and (os.path.splitext(p)[0] in gone_set or os.path.splitext(p)[0] in gone_media)
+                    if (p in renamed and (bad or odd)) or (p not in renamed and p in self.prev and bad): hits.append(p)
                     elif bad: fresh.append(p)       # a brand-new random file: only suspicious if originals vanish
                 if hits or fresh or gone or archives:
                     self.out.put(("files", time.time(), [(p, cur[p][1]) for p in hits], [(p, cur[p][1]) for p in fresh],
@@ -382,7 +386,7 @@ class Engine:
         self.procs = {}; self.fbins = collections.deque(maxlen=200); self.global_events = []; self.global_level = 0
         self.last_snapshot = 0; self.snap_proc = None; self.locked_down = False; self.network_warned = False
         self.allow = set(state.data["allow"]); self.known = set(state.data["known"]); self.first_run = not self.known
-        self.persist_seen = None; self.snapcount = None; self.mass_armed = 0; self.slow_armed = 0; self.clipboard = clipboard
+        self.noted = set(); self.persist_seen = None; self.snaps = None; self.mass_armed = 0; self.slow_armed = 0; self.clipboard = clipboard
         self.hits = {}; self.fresh = {}; self.gone = {}; self.arch = {}; self.pending = None     # path -> (time, size): each file counts once
         self.parents = self.my_ancestors()
         self.qdir = os.path.join(stick, "Quarantine", "behaviour-mac")
@@ -441,8 +445,10 @@ class Engine:
 
     def add(self, p, kind, pts, why, now):
         if self.skip(p) or (kind != "mass" and p.has(kind)): return
-        p.events.append((now, pts, kind, why))
-        say(f"WARNING '{p.name}' (process {p.pid}) {why} (+{pts}, score {p.score(now)})")
+        p.events.append((now, pts, kind, why)); score = p.score(now)
+        if score < LEVEL["protect"]:       # a new app going online is everyday life: a quiet note, once per program, not a warning
+            if (p.ident, kind) not in self.noted: self.noted.add((p.ident, kind)); say(f"noted: '{p.name}' (process {p.pid}) {why} (score {score}; nothing happens below {LEVEL['protect']})")
+        else: say(f"WARNING '{p.name}' (process {p.pid}) {why} (+{pts}, score {score})")
 
     def on_new(self, p, table, now):
         if self.first_run: return
@@ -457,7 +463,8 @@ class Engine:
 
     def check_backup_delete(self, p, table, now):
         if p.ppid in self.parents: return
-        if not BACKUP_DELETE.search(p.args): return
+        tool = os.path.basename(p.exe)       # only a program that can do it: searching for or editing the words is harmless
+        if not BACKUP_DELETE.search(p.args) or not (tool in ("tmutil", "diskutil", "sudo") or INTERP.match(tool)): return
         chain = self.ancestors(p, table, 6)
         if any(TERMINALS.search(e or "") for _, e in chain):
             say("WARNING Time Machine backups are being deleted from a Terminal window: if that wasn't you, start Repair from the stick")
@@ -496,15 +503,17 @@ class Engine:
             except OSError: pass
         if self.persist_seen is not None:
             for path in [p for p in cur if p not in self.persist_seen or cur[p] != self.persist_seen[p]]:
-                prog = ""
+                prog = ""; rest = ""
                 try:
                     with open(path, "rb") as f: pl = plistlib.load(f)
-                    prog = pl.get("Program") or (pl.get("ProgramArguments") or [""])[0]
+                    argv = [str(a) for a in pl.get("ProgramArguments") or [""]]
+                    prog = str(pl.get("Program") or argv[0]); rest = " ".join(argv[1:])
                 except Exception: pass
                 say(f"WARNING new start-up entry {os.path.basename(path)} (runs {os.path.basename(prog) or 'an unknown program'})")
                 hit = False
                 for p in self.procs.values():
-                    if prog and (p.exe == prog or prog in p.args.split()[:2]):
+                    # an entry run by bash or Python is about its script, not about every bash and Python running now
+                    if prog and (bool(rest) and p.args.endswith(" " + rest) if INTERP.match(os.path.basename(prog)) else p.exe == prog or prog in p.args.split()[:2]):
                         self.add(p, "persist", POINTS["persist"], "was set to start by itself at every log-in", now); hit = True
                 if not hit and prog and TEMPISH.match(prog):
                     self.global_add(POINTS["persist"], "a start-up entry points into Downloads or a temp folder", now)
@@ -513,10 +522,16 @@ class Engine:
     # -- local snapshots disappearing (backups deleted)
     def check_snapshots(self, now):
         r = run(["tmutil", "listlocalsnapshotdates", "/"], timeout=15)
-        n = sum(1 for l in r.stdout.splitlines() if re.match(r"\d{4}-\d{2}-\d{2}-\d{6}", l.strip()))
-        if self.snapcount is not None and n <= self.snapcount - 2:
-            self.global_add(POINTS["backup"], f"{self.snapcount - n} Time Machine snapshots disappeared at once", now)
-        self.snapcount = n
+        if r.returncode != 0: return          # no answer (busy, timed out) is not the same as no snapshots
+        cur = {l.strip()[:17] for l in r.stdout.splitlines() if re.match(r"\d{4}-\d{2}-\d{2}-\d{6}", l.strip())}
+        # macOS itself removes snapshots once they are a day old (many at once after a night's sleep) or the disk fills up
+        young = time.strftime("%Y-%m-%d-%H%M%S", time.localtime(now - 20 * 3600))
+        lost = [s for s in (self.snaps or ()) if s not in cur and s > young]
+        try: v = os.statvfs("/"); full = v.f_bavail < v.f_blocks * 0.1
+        except OSError: full = False
+        if len(lost) >= 2 and not full:
+            self.global_add(POINTS["backup"], f"{len(lost)} recent Time Machine snapshots disappeared at once", now)
+        self.snaps = cur
 
     def global_add(self, pts, why, now):
         self.global_events.append((now, pts)); say(f"WARNING {why} (+{pts})")
@@ -733,7 +748,8 @@ class Engine:
         if DRY: say(f"DRY-RUN would switch ALL network off and show a warning ({why})"); return
         say(f"ALERT {why}: switching all network off so nothing can spread or be sent out")
         off = network_off()
-        self.st.data["network_off"] = off; self.st.save()
+        # keep what an earlier lockdown switched off, or 'network-on' could never bring it back
+        self.st.data["network_off"] = [x for x in self.st.data["network_off"] if x not in off] + off; self.st.save()
         say(f"FIXED network off ({len(off)} connection(s)). Turn it back on: behaviour-mac.py network-on" if off
             else "WARNING could not switch the network off: unplug the cable / turn Wi-Fi off by hand now")
         notify("Unbrick cut the network: something is behaving like ransomware or spyware. Don't restart until you've run Repair.")
@@ -826,10 +842,10 @@ def cmd(argv, st):
         if not (st.data["frozen"] or st.data["network_off"]): print("nothing frozen, network untouched")
         return 0
     if c == "network-on":
-        for x in st.data["network_off"]:
-            if x["kind"] == "wifi": run(["networksetup", "-setairportpower", x["dev"], "on"])
-            else: run(["ifconfig", x["dev"], "up"])
-        n = len(st.data["network_off"]); st.data["network_off"] = []; st.save()
+        was = st.data["network_off"]
+        left = [x for x in was if run(["networksetup", "-setairportpower", x["dev"], "on"] if x["kind"] == "wifi" else ["ifconfig", x["dev"], "up"]).returncode != 0]
+        n = len(was) - len(left); st.data["network_off"] = left; st.save()
+        if left: say(f"WARNING {len(left)} connection(s) could not be switched back on ({', '.join(x['dev'] for x in left)}): run this as administrator, or switch Wi-Fi on from the menu bar and restart the Mac"); return 1
         say(f"FIXED network back on ({n} connection(s))" if n else "network was not switched off by Unbrick"); return 0
     if c in ("resume", "end", "allow") and not arg:
         say(f"WARNING say which program: behaviour-mac.py {c} <process number>"); return 1

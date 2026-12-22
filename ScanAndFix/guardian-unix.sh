@@ -62,6 +62,7 @@ same_dir() { [ -d "$1" ] && [ -d "$2" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$2"
 find_stick() {   # a plugged-in Unbrick stick (not the installed copy)
   local d
   for d in /Volumes/* /media/* /media/*/* /run/media/*/* /mnt/*; do
+    [ -d "$d/System files/ScanAndFix" ] && d="$d/System files"       # the beginner layout keeps everything in there
     [ -f "$d/ScanAndFix/canary.py" ] && [ -d "$d/Quarantine" ] && ! same_dir "$d" "$DEST" && { echo "$d"; return 0; }
   done
   return 1
@@ -358,7 +359,9 @@ do_uninstall() {
   else
     q launchctl bootout "system/$LABEL" || q launchctl unload -w "$PLIST"; rm -f "$PLIST"
   fi
-  say "  stopped and removed from start-up"
+  n=0; while [ "$KIND" = mac ] && mac_running && [ $n -lt 5 ]; do sleep 1; n=$((n + 1)); done
+  if [ $n -ge 5 ]; then say "  removed from start-up, but it's still running until you restart the Mac"
+  else say "  stopped and removed from start-up"; fi
 
   say "[2/$m] Reference files"
   if server_mode; then say "  kept: Unbrick Live (server mode) still uses them"

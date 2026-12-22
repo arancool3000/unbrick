@@ -26,17 +26,25 @@ def ent(b):
 
 def say(t=""): print(t)
 
+def save(name, data):
+    try:
+        with open(name, "wb") as f: f.write(data)
+        return True
+    except OSError: say(f"  (could not save {name}: this folder can't be written to)"); return False
+
 def known_plaintext(enc, org):
     n = min(len(enc), len(org)); ks = bytes(a ^ b for a, b in zip(enc[:n], org[:n]))
     same = sum(1 for a, b in zip(enc[:n], org[:n]) if a == b) / max(n, 1)
     result = {"keystream": ks, "identical_fraction": same, "period": None, "key": None}
-    if n < 16: return result
+    if n < 16 or enc[:n] == org[:n]: return result       # not changed at all: there is nothing to break
     # smallest repeating period in the keystream = a repeating XOR key
+    m = min(n, 1 << 16)                  # try a short stretch first: comparing a whole video 4,096 times takes hours
     for p in range(1, min(4096, n // 2) + 1):
-        if ks[:n - p] == ks[p:n]:
+        if ks[:m - p] == ks[p:m] and ks[:n - p] == ks[p:n]:
             result["period"] = p; result["key"] = ks[:p]; break
     # first region where the file stops being changed (partial encryption)
     first_same = next((i for i in range(0, n - 64, 64) if enc[i:i + 64] == org[i:i + 64]), None)
+    if first_same and enc[first_same:n] != org[first_same:n]: first_same = None      # changed again further on
     result["encrypted_prefix"] = first_same
     return result
 
@@ -68,7 +76,7 @@ def analyse_binary(path):
     if AES_SBOX in data: say("  AES S-box built in (its own AES code)")
     for m in re.finditer(rb"-----BEGIN [A-Z ]*KEY-----[\s\S]{20,2000}?-----END [A-Z ]*KEY-----", data):
         say("  EMBEDDED KEY FOUND (saved as embedded-key.pem). A PRIVATE key here would decrypt everything.")
-        open("embedded-key.pem", "wb").write(m.group(0))
+        save("embedded-key.pem", m.group(0))
     exts = sorted(set(m.group(1).decode() for m in re.finditer(rb"\.([a-z0-9]{4,12})\x00", data)))[:10]
     if exts: say(f"  possible ransom file extensions: {', '.join(exts)}")
     for tool in ("capa", "yara"):
@@ -95,24 +103,37 @@ def main():
         if r["period"]:
             weak = True
             say(f"  BROKEN: repeating XOR key of {r['period']} bytes: {r['key'][:32].hex()}{'...' if r['period'] > 32 else ''}")
-            open("recovered-key.bin", "wb").write(r["key"])
+            save("recovered-key.bin", r["key"])
         if r.get("encrypted_prefix"):
             weak = True
             say(f"  PARTIAL: only the first {r['encrypted_prefix']:,} bytes were changed; the rest is untouched.")
         say(f"  bytes left unchanged: {r['identical_fraction']*100:.1f}%")
-        if not weak:
-            open("keystream.bin", "wb").write(r["keystream"])
+        if r["identical_fraction"] == 1:
+            say("  The two files match, so this file is not locked. Pick a locked file and its original."); o.decrypt_dir = None
+        elif not weak:
+            save("keystream.bin", r["keystream"])
             say("  No repeating key. Testing whether the SAME keystream was reused for every file...")
         if o.decrypt_dir:
             out = o.decrypt_dir.rstrip("/\\") + "-decrypted"; os.makedirs(out, exist_ok=True); ok = 0
+            bad = 0
             for root, _, fs in os.walk(o.decrypt_dir):
                 for f in fs:
-                    p = os.path.join(root, f); d = open(p, "rb").read()
+                    p = os.path.join(root, f)
+                    if not os.path.isfile(p): continue
+                    try:
+                        with open(p, "rb") as fh: d = fh.read()
+                    except OSError: bad += 1; continue
                     if r["period"]: plain = xor_repeat(d, r["key"])
                     else:
                         ks = r["keystream"]; plain = bytes(b ^ ks[i] for i, b in enumerate(d[:len(ks)])) + d[len(ks):]
                     if ent(plain[:4096]) < ent(d[:4096]) - 1.0 or plain[:4] in (b"%PDF", b"PK\x03\x04", b"\xff\xd8\xff\xe0", b"\x89PNG"):
-                        open(os.path.join(out, f), "wb").write(plain); ok += 1
+                        to = os.path.join(out, os.path.relpath(root, o.decrypt_dir), f)       # same folders inside, so two files of one name both survive
+                        try:
+                            os.makedirs(os.path.dirname(to), exist_ok=True)
+                            with open(to, "wb") as fh: fh.write(plain)
+                            ok += 1
+                        except OSError: bad += 1
+            if bad: say(f"  {bad} file(s) could not be read or saved (no permission, or the disk is full)")
             say(f"  decrypted {ok} files into {out}" if ok else "  the keystream does not decrypt other files (a new key per file: strong encryption)")
             weak = weak or ok > 0
     else:
@@ -129,4 +150,7 @@ def main():
     say("     cloud version history, and the stick's Protected folders (menu: Protect / heal).")
     say("  Keep all encrypted files: a decryptor may be released later.")
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    try: main()
+    except (OSError, MemoryError) as e:
+        say(f"  WARNING stopped: {'this file is too big for this computer' if isinstance(e, MemoryError) else 'could not open ' + str(e.filename or 'a file')}. Nothing was changed."); sys.exit(1)

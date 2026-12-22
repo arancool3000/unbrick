@@ -166,6 +166,8 @@ def main(argv):
         prepare(b, model, a) if MODE == "auto" else steps(b, model)
     except Stop as e:
         say(f"\nSTOPPED: {e}"); return 1
+    except OSError as e:
+        say(f"\nSTOPPED: a file couldn't be read or written ({e.strerror or 'unknown reason'}). Check the file name, and that the stick is plugged in, not full and not locked."); return 1
     return 0
 
 

@@ -30,6 +30,14 @@ def hum(n):
         if n >= d: return f"{n / d:.1f} {u}"
     return f"{n} bytes"
 
+def cloud(st):
+    """Online-only (iCloud, OneDrive): it takes no room here, and reading it would download it."""
+    return bool(getattr(st, "st_flags", 0) & 0x40000000 or getattr(st, "st_file_attributes", 0) & (0x400000 | 0x40000 | 0x1000))
+def elsewhere(p):
+    """A link, a Windows junction or a mounted drive: what's inside belongs to another place."""
+    try: return os.path.islink(p) or os.path.ismount(p) or bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
+    except OSError: return True
+
 def size_of(path, deadline=None):
     """Total bytes under path (symlinks not followed)."""
     tot = 0; stack = [path]
@@ -71,7 +79,7 @@ def places():
                 ("Docker images", "/var/lib/docker", False), ("Flatpak apps", "/var/lib/flatpak", False), ("Snap apps", "/var/lib/snapd", False),
                 ("System logs", "/var/log", False), ("Package downloads", "/var/cache/apt/archives", False)]
     la = os.environ.get("LOCALAPPDATA", L("AppData", "Local")); sd = os.environ.get("SystemDrive", "C:") + "\\"
-    return [("Temporary files", os.environ.get("TEMP", os.path.join(la, "Temp")), True), ("Downloads", L("Downloads"), False),
+    return [("Temporary files", os.path.join(la, "Temp"), True), ("Downloads", L("Downloads"), False),
             ("iPhone/iPad backups", os.path.join(os.environ.get("APPDATA", ""), "Apple Computer", "MobileSync", "Backup"), False),
             ("iPhone/iPad backups (Store iTunes)", L("Apple", "MobileSync", "Backup"), False),
             ("Windows.old (previous Windows)", os.path.join(sd, "Windows.old"), False),
@@ -99,7 +107,7 @@ def walk_home(deadline):
     tops, kinds, big, bysize = {}, {}, [], {}
     try: entries = list(os.scandir(HOME))
     except OSError: entries = []
-    skip = {os.path.realpath(REVIEW)}
+    skip = {os.path.realpath(REVIEW)}; links = set()
     for top in entries:
         try:
             if top.is_symlink(): continue
@@ -116,7 +124,11 @@ def walk_home(deadline):
                             if e.is_symlink(): continue
                             if e.is_dir(): stack.append(e.path); continue
                             st = e.stat(); n = st.st_size
+                            if cloud(st): continue
                         except OSError: continue
+                        if st.st_nlink > 1 and st.st_ino:      # one file under two names takes its room once
+                            if (st.st_dev, st.st_ino) in links: continue
+                            links.add((st.st_dev, st.st_ino))
                         tot += n
                         k = EXT2KIND.get(os.path.splitext(e.name)[1].lower())
                         if k: kinds[k] = kinds.get(k, 0) + n
@@ -207,9 +219,10 @@ def save_manifest(m):
 def clear_cache(path, older_than_days=1):
     """Delete files inside an app cache folder (not the folder itself). Apps rebuild caches on demand."""
     freed = 0; cutoff = time.time() - older_than_days * DAY
-    skip = {"com.apple.Safari.SafeBrowsing", "CloudKit", "com.apple.bird", "Unbrick"}  # live sync state; leave alone
+    skip = {"com.apple.Safari.SafeBrowsing", "CloudKit", "com.apple.bird", "Unbrick", "rclone"}  # live sync state (rclone: files not uploaded yet); leave alone
+    if elsewhere(path): return 0
     for root, dirs, files in os.walk(path, topdown=True):
-        dirs[:] = [d for d in dirs if d not in skip and not os.path.islink(os.path.join(root, d))]
+        dirs[:] = [d for d in dirs if d not in skip and not elsewhere(os.path.join(root, d))]
         for fn in files:
             p = os.path.join(root, fn)
             try:
@@ -234,25 +247,32 @@ def step_clean(place_sizes):
     for label, path, safe in [x for x in places() if x[2]]:
         if not os.path.isdir(path): continue
         if MODE == "auto":
-            n = clear_cache(path); say(f"  FIXED emptied {label}: {hum(n)} (apps rebuild these as needed)")
+            n = clear_cache(path); say(f"  FIXED emptied {label}: {hum(n)} (apps rebuild these as needed)" if n else f"  {label}: nothing old enough to clear")
             log(f"cleared cache {path} {n}")
         else: say(f"  would empty {label} ({path})")
     # old installers in Downloads
     dl = os.path.join(HOME, "Downloads"); cutoff = time.time() - 30 * DAY; moved = load_manifest(); setaside = 0
-    if os.path.isdir(dl):
-        for e in os.scandir(dl):
+    try: entries = list(os.scandir(dl)) if os.path.isdir(dl) else []
+    except OSError: entries = []; say("  Couldn't look in Downloads (no permission).")
+    if entries:
+        shown = 0
+        for e in entries:
             try:
-                if not e.is_file() or os.path.splitext(e.name)[1].lower() not in KINDS["Installers"] or e.stat().st_mtime > cutoff: continue
+                if not e.is_file(follow_symlinks=False) or cloud(e.stat()) or os.path.splitext(e.name)[1].lower() not in KINDS["Installers"] or e.stat().st_mtime > cutoff: continue
                 n = e.stat().st_size
             except OSError: continue
-            if MODE != "auto": say(f"  would set aside old installer {e.name} ({hum(n)})"); continue
+            shown += 1
+            if MODE != "auto":
+                if shown <= 10: say(f"  would set aside old installer {e.name} ({hum(n)})")
+                continue
             dest_dir = os.path.join(REVIEW, "Old installers " + time.strftime("%Y-%m-%d")); os.makedirs(dest_dir, exist_ok=True)
             dest = os.path.join(dest_dir, e.name); i = 1
             while os.path.exists(dest): dest = os.path.join(dest_dir, f"{i}-{e.name}"); i += 1
             try: shutil.move(e.path, dest)
             except OSError as x: log(f"move failed {e.path}: {x}"); continue
             moved.append({"from": e.path, "to": dest, "size": n, "when": time.time()}); save_manifest(moved); setaside += n
-            say(f"  FIXED moved old installer {e.name} ({hum(n)}) to {dest_dir}")
+            if shown <= 10: say(f"  FIXED moved old installer {e.name} ({hum(n)}) to {dest_dir}")
+        if shown > 10: say(f"  ... and {shown - 10} more")
     # trash: show only; emptying is the person's choice
     t = trash_contents()
     if t:
@@ -262,14 +282,15 @@ def step_clean(place_sizes):
     if OS == "Windows":
         if MODE == "auto":
             say("  Windows clean-up: removing superseded update files (DISM) and running Disk Cleanup's safe categories. This can take a while.")
-            ps("Dism.exe /Online /Cleanup-Image /StartComponentCleanup", 1800)
+            done = "UNBRICK-OK" in ps("Dism.exe /Online /Cleanup-Image /StartComponentCleanup; if($LASTEXITCODE -in 0,3010){'UNBRICK-OK'}", 1800)
             cats = ["Temporary Files", "Temporary Setup Files", "Downloaded Program Files", "Internet Cache Files", "Thumbnail Cache",
                     "Update Cleanup", "Windows Upgrade Log Files", "Delivery Optimization Files", "Windows Error Reporting Files", "Setup Log Files", "D3D Shader Cache"]
             keys = ",".join(f"'{c}'" for c in cats)
-            ps("$b='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches'; foreach($c in @(" + keys + "))"
+            done = "UNBRICK-OK" in ps("$ErrorActionPreference='Stop'; $b='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches'; foreach($c in @(" + keys + "))"
                "{ if(Test-Path \"$b\\$c\"){ Set-ItemProperty -Path \"$b\\$c\" -Name StateFlags0777 -Value 2 -Type DWord } }; "
-               "Start-Process cleanmgr.exe -ArgumentList '/sagerun:777' -Wait", 3600)
-            say("  FIXED ran Windows component clean-up and Disk Cleanup (temporary files, update leftovers, thumbnails; not Downloads, not Recycle Bin).")
+               "Start-Process cleanmgr.exe -ArgumentList '/sagerun:777' -Wait; 'UNBRICK-OK'", 3600) and done
+            if not done: say("  WARNING: Windows clean-up didn't finish (it needs admin rights, and can take over an hour). Run Unbrick as administrator and try again.")
+            else: say("  FIXED ran Windows component clean-up and Disk Cleanup (temporary files, update leftovers, thumbnails; not Downloads, not Recycle Bin).")
             say("  Windows.old, if present, is your previous Windows; remove it only via Settings > System > Storage > Temporary files once you're sure you won't go back.")
         else: say("  would run Windows component clean-up (DISM) and Disk Cleanup's safe categories")
     if MODE == "auto":
@@ -285,7 +306,8 @@ def undo():
     for r in m:
         if not os.path.exists(r["to"]): continue
         dest = r["from"]
-        if os.path.exists(dest): dest = os.path.splitext(dest)[0] + " (restored)" + os.path.splitext(dest)[1]
+        i = 1
+        while os.path.lexists(dest): dest = os.path.splitext(r["from"])[0] + (" (restored)" if i == 1 else f" (restored {i})") + os.path.splitext(r["from"])[1]; i += 1
         try: os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.move(r["to"], dest); say(f"  put back {dest}")
         except OSError: left.append(r); say(f"  could not put back {r['to']}")
     save_manifest(left); say("Done." if not left else "Some files could not be put back; they are still in 'Unbrick clean-up'."); return 0

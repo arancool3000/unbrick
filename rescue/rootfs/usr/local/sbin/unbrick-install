@@ -93,7 +93,8 @@ if [ $KIND = internal ]; then
       echo "of $MIN_GB GB or more instead: plug it in and choose it here."; } > "$WHY"
     say ""; sed 's/^/  /' "$WHY"; die "Nothing was changed."
   fi
-  say "  Disk health: fine to use."
+  if [ -z "$DG" ] && ! command -v smartctl >/dev/null; then rc=4; fi
+  case $rc in 0) say "  Disk health: fine to use.";; 1) say "  Disk health: worn, but still fine to use.";; *) say "  Disk health: couldn't be checked, so keep a copy of anything important.";; esac
 fi
 
 say ""

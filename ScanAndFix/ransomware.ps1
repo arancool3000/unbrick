@@ -7,6 +7,7 @@
 # Nothing here changes or deletes your files: recovered copies go to the stick.
 param([string]$Mode = 'scan', [string]$Report)
 $ErrorActionPreference = 'Stop'
+try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}   # the PC stays usable while this runs
 $Mode = "$Mode".Trim().ToLower(); if ($Mode -notin 'auto', 'scan', 'ask') { $Mode = 'scan' }
 $Stick = Split-Path -Parent $PSScriptRoot
 if (-not $Report) {
@@ -19,6 +20,29 @@ function Ask([string]$q) {
   if ($Mode -eq 'auto') { Say "$q -> yes (automatic)"; return $true }
   if ($Mode -eq 'scan' -or [Console]::IsInputRedirected) { return $false }
   try { return ((Read-Host "$q [y/N]") -match '^\s*[yY]') } catch { return $false }
+}
+# Does a sample of these files look encrypted? Random all the way through, and no shared opening bytes (every real format has them).
+function Test-Encrypted($files) {
+  $n = 0; $random = 0; $starts = @{}
+  foreach ($f in @($files | Where-Object { $_.Length -ge 4096 -and -not ([int]$_.Attributes -band 0x441000) } | Select-Object -First 60 | Get-Random -Count 12)) {   # online-only cloud files aren't opened
+    try {
+      $b = New-Object byte[] 4096
+      $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      try { $got = $fs.Read($b, 0, 4096) } finally { $fs.Close() }
+    } catch { continue }
+    if ($got -lt 4096) { continue }
+    $c = New-Object int[] 256; foreach ($x in $b) { $c[$x]++ }
+    $h = 0.0; foreach ($k in $c) { if ($k) { $p = $k / 4096; $h -= $p * [math]::Log($p, 2) } }
+    $n++; if ($h -gt 7.8) { $random++ }
+    $starts["$($b[0]),$($b[1]),$($b[2])"] = 1
+  }
+  return ($n -ge 4 -and $random -ge 0.75 * $n -and $starts.Count -gt $n / 2)
+}
+# A ransom note says so: "readme.txt" or "how to install.html" in a few folders is normal.
+function Test-Note($f) {
+  if ($f.Length -gt 1MB -or ([int]$f.Attributes -band 0x441000)) { return $false }
+  try { $t = [IO.File]::ReadAllText($f.FullName) -replace "`0", '' } catch { return $false }
+  return ($t -match '(?s)(your|all).{0,40}(files|data|documents|network|computers?).{0,120}(encrypted|locked|stolen)' -and $t -match '(?i)\.onion|tor browser|bitcoin|\bbtc\b|monero|ransom|decrypt(or|ion|er)')
 }
 $isAdmin = $false
 try { $isAdmin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}
@@ -42,16 +66,16 @@ try {
     $dir = $stack.Pop()
     try { $kids = $dir.GetFileSystemInfos() } catch { continue }
     foreach ($k in $kids) {
-      if ($k.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+      if (($k.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $k.LinkType -in 'Junction', 'SymbolicLink') { continue }   # OneDrive files carry this mark too
       if ($k -is [IO.DirectoryInfo]) { if ($k.Name -notmatch $skip) { $stack.Push($k) }; continue }
       $seen++
       if ($k.LastWriteTime -gt $cut) { $files.Add($k) }
     }
   }
-  $normal = '\.(txt|docx?|docm|xlsx?|xlsm|pptx?|pdf|odt|ods|odp|rtf|md|one|pst|ost|epub|jpe?g|png|gif|bmp|tiff?|heic|webp|svg|ico|raw|dng|cr2|cr3|nef|arw|raf|psd|ai|eps|mp[34]|m4a|m4v|aac|flac|ogg|opus|wav|wma|wmv|mov|mkv|avi|webm|3gp|zip|7z|rar|gz|tar|iso|img|exe|dll|lnk|url|ini|log|json|xml|html?|css|js|ts|py|ps1|bat|cmd|csv|tmp|dat|db|sqlite|sys|msi|cab|etl|bak|vhdx?)$'
-  $odd = @($files | Where-Object { $_.Extension.Length -ge 4 -and $_.Name -notmatch $normal } | Group-Object Extension | Where-Object Count -ge 50 | Sort-Object Count -Descending)
-  $notes = @($files | Where-Object { $_.Name -match '(readme|decrypt|restore|recover|how.?to|ransom|_help|instructions).*\.(txt|html?|hta)$' } | Group-Object Name | Where-Object Count -ge 3)
-  if (-not $odd -and -not $notes) { Say "  No signs of ransomware."; return }
+  $normal = '\.(txt|docx?|docm|xlsx?|xlsm|pptx?|pdf|odt|ods|odp|rtf|md|one|pst|ost|epub|jpe?g|png|gif|bmp|tiff?|heic|webp|svg|ico|raw|dng|cr2|cr3|nef|arw|raf|psd|ai|eps|mp[34]|m4a|m4v|aac|flac|ogg|opus|wav|wma|wmv|mov|mkv|avi|webm|3gp|zip|7z|rar|gz|tar|iso|img|exe|dll|lnk|url|ini|log|json|xml|html?|css|js|ts|py|ps1|bat|cmd|csv|tmp|dat|db|sqlite|sys|msi|cab|etl|bak|vhdx?|gpg|pgp|age|kdbx|c9[rs]|crypt1\d)$'   # the last few: files people encrypt on purpose
+  $odd = @($files | Where-Object { $_.Extension.Length -ge 4 -and $_.Name -notmatch $normal } | Group-Object Extension | Where-Object Count -ge 50 | Sort-Object Count -Descending | Where-Object { Test-Encrypted $_.Group })
+  $notes = @($files | Where-Object { $_.Name -match '(readme|decrypt|restore|recover|how.?to|ransom|_help|instructions).*\.(txt|html?|hta)$' } | Group-Object Name | Where-Object Count -ge 3 | Where-Object { Test-Note $_.Group[0] })
+  if (-not $odd -and -not $notes) { Say "  No signs of ransomware$(if ($seen -ge $limit) { " in the first $limit files (there are more than this quick check looks at)" })."; return }
 
   Say "  $(Now) ALERT this looks like ransomware."
   $odd   | Select-Object -First 5 | ForEach-Object { Say ("  {0} recent files now end in '{1}'" -f $_.Count, $_.Name) }
@@ -81,7 +105,8 @@ try {
     try {
       Push-Location $out   # PhotoRec writes its log to the current folder
       & $pr /log /d "$out\f" /cmd "\\.\$($env:SystemDrive)" 'options,paranoid,fileopt,everything,disable,doc,enable,xls,enable,pdf,enable,jpg,enable,png,enable,zip,enable,mov,enable,mp4,enable,search' 2>&1 | Out-Null
-      Say "     $(Now) FIXED recovered files (if any) are in $out"
+      $got = @(Get-ChildItem -LiteralPath $out -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'photorec.log', 'photorec.se2', 'report.xml' }).Count
+      if ($got) { Say "     $(Now) FIXED $got recovered files are in $out" } else { Say "     PhotoRec finished but found nothing it could recover." }
     } catch { Say "     PhotoRec could not run. Use 'Recover deleted files' from the menu instead, saving to the stick." }
     finally { Pop-Location; $ErrorActionPreference = $old }
   } else { Say "     run 'Recover deleted files' from the menu, saving to the stick (never to this PC)" }
@@ -93,7 +118,7 @@ try {
   $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch {}
   if (-not $mp -or -not $mp.AntivirusEnabled) { Say "     Microsoft Defender is off on this PC (another antivirus may be in charge). Run a full scan with that antivirus now." }
   elseif (Ask "     Turn on Windows' ransomware shield (Controlled Folder Access) and start a full Defender scan?") {
-    try { Set-MpPreference -EnableControlledFolderAccess Enabled; Say "     $(Now) FIXED ransomware shield switched on (Windows Security > Ransomware protection)" }
+    try { Set-MpPreference -EnableControlledFolderAccess Enabled; if ([int](Get-MpPreference).EnableControlledFolderAccess -ne 1) { throw 'not on' }; Say "     $(Now) FIXED ransomware shield switched on (Windows Security > Ransomware protection)" }
     catch { Say "     The ransomware shield could not be switched on (Tamper Protection or a company policy may block it). Turn it on in Windows Security > Ransomware protection." }
     $mpc = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
     try { Start-Process -FilePath $mpc -ArgumentList '-Scan', '-ScanType', '2' -WindowStyle Hidden; Say "     Defender full scan started in the background (it keeps running after this window closes)" }

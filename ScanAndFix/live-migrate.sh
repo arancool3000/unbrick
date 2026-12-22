@@ -17,12 +17,18 @@ for t in rsync sfdisk mkfs.ext4 mkfs.vfat; do command -v $t >/dev/null || { echo
 ROOTDEV=$(findmnt -n -o SOURCE /)
 SRC=${SRC_DISK:-/dev/$(lsblk -n -o PKNAME "$ROOTDEV" | head -1)}
 [ "$(readlink -f "$SRC")" = "$(readlink -f "$DST")" ] && { echo "That's the disk the system is running from. Pick the NEW drive."; exit 1; }
+[ "$(lsblk -dno TYPE "$DST")" = part ] && { echo "$DST is one part of a drive. Give the whole drive, for example ${DST%%[0-9]*}."; exit 1; }
+# a drive this computer is using is not a spare one
+USEDBY=$(lsblk -nro MOUNTPOINT "$DST" | grep -v -E '^(/media/|/mnt/|/mnt$|/run/media/|$)' | head -3 | tr '\n' ' ' || true)
+[ -n "$USEDBY" ] && { echo "$DST is in use by this computer ($USEDBY), so it can't be erased. Pick the NEW drive."; exit 1; }
 part() { [[ $1 =~ [0-9]$ ]] && echo "${1}p$2" || echo "$1$2"; }
 
 say "Source (failing): $SRC"; lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$SRC"
 say "Target (new, will be ERASED): $DST"; lsblk -o NAME,SIZE,MODEL "$DST"
 SRCB=$(blockdev --getsize64 "$SRC"); DSTB=$(blockdev --getsize64 "$DST")
 USED=$(lsblk -n -b -o SIZE "$SRC" | tail -n +2 | awk '{s+=$1} END{print s}')
+DATA=$(lsblk -nro MOUNTPOINT "$SRC" | grep '^/' | while read -r m; do df -P -B1 "$m" | awk 'NR==2{print $3}'; done | awk '{s+=$1} END{printf "%.0f", s*1.1}' || true)
+[ "$DSTB" -lt "${DATA:-0}" ] && { echo "The new drive is too small: this system holds about $(( DATA / 1000000000 + 1 )) GB. Nothing was changed."; exit 1; }
 [ "$DSTB" -lt "$USED" ] && echo "Note: the new drive is smaller than the card's partitions; the last partition will be shrunk to fit."
 read -r -p "Type MIGRATE to erase $DST and copy the running system onto it: " ok; [ "$ok" = MIGRATE ] || exit 1
 
@@ -56,12 +62,16 @@ done
 
 say "3/6 Final pass with busy services paused (a few seconds of downtime)"
 BUSY=$(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' \
-  | grep -v -E '^(ssh|sshd|systemd-|dbus|getty|serial-getty|user@|NetworkManager|wpa_supplicant|networking|cron|rsyslog|polkit|udisks|avahi|bluetooth|cloudflared)' || true)
+  | grep -v -E '^(ssh|sshd|systemd-|dbus|getty|serial-getty|user@|NetworkManager|wpa_supplicant|networking|cron|rsyslog|polkit|udisks|avahi|bluetooth|cloudflared|dhcpcd|dhclient|connman|iwd|hostapd|tailscaled|zerotier|openvpn|wg-quick|netbird|gdm|lightdm|sddm|display-manager|vnc|wayvnc|xrdp|rpi-connect)' || true)   # not what the person is connected through
 [ -n "${SRC_DISK:-}" ] && BUSY=""   # test mode: leave the host alone
+# whatever happens from here (an error, a closed window), the services come back on
+trap '' HUP PIPE; trap 'for u in $BUSY; do systemctl start "$u" 2>/dev/null || true; done' EXIT; trap 'exit 130' INT TERM
 for u in $BUSY; do systemctl stop "$u" 2>/dev/null || true; done; sync
 for i in "${!FROM[@]}"; do rsync -aHAXx --numeric-ids --delete --exclude '/lost+found' "${FROM[$i]}/" "$MNT/$i/" || [ $? -eq 24 ]; done
-for u in $BUSY; do systemctl start "$u" 2>/dev/null || true; done
-echo "  services back up: $(echo $BUSY | wc -w)"
+for u in $BUSY; do systemctl start "$u" 2>/dev/null || true; done; trap - EXIT
+DOWN=""; for u in $BUSY; do systemctl is-active -q "$u" 2>/dev/null || DOWN="$DOWN $u"; done
+echo "  services back up: $(( $(echo $BUSY | wc -w) - $(echo $DOWN | wc -w) ))"
+[ -n "$DOWN" ] && echo "  WARNING these did not start again:$DOWN"
 
 say "4/6 Pointing the new drive at itself"
 for i in "${!FROM[@]}"; do
@@ -69,6 +79,8 @@ for i in "${!FROM[@]}"; do
     [ -f "$f" ] || continue; sed -i "s/PARTUUID=$OLDPU-/PARTUUID=$NEWPU-/g" "$f"; echo "  updated ${f#$MNT/$i/}"
   done
 done
+# the copy only starts by itself if its own settings now name the new drive
+OLDREF=""; for f in "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt; do [ -f "$f" ] && grep -v '^[[:space:]]*#' "$f" | grep -q -E "(^|root=)(UUID=|/dev/(mmcblk|sd|nvme))" && OLDREF=1; done
 grep -h "PARTUUID" "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt 2>/dev/null | sed 's/^/    /'
 
 say "5/6 Checking the copy"
@@ -77,7 +89,7 @@ for i in "${!FROM[@]}"; do
   echo "  partition $i: $a files on the card, $b on the new drive"
 done
 for i in "${!FROM[@]}"; do umount "$MNT/$i"; done
-for i in $(seq 1 "$N"); do d=$(part "$DST" "$i"); [[ $(lsblk -n -o FSTYPE "$d") == ext* ]] && e2fsck -f -n "$d" >/dev/null 2>&1 && echo "  $d: file system clean"; done
+for i in $(seq 1 "$N"); do d=$(part "$DST" "$i"); [[ $(lsblk -n -o FSTYPE "$d") == ext* ]] && { e2fsck -f -n "$d" >/dev/null 2>&1 && echo "  $d: file system clean" || echo "  WARNING $d: the file system on the new drive has errors. Don't rely on this copy: try another drive."; }; done
 
 say "6/6 Booting from the new drive"
 if command -v rpi-eeprom-config >/dev/null; then
@@ -88,4 +100,5 @@ if command -v rpi-eeprom-config >/dev/null; then
     rpi-eeprom-config --apply /tmp/boot.conf && echo "  boot order: USB, then SD card (takes effect after reboot)"
   fi
 else echo "  Shut down, remove the old card, and boot from the new drive (choose it in the boot menu if needed)."; fi
+[ -n "$OLDREF" ] && echo "WARNING this system names its disks in a way that still points at the old card, so the new drive won't start by itself yet. Keep the old card."
 say "Done. The old card is untouched: if anything is wrong, put it back and you're where you started."

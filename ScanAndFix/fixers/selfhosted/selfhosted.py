@@ -37,6 +37,10 @@ DB_DIRS = ("/var/lib/mysql", "/var/lib/mariadb", "/var/lib/postgresql", "/var/li
 DB_EXT = re.compile(r"\.(db|db3|sqlite|sqlite3|ibd|frm|MYD|MYI|ibdata\d*|ib_logfile\d*|wal|rdb|aof|mdb)(-wal|-shm|-journal)?$", re.I)
 PROTECTED_UNITS = re.compile(r"^(ssh|sshd|dbus|systemd-(?!journald)|mysql|mariadb|mysqld|postgresql|mongod|redis|docker|containerd|podman|networking|NetworkManager|wpa_supplicant)")
 
+# restarting these to free disk space would sign people out, close their programs or stop other machines and databases
+NO_RESTART = re.compile(r"^(user@|user-runtime|getty|serial-getty|gdm|lightdm|sddm|lxdm|xdm|display-manager|greetd|xrdp|vnc|libvirt|virt|qemu|pve|lxc|lxd|incus|"
+                        r"influxd|couchdb|elasticsearch|opensearch|clickhouse|etcd|cassandra|valkey|k3s|kubelet|crio)")
+
 
 # ----------------------------------------------------------------- output
 def out(s=""):
@@ -217,6 +221,12 @@ def unit_broken(unit):
         return False
 
 
+def stopped_cleanly(unit):
+    """It ran since the last start-up and was then shut down normally: someone stopped it, it didn't crash."""
+    p = uprops(unit, "ActiveState", "Result", "InactiveEnterTimestampMonotonic")
+    return p.get("ActiveState") == "inactive" and p.get("Result") == "success" and p.get("InactiveEnterTimestampMonotonic", "0") not in ("", "0")
+
+
 def journal(unit, n=40):
     if not which("journalctl"):
         return ""
@@ -328,9 +338,11 @@ def check_clock():
     yr = time.gmtime().tm_year
     if p.get("NTP") == "no" and p.get("CanNTP", "yes") == "yes":
         if ask("Turn on automatic time setting (NTP)?"):
-            run(["timedatectl", "set-ntp", "true"])
-            NET.record("cmd", "turned on automatic time setting", undo=["timedatectl", "set-ntp", "false"])
-            fixed(A, "automatic time setting was off; it is on now")
+            if run(["timedatectl", "set-ntp", "true"])[0] == 0:
+                NET.record("cmd", "turned on automatic time setting", undo=["timedatectl", "set-ntp", "false"])
+                fixed(A, "automatic time setting was off; it is on now")
+            else:
+                problem(A, "automatic time setting (NTP) is off and couldn't be switched on")
         else:
             problem(A, "automatic time setting (NTP) is off")
     if p.get("NTPSynchronized") == "yes" and yr >= 2025:
@@ -350,7 +362,10 @@ def check_clock():
     for _ in range(6):
         sleep(2.5)
         if run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"])[1].strip() == "yes":
-            fixed(A, "the clock wasn't in sync; %s set it" % svc)
+            if MODE == "scan" or not svc:
+                ok(A, "in sync")
+            else:
+                fixed(A, "the clock wasn't in sync; %s set it" % svc)
             return
     # compare with a web server's clock (plain HTTP, so a wrong clock can't break the check itself)
     remote = http_time()
@@ -459,7 +474,7 @@ def check_dns():
         dropin = "/etc/systemd/resolved.conf.d/90-unbrick-dns.conf"
         if ask("The DNS servers this computer was given don't answer. Use %s instead?" % " and ".join(working)):
             NET.record("cmd", "restarted the local name service", undo=["systemctl", "restart", "systemd-resolved"])
-            NET.backup_file(dropin, "added %s (DNS servers that answer)" % dropin)
+            eid = NET.backup_file(dropin, "added %s (DNS servers that answer)" % dropin)
             os.makedirs(os.path.dirname(dropin), exist_ok=True)
             write_over(dropin, ("# Added by Unbrick because the DNS servers from the network didn't answer.\n"
                                 "# Undo: sudo python3 selfhosted.py undo\n[Resolve]\nDNS=%s\nFallbackDNS=%s\n"
@@ -469,7 +484,9 @@ def check_dns():
             if resolves("example.com"):
                 fixed(A, "names resolve again (using %s)" % " and ".join(working))
             else:
-                problem(A, "names still don't resolve after switching DNS servers")
+                NET.take_back(eid)
+                run(["systemctl", "restart", "systemd-resolved"])
+                problem(A, "names still didn't resolve with other DNS servers, so the old settings were put back")
         else:
             problem(A, "the DNS servers in use don't answer; %s would work" % " and ".join(working))
         return
@@ -478,7 +495,7 @@ def check_dns():
     if os.path.islink(RESOLV) and not os.path.exists(RESOLV):
         why = "it points to a file that doesn't exist"
     if ask("/etc/resolv.conf is broken (%s). Point it at %s?" % (why, " and ".join(working))):
-        NET.backup_file(RESOLV, "rewrote /etc/resolv.conf (%s)" % why)
+        eid = NET.backup_file(RESOLV, "rewrote /etc/resolv.conf (%s)" % why)
         keep = [l for l in (read(RESOLV) or "").splitlines() if re.match(r"\s*(search|domain|options)\s", l)]
         body = "# Written by Unbrick because %s.\n# The old file can be put back with: sudo python3 selfhosted.py undo\n" % why
         body += "".join("nameserver %s\n" % s for s in working[:3]) + "".join(l + "\n" for l in keep)
@@ -492,7 +509,8 @@ def check_dns():
                     tip("%s may rewrite this file later: set the DNS servers in its own settings too" % mgr)
                     break
         else:
-            problem(A, "names still don't resolve after fixing /etc/resolv.conf")
+            NET.take_back(eid)
+            problem(A, "names still didn't resolve with other DNS servers, so the old /etc/resolv.conf was put back")
     else:
         problem(A, "/etc/resolv.conf is broken: %s" % why)
 
@@ -506,7 +524,8 @@ def check_hostname():
         return
     if ask("This computer's own name doesn't resolve (sudo says 'unable to resolve host'). Add it to /etc/hosts?"):
         NET.backup_file("/etc/hosts", "added this computer's name to /etc/hosts")
-        write_over("/etc/hosts", (hosts.rstrip("\n") + "\n127.0.1.1\t%s\n" % h).encode())
+        old = read("/etc/hosts", binary=True) or b"127.0.0.1\tlocalhost\n"       # as bytes: odd characters in it stay as they are
+        write_over("/etc/hosts", old.rstrip(b"\n") + ("\n127.0.1.1\t%s\n" % h).encode())
         fixed("DNS", "this computer's own name resolves again")
 
 
@@ -522,6 +541,8 @@ def mounts():
             continue
         if mp.startswith(("/snap", "/boot/efi")) and mp != "/":
             continue
+        if len(p) > 3 and "ro" in p[3].split(","):
+            continue                 # read-only: nothing can fill it or be moved off it
         if dev in seen:
             continue
         seen.add(dev)
@@ -547,7 +568,7 @@ def check_disk():
     full = []
     for mp in mounts():
         total, free, pct = usage(mp)
-        if total < 64 * 2**20:
+        if total < 64 * 2**20 or (STICK and mp != "/" and sn.same_fs(mp, STICK)):      # a full Unbrick stick is normal
             continue
         if pct >= 90 or (free < 500 * 2**20 and total > 4 * 2**30):
             full.append((mp, pct, free))
@@ -628,6 +649,8 @@ def check_disk():
             if compressed:
                 q = NET.quarantine(p, "compressed old log moved off a full disk", prefer_off=mp)
                 done = q and not sn.same_fs(q, mp)
+                if q and not done:
+                    NET.take_back(NET.last)            # moving it within the same disk frees nothing
             else:
                 done = NET.squeeze(p, "big log moved off a full disk (compressed)", prefer_off=mp, truncate=not rotated)
             if done:
@@ -642,14 +665,19 @@ def check_disk():
             if sz < 100 * 2**20:
                 continue
             who = unit or name
-            if unit and not PROTECTED_UNITS.match(unit) and critical:
+            restartable = unit and not PROTECTED_UNITS.match(unit) and not NO_RESTART.match(unit) and not any(is_db_path(f) for f in files)
+            if restartable and critical:
                 if ask("%s still holds %s of deleted files (%s). Restart it to free the space?" % (who, mb(sz), files[0])):
                     run(["systemctl", "restart", unit], timeout=90)
                     NET.record("note", "restarted %s to free deleted files it held open" % unit)
+                    sleep(2)
+                    if not unit_active(unit):
+                        problem(A, "%s was restarted to free %s but isn't running again: sudo systemctl start %s" % (unit, mb(sz), unit))
+                        continue
                     fixed(A, "restarted %s, which freed %s of already-deleted files" % (unit, mb(sz)))
                     continue
             problem(A, "%s still holds %s of already-deleted files; restarting it frees that space" % (who, mb(sz)))
-            tip("e.g. %s" % (("sudo systemctl restart " + unit) if unit else "restart the program with process ID %s" % pid))
+            tip("e.g. %s" % (("sudo systemctl restart " + unit) if unit and not NO_RESTART.match(unit) else "close and reopen %s (process ID %s)" % (name, pid)))
         # (d) runaway files: big and recently changed. Shown, never touched.
         for sz, p in runaway_files(mp, dev):
             problem(A, "big and still changing: %s (%s). Check what writes it before deleting anything." % (p, mb(sz)))
@@ -915,7 +943,8 @@ def check_web():
         rc, o = web_test(w)
         if rc == 0:
             try:
-                snapshot_web(w)
+                if MODE != "scan":
+                    snapshot_web(w)
             except Exception as ex:
                 log("snapshot failed", repr(ex))
             if w.get("unit") and not unit_active(w["unit"]):
@@ -943,6 +972,8 @@ def check_web():
 def fix_web_config(w, o):
     A = w["name"]
     trail = []
+    # still serving visitors with the settings it loaded earlier: a guess that reloads it could take a working site down
+    live = bool(w.get("unit") and unit_active(w["unit"]))
     for _round in range(5):
         f = web_locate(o, w)
         if not f:
@@ -952,6 +983,8 @@ def fix_web_config(w, o):
         if not cands and not os.path.exists(real):
             # a site file that is gone (dangling link in sites-enabled): earlier copies by name
             cands = config_candidates(real, w["key"])
+        if live:
+            cands = [c for c in cands if not c[0].startswith(("the backup copy", "the package's"))]
         orig = read(real, binary=True)
         progressed = False
         if cands and ask("Put back the last working copy of %s?" % real):
@@ -981,7 +1014,9 @@ def fix_web_config(w, o):
             continue
         # last resort for one site's file: switch just that site off so every other site comes back
         top = os.path.basename(f) in w["main"] or os.path.dirname(f) == w["root"]
-        if not top and re.search(r"/(sites-enabled|conf\.d|conf-enabled|sites\.d|vhosts?\.d|http\.d)/", f):
+        if live and not trail:
+            tip("%s is still running with its earlier settings, so it was left alone. Fix this before the next restart." % A)
+        if not top and not live and re.search(r"/(sites-enabled|conf\.d|conf-enabled|sites\.d|vhosts?\.d|http\.d)/", f):
             if ask("No earlier working copy of %s. Switch that one site off so the others work again?" % f):
                 q = NET.quarantine(f, "switched off a site whose config is broken (no earlier working copy)")
                 if q:
@@ -1056,6 +1091,17 @@ def cert_expiry(path):
     return None
 
 
+def cert_window(path):
+    """Days before the end when a certificate counts as nearly expired. Short-lived ones (Caddy's own last 12 hours,
+    Let's Encrypt's short kind 6 days) are renewed late on purpose."""
+    try:
+        import ssl
+        d = ssl._ssl._test_decode_cert(path)
+        return min(14.0, (ssl.cert_time_to_seconds(d["notAfter"]) - ssl.cert_time_to_seconds(d["notBefore"])) / 86400.0 / 6)
+    except Exception:
+        return 14.0
+
+
 def find_certs():
     certs = {}   # realpath -> dict(path, tool, name, home)
 
@@ -1098,7 +1144,7 @@ def check_tls():
             continue
         days = (exp - now) / 86400
         label = "%s (%s)" % (c["name"], c["path"]) if c["tool"] != "manual" else c["path"]
-        if days >= 14:
+        if days >= cert_window(real):
             continue
         bad += 1
         state = "EXPIRED %d day(s) ago" % -days if days < 0 else "expires in %d day(s)" % days
@@ -1132,7 +1178,7 @@ def check_tls():
         else:
             problem(A, "%s %s and renewing it failed: %s" % (label, state, renew_reason(o)))
     if not bad:
-        ok(A, "%d certificate(s), none expiring in the next 2 weeks" % len(certs))
+        ok(A, "%d certificate(s), none about to expire" % len(certs))
 
 
 def renew_reason(o):
@@ -1267,7 +1313,8 @@ def looping(c):
     if st.get("Restarting"):
         return True
     rcount = c.get("RestartCount") or 0
-    if st.get("Status") == "exited" and rcount >= 3 and st.get("ExitCode") not in (0,):
+    # 137 and 143 are how a container ends when someone stops it: leave it stopped (unless it ran out of memory)
+    if st.get("Status") == "exited" and rcount >= 3 and (st.get("ExitCode") not in (0, 137, 143) or st.get("OOMKilled")):
         return True
     if st.get("Running") and rcount >= 5 and time.time() - tsecs(st.get("StartedAt")) < 120:
         return True
@@ -1449,7 +1496,7 @@ def check_containers():
             stamp = time.strftime("%Y%m%d%H%M%S")
             repo = re.sub(r":[^/:]+$", "", ref)
             run([eng, "tag", c["Image"], "%s:unbrick-crashing-%s" % (repo, stamp)])       # keep the new one, by name
-            up = cc + cargs + ["up", "-d", "--no-build", svc]
+            up = cc + cargs + ["up", "-d", "--no-build", "--no-deps", svc]         # never re-create the database beside it
             tag_id = NET.record("dockertag", "went back to the previous image for %s" % n, engine=eng, ref=ref, image_id=c["Image"],
                        after=[up], cwd=clabels(c).get("com.docker.compose.project.working_dir"))
             run([eng, "tag", prev, ref])
@@ -1500,8 +1547,11 @@ def check_compose(eng, skip, loops):
             else:
                 problem(A, "%s is half up" % p)
                 continue
-        elif ask("Bring the whole %s stack up?" % p):
-            rc, o = run(cc + ca + ["up", "-d", "--no-build"], timeout=600, cwd=clabels(down[0]).get("com.docker.compose.project.working_dir"))
+        elif ask("Start the stopped parts of %s?" % p):
+            # only those parts, and as they are: a plain "up" would also move running databases to newer images,
+            # run finished one-off jobs again and start what someone stopped on purpose
+            svcs = sorted({clabels(c).get("com.docker.compose.service") for c in down} - {None})
+            rc, o = run(cc + ca + ["up", "-d", "--no-build", "--no-recreate"] + svcs, timeout=600, cwd=clabels(down[0]).get("com.docker.compose.project.working_dir"))
             if rc != 0:
                 problem(A, "%s couldn't be brought up: %s" % (p, (last_lines(o, 1) or ["no reason given"])[0]))
                 continue
@@ -1520,7 +1570,9 @@ def check_compose(eng, skip, loops):
                 if why:
                     tip("%s: %s" % (cname(c), why))
         else:
-            fixed(A, "%s was half up; every container is running now" % p)
+            off = [c for c in members if c not in running and c not in down]
+            fixed(A, "%s was half up; %s" % (p, "its crashed parts are running now (%d stopped normally earlier, left as they are)" % len(off)
+                                             if off else "every container is running now"))
 
 
 # ================================================================= 7. databases
@@ -1587,6 +1639,16 @@ def scratch_dir(need):
     return None
 
 
+def sqlite_really_damaged(ex):
+    """SQLite also raises errors for healthy files: an app's own sort rules or search add-ons that aren't installed
+    here (Plex, for one), newer features than this Python knows, or no disk space. Those aren't damage."""
+    return bool(re.search(r"disk image is malformed|not a database|corrupt", str(ex), re.I))
+
+
+# broken table rules inside a healthy file: the app's business, not damaged storage
+SQLITE_RULES = re.compile(r"^(NULL value in |CHECK constraint failed|(non-)?\w+ value in )")
+
+
 def sqlite_check_copy(path):
     """Check a consistent copy, never the live file. Returns (state, detail): ok / damaged / skipped."""
     import sqlite3
@@ -1608,20 +1670,28 @@ def sqlite_check_copy(path):
             dst.close()
         except sqlite3.DatabaseError as ex:
             if re.search(r"locked|busy|unable to open", str(ex), re.I):
+                def sig():
+                    return [(os.stat(path + s).st_mtime_ns, os.stat(path + s).st_size) if os.path.exists(path + s) else None for s in ("", "-wal", "-journal")]
+                before = sig()
                 shutil.copy2(path, cp)
                 for s in ("-wal",):
                     if os.path.exists(path + s):
                         shutil.copy2(path + s, cp + s)
+                if before[2] or sig() != before:      # half of an app's change: the copy would look broken
+                    return "skipped", "in use"
             else:
-                return "damaged", str(ex)
+                return ("damaged" if sqlite_really_damaged(ex) else "skipped"), str(ex)
         con = sqlite3.connect(cp)
         try:
             r = [x[0] for x in con.execute("PRAGMA integrity_check(20)").fetchall()]
         finally:
             con.close()
-        return ("ok", "") if r == ["ok"] else ("damaged", "; ".join(r[:3]))
+        r = [x for x in r if x != "ok" and not SQLITE_RULES.match(x)]
+        return ("damaged", "; ".join(r[:3])) if r else ("ok", "")
     except sqlite3.DatabaseError as ex:
-        return "damaged", str(ex)
+        return ("damaged" if sqlite_really_damaged(ex) else "skipped"), str(ex)
+    except OSError as ex:
+        return "skipped", str(ex)
     finally:
         for s in ("", "-wal", "-shm", "-journal"):
             try:
@@ -1660,9 +1730,9 @@ def sqlite_recover(path):
         cli = which("sqlite3")
         okcli = False
         if cli:
-            rc, sql = run([cli, work, ".recover"], timeout=1800)
+            rc, sql = run([cli, work, ".recover"], timeout=1800, binary=True)      # bytes: accented text comes back exactly
             if rc == 0 and sql.strip():
-                rc2, o2 = run([cli, new], input=sql, timeout=1800)
+                rc2, o2 = run([cli, new], input=sql, timeout=1800, binary=True)
                 okcli = rc2 == 0 or os.path.exists(new)
         if not okcli:
             src = sqlite3.connect(work)
@@ -1707,6 +1777,8 @@ def sqlite_recover(path):
         if not good:
             os.replace(new, final + "-incomplete")
             return None, "the rescued copy wasn't clean either (what was read is kept at %s-incomplete)" % final
+        if not rows:
+            return None, "nothing readable was left in it"        # never offer an empty file as the repaired copy
         os.replace(new, final)
         return final, rows
     except Exception as ex:
@@ -1726,10 +1798,16 @@ def check_sqlite():
     files = sqlite_files()
     if not files:
         return
-    bad = 0
+    bad = skipped = 0
     for p in files:
-        state, detail = sqlite_check_copy(p)
+        try:
+            state, detail = sqlite_check_copy(p)
+        except OSError as ex:                 # gone or unreadable since we listed it
+            state, detail = "skipped", str(ex)
         if state != "damaged":
+            if state == "skipped":
+                skipped += 1
+                log("sqlite not checked", p, detail)
             continue
         bad += 1
         log("sqlite damage detail", (detail or "")[:300])
@@ -1750,7 +1828,10 @@ def check_sqlite():
         else:
             problem(A, "%s is damaged and couldn't be rescued: %s" % (p, rows))
     if not bad:
-        ok(A, "%d database file(s) checked, all intact" % len(files))
+        if skipped < len(files):
+            ok(A, "%d database file(s) checked, all intact" % (len(files) - skipped))
+    if skipped:
+        ok(A, "%d database file(s) couldn't be checked (in use, no room for a copy, or they need the app's own add-ons)" % skipped)
 
 
 def sqlite_swap(db):
@@ -1764,16 +1845,29 @@ def sqlite_swap(db):
         return ["%s is already the repaired copy. Nothing was changed." % db]
     if not dir_writable(os.path.dirname(db)):
         return ["%s is on a disk that can't be written to (read-only). Nothing was changed." % db]
-    lines = []
-    for s in ("-wal", "-shm", "-journal"):
-        if os.path.exists(db + s):
-            NET.quarantine(db + s, "side file of the damaged database %s" % db)
-    q = NET.quarantine(db, "damaged SQLite file, replaced by its repaired copy")
-    if not q:
-        return ["No room to keep the damaged original safe, so nothing was changed. Plug in the stick and try again."]
-    NET.backup_file(db, "put the repaired copy in place of %s" % db)   # nothing there now: undo moves our copy away
-    shutil.copy2(new, db)
-    sn._copy_meta(os.stat(new), db)
+    lines, moved, q = [], [], None
+    st = os.stat(db)
+    if st.st_mtime > os.path.getmtime(new) + 1:
+        lines.append("Note: the app has saved to this file since the repaired copy was made; anything newer is only in the original kept in Quarantine.")
+    try:
+        # the database first, then its side files: its -wal can hold the newest data, so it is all of them or none
+        for s in ("", "-wal", "-shm", "-journal"):
+            if not os.path.exists(db + s):
+                continue
+            to = NET.quarantine(db + s, "damaged SQLite file, replaced by its repaired copy" if not s else "side file of the damaged database %s" % db)
+            if not to:
+                raise OSError("no room")
+            q = q or to
+            moved.append(NET.last)
+        moved.append(NET.backup_file(db, "put the repaired copy in place of %s" % db))   # nothing there now: undo moves our copy away
+        shutil.copy2(new, db)
+        sn._copy_meta(st, db)
+    except Exception as ex:
+        log("sqlite swap failed", repr(ex))
+        back = [NET.take_back(e) for e in reversed(moved)]
+        if all(b and not b.startswith("could not") for b in back):
+            return ["No room to keep the damaged original safe, so nothing was changed. Plug in the stick and try again."]
+        return ["The switch failed half way. Put the original back with: sudo python3 %s undo" % os.path.abspath(__file__)]
     lines.append("Switched %s to its repaired copy. The damaged original is in Quarantine (%s)." % (db, q))
     lines.append("Undo: sudo python3 %s undo" % os.path.abspath(__file__))
     return lines
@@ -1874,6 +1968,10 @@ def fix_mysql(u):
         if unit_active(u):
             ok(A, "running")
         return
+    if stopped_cleanly(u):
+        problem(A, "it is stopped. It was shut down normally, not by a crash, so it was left alone")
+        tip("to start it: sudo systemctl start %s" % u)
+        return
     logs = journal(u, 60)
     for f in ("/var/log/mysql/error.log", "/var/log/mariadb/mariadb.log", "/var/log/mysqld.log"):
         t = read(f)
@@ -1940,6 +2038,18 @@ def fix_mysql(u):
             tip("  " + g.format(datadir=datadir))
 
 
+def pg_leftovers(dd):
+    """PostgreSQL processes that still work in this data folder although its main process may be gone."""
+    res = []
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if re.search(r"postgres|postmaster", read(p + "/comm") or "") and os.path.samefile(p + "/cwd", dd):
+                res.append(os.path.basename(p))
+        except OSError:
+            continue
+    return res
+
+
 def fix_postgres(c):
     A = "PostgreSQL %s %s" % (c["ver"], c["name"]) if c["ver"] else "PostgreSQL"
     u = c["unit"]
@@ -1947,6 +2057,10 @@ def fix_postgres(c):
         ok(A, "running")
         return
     if not unit_wanted(u) and uprops(u, "UnitFileState").get("UnitFileState") == "disabled":
+        return
+    if stopped_cleanly(u):
+        problem(A, "it is stopped. It was shut down normally, not by a crash, so it was left alone")
+        tip("to start it: sudo systemctl start %s" % u)
         return
     logs = journal(u, 60)
     if c.get("log") and os.path.exists(c["log"]):
@@ -1957,6 +2071,12 @@ def fix_postgres(c):
         problem(A, "won't start")
         return
     did = []
+    left = pg_leftovers(dd)
+    if left:
+        # with these alive, a second server on the same files would destroy the data: the lock file must stay
+        problem(A, "parts of it are still running after a crash (process %s), so its lock file was left in place" % ", ".join(left[:5]))
+        tip("restart the computer, or end those processes, then run this check again. Don't delete postmaster.pid yourself.")
+        return
     pidf = os.path.join(dd, "postmaster.pid")
     if os.path.exists(pidf) and stale_pid(pidf, r"postgres|postmaster"):
         if ask("A leftover lock file (postmaster.pid) from a crash stops it. Move it away?"):
@@ -2013,7 +2133,12 @@ def db_copy(src):
     if not q:
         return lines + ["No room for a %s copy on the stick or this computer. Nothing was changed." % mb(need)]
     dest = os.path.join(q, "db-copy", src.lstrip("/"))
-    shutil.copytree(src, dest, symlinks=True)
+    try:
+        shutil.copytree(src, dest, symlinks=True)
+    except Exception as ex:
+        log("db-copy failed", repr(ex)[:500])
+        return lines + ["The copy is NOT complete, so don't rely on it (what was copied is in %s). The original wasn't touched." % dest,
+                        "Usual causes: the database is still running, or the stick can't hold this kind of file. Stop the database, or use a Linux disk, and try again."]
     return lines + ["Copied %s (%s) to %s. The original wasn't touched." % (src, mb(need), dest)]
 
 
@@ -2067,7 +2192,14 @@ def last_move(repo, user):
     return None
 
 
-def apps_for(repo):
+def container_failing(c):
+    """Crashed, not just stopped: a stack someone stopped is no reason to roll their code back."""
+    st = c.get("State") or {}
+    return looping(c) or bool(not st.get("Running") and st.get("Status") in ("exited", "dead")
+                              and (st.get("ExitCode") not in (0, 130, 137, 143) or st.get("OOMKilled")))
+
+
+def apps_for(repo, stopped_too=False):
     """Failing things that run from this repo: systemd services and compose stacks."""
     res = []
     if systemd():
@@ -2075,12 +2207,12 @@ def apps_for(repo):
             p = uprops(u, "WorkingDirectory", "ExecStart", "FragmentPath", "ActiveState", "SubState", "NRestarts", "UnitFileState")
             blob = " ".join([p.get("WorkingDirectory", ""), p.get("ExecStart", "")])
             if re.search(r"(^|[\s=])%s(/|\s|;|$)" % re.escape(repo), blob):
-                if unit_broken(u):
+                if unit_broken(u) and (stopped_too or not stopped_cleanly(u)):
                     res.append(("unit", u))
     for eng in engines():
         for c in containers(eng):
             wd = clabels(c).get("com.docker.compose.project.working_dir") or ""
-            if wd and (wd == repo or wd.startswith(repo + "/")) and (looping(c) or not (c.get("State") or {}).get("Running")):
+            if wd and (wd == repo or wd.startswith(repo + "/")) and (container_failing(c) or (stopped_too and not (c.get("State") or {}).get("Running"))):
                 res.append(("compose", (eng, c)))
     return res
 
@@ -2100,6 +2232,8 @@ def check_git(only=None):
         when, subj, new, prev = mv
         if not only and time.time() - when > 2 * 86400:
             continue
+        if not only and re.match(r"(checkout|rebase|pull.*\((pick|continue|squash|fixup|reword)\))", subj) and git(repo, "symbolic-ref", "-q", "HEAD", user=user)[0] == 0:
+            continue          # someone switched branch or rebased by hand: going "back" would move their branch somewhere it never was
         rc, refs = git(repo, "for-each-ref", "--format=%(objectname)", "refs/unbrick/", user=user)
         tried = set(refs.split()) if rc == 0 else set()
         if subj.startswith("unbrick-") or new in tried:
@@ -2111,7 +2245,7 @@ def check_git(only=None):
                 problem(A, "%s is failing, and Unbrick already tried going back from this version; the fault is elsewhere "
                            "(settings, data, or something it depends on)" % repo)
             continue
-        apps = apps_for(repo)
+        apps = apps_for(repo, stopped_too=bool(only))
         if not apps and not only:
             continue
         what = ", ".join(a[1] if a[0] == "unit" else "the %s stack" % clabels(a[1][1]).get("com.docker.compose.project") for a in apps) or "the app"
@@ -2234,7 +2368,7 @@ def check_cron():
         except Exception:
             continue
         real = os.path.realpath(f)
-        if f.startswith("/etc/cron.d/") and os.path.exists("/etc/debian_version") and (not re.match(r"^[A-Za-z0-9_-]+$", os.path.basename(f))) and not re.search(r"\.(dpkg|ucf|rpm)", f) \
+        if f.startswith("/etc/cron.d/") and os.path.exists("/etc/debian_version") and (not re.match(r"^[A-Za-z0-9_-]+$", os.path.basename(f))) and not re.search(r"\.(dpkg|ucf|rpm)|\.(disabled|off|bak|old|orig|save|swp)$|~$", f) \
                 and os.path.basename(f) != ".placeholder":
             issues += 1
             problem(A, "%s is ignored by cron because its name contains a dot or other character cron doesn't accept; "
@@ -2251,7 +2385,8 @@ def check_cron():
             else:
                 problem(A, "cron skips %s (not root-only)" % f)
         data = read(real, binary=True) or b""
-        if data and not data.endswith(b"\n"):
+        last = data.rsplit(b"\n", 1)[-1].strip()
+        if last and not last.startswith(b"#"):
             issues += 1
             if ask("The last line of %s has no line ending, so cron never runs it. Add one?" % f):
                 NET.backup_file(real, "added the missing line ending at the end of %s" % f)
@@ -2302,7 +2437,7 @@ def check_cron():
         except Exception:
             continue
         head = read(script, binary=True, limit=65536) or b""
-        if b"\r\n" in head and not head.startswith(b"\x7fELF"):
+        if b"\r\n" in head and b"\0" not in (read(script, binary=True) or b"\0"):      # text only: converting a program would break it
             issues += 1
             if ask("%s has Windows line endings (it fails with 'bad interpreter'). Convert it?" % script):
                 real = os.path.realpath(script)     # fix the file a symlink points to, and keep the link
@@ -2571,6 +2706,10 @@ def main(argv):
         out("Another self-hosted check is already running. Try again when it has finished.")
         return 1
     NET = sn.Net(STICK, dry=(MODE == "scan"))
+    if cmd in ("check", "fix", "scan") and args:
+        # "check --mode scan" must not run the automatic fixes because the option came second
+        out("Put options before the command, for example: selfhosted.py --mode scan check. Nothing was changed.")
+        return 1
     if cmd == "undo":
         if args and args[0] == "--list":
             out("\n".join(sn.list_runs()))

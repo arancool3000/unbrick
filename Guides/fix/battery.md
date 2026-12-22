@@ -2,7 +2,7 @@
 
 keywords: battery drain dies fast won't charge plugged in not charging battery health swollen
 os: Both
-tool: hardware (Hardware check), lifesupport
+tool: battery
 
 ## Symptoms
 - Battery life much shorter
@@ -20,7 +20,7 @@ tool: hardware (Hardware check), lifesupport
 5. Macs may hold at 80% on purpose (Optimised Battery Charging).
 
 ## Unbrick tool
-Run: hardware (Hardware check), lifesupport
+- More tools > Battery and power doctor
 
 ## When to stop and get a pro
 - Swollen battery (lifting trackpad or case): stop using it and get it replaced.

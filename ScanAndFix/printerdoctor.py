@@ -83,7 +83,7 @@ def selftest_gcode(key):
     g.append("M400"); m("axes OK")
     m("heating bed"); g += [f"M190 S{BED_C}", "M105"]
     m("heating nozzle"); g += [f"M109 S{NOZZLE_C}", "M105"]
-    m("holding temps 60s"); g += ["G4 S60", "M105"]
+    m("holding temps 60s"); g += ["G4 P60000", "M105"]   # P (ms): Klipper ignores S and would not wait at all
     m("heating OK")
     if f["probe"]:
         m("levelling bed")
@@ -172,11 +172,11 @@ FIRMWARE = {
 LAYOUT_STEPS = {
     "root-rename": ["Copy the ONE .bin file in CARD/ to the top of the printer's microSD card (FAT32, 4 KB clusters; nothing else named .bin on it).",
                     "Unbrick gave it a new name on purpose: these boards skip a file with the same name as last time.",
-                    "Printer OFF, insert the card, power ON, wait 1-2 minutes (the screen may stay dark). Check the version in the About/Info menu.",
+                    "Printer OFF, insert the card, power ON, wait at least 5 minutes and do not switch it off (the screen may stay dark). Check the version in the About/Info menu.",
                     "Screen (display) firmware is a separate update: follow the readme inside Creality's download for it."],
     "stm32f4-folder": ["Ender-3 S1 boards with an STM32F401 chip (look at the chip on the board) read firmware from a folder named STM32F4_UPDATE: copy CARD/STM32F4_UPDATE to the top of the card.",
                        "Boards with an STM32F103 chip want the .bin at the top of the card instead (move it out of the folder).",
-                       "Printer OFF, insert the card, power ON, wait 1-2 minutes. Check the version in the Info menu."],
+                       "Printer OFF, insert the card, power ON, wait at least 5 minutes and do not switch it off. Check the version in the Info menu."],
     "root-img": ["Copy the .img file in CARD/ to the top of a FAT32 USB stick (or the printer's card, as the model's readme says), without unzipping or renaming it.",
                  "Plug it into the printer; the screen offers the update. Confirm and wait; do not power off until it restarts.",
                  "If the screen is dead, follow the recovery steps for your exact model on wiki.creality.com."],
@@ -214,7 +214,7 @@ def check_bin(path):
     try:
         from gadgets import check_firmware_bin
     except Exception:
-        log("gadgets import failed:\n" + traceback.format_exc()); return True, "not checked"
+        log("gadgets import failed:\n" + traceback.format_exc()); warn("the firmware file's inside couldn't be checked (part of Unbrick is missing)"); return True, "not checked"
     return check_firmware_bin(path)
 
 def prepare_firmware(model, file=None, url=None, want=None):
@@ -234,26 +234,28 @@ def prepare_firmware(model, file=None, url=None, want=None):
         try:
             op = urllib.request.build_opener(_OnlyOfficial)
             with op.open(urllib.request.Request(url, headers={"User-Agent": "Unbrick"}), timeout=60) as r, open(file, "wb") as f:
+                size = int(r.headers.get("Content-Length") or 0); got = 0
                 while True:
                     b = r.read(1 << 20)
                     if not b: break
-                    f.write(b)
+                    f.write(b); got += len(b)
+            if size and got != size: raise Stop("The download stopped part way. Try again.")
         except Stop: raise
         except Exception as e:
             log(f"download {url}: {e!r}"); raise Stop("The download didn't work (no internet, or the link changed). Try again, or download it in a browser and use --file.")
     if not os.path.isfile(file): raise Stop("That firmware file can't be found.")
-    h = sha256(file); note(f"SHA-256 {h}")
+    h = sha256(file); note(f"SHA-256 {h}"); pin = None
     want = (want or (pins.get(url) if url else None) or "").lower()
     if want and want != h: raise Stop("This file's fingerprint doesn't match the pinned one: it was changed or damaged. Nothing was put on the stick.")
     if want: note("fingerprint matches the pinned one")
-    elif url: pins[url] = h; save_pins(pins); note("first download of this link: its fingerprint is now pinned; later downloads must match it")
+    elif url: pin = h
     # unpack: Creality ships zips holding the .bin / .img plus a readme
     picks = []
     if zipfile.is_zipfile(file):
         with zipfile.ZipFile(file) as z:
             for zi in z.infolist():
                 n = zi.filename.replace("\\", "/")
-                if zi.is_dir() or ".." in n.split("/") or n.startswith("/"): continue
+                if zi.is_dir() or n.startswith("__MACOSX") or n.split("/")[-1].startswith("._") or ".." in n.split("/") or n.startswith("/"): continue
                 if n.lower().endswith("." + info["kind"]) or re.search(r"readme|\.pdf$", n, re.I):
                     dst = os.path.join(out, "zip", *n.split("/")); os.makedirs(os.path.dirname(dst), exist_ok=True)
                     with z.open(zi) as src, open(dst, "wb") as d: d.write(src.read())
@@ -268,6 +270,7 @@ def prepare_firmware(model, file=None, url=None, want=None):
         ok, why = check_bin(fw)
         if not ok: raise Stop(f"Not used: {why}.")
     elif os.path.getsize(fw) < 10 * 1024 * 1024: raise Stop("That .img is too small to be a Creality OS update (incomplete download?).")
+    if pin: pins[url] = pin; save_pins(pins); note("first download of this link: its fingerprint is now pinned; later downloads must match it")
     card = os.path.join(out, "CARD")
     if os.path.isdir(card):   # keep the previous layout so it can be put back
         os.rename(card, os.path.join(out, "CARD-before-" + time.strftime("%Y%m%d-%H%M%S")))
@@ -304,6 +307,13 @@ class Serial:
             import fcntl, struct
             try: fcntl.ioctl(self.fd, 0x80045402, struct.pack("I", baud))
             except OSError: pass
+        if speed is None and OS == "Linux":    # same on Linux: termios2 with a free-form speed (BOTHER)
+            import fcntl, struct
+            try:
+                t = list(struct.unpack("4IB19s2I", fcntl.ioctl(self.fd, 0x802C542A, b"\0" * 44)))
+                t[2] = t[2] & ~0o10017 | 0o10000; t[6] = t[7] = baud
+                fcntl.ioctl(self.fd, 0x402C542B, struct.pack("4IB19s2I", *t))
+            except OSError as e: log(f"speed {baud}: {e}")
 
     def _open_win(self, port, baud):
         import ctypes
@@ -332,9 +342,12 @@ class Serial:
             import ctypes; from ctypes import wintypes
             n = wintypes.DWORD(); self.k.WriteFile(self.h, data, len(data), ctypes.byref(n), None)
         else:
+            end = time.time() + 5
             while data:
                 try: data = data[os.write(self.fd, data):]
-                except BlockingIOError: time.sleep(0.01)
+                except BlockingIOError:
+                    if time.time() > end: raise OSError("the port doesn't take any data")
+                    time.sleep(0.01)
 
     def _read(self):
         if OS == "Windows":
@@ -346,9 +359,9 @@ class Serial:
         except OSError: return b""
 
     def lines(self, timeout):
-        """Yield lines until timeout seconds pass with nothing new."""
-        end = time.time() + timeout
-        while time.time() < end:
+        """Yield lines until timeout seconds pass with nothing new (or it never stops talking: 30 s at most)."""
+        end = time.time() + timeout; stop = time.time() + max(30, timeout)
+        while time.time() < min(end, stop):
             d = self._read()
             if d: self.buf += d; end = time.time() + timeout
             while b"\n" in self.buf:
@@ -404,11 +417,16 @@ def connect(port=None, baud=None):
             try: s = Serial(p, b)
             except OSError as e:
                 log(f"open {p}: {e!r}")
+                if isinstance(e, PermissionError): warn(f"{p} is there, but this account isn't allowed to open it. Run Unbrick as administrator (sudo), or add yourself to the 'dialout' group and sign in again."); break
                 warn(f"{p} can't be opened (another program such as Cura or OctoPrint may be using it; close it and try again)"); break
             pr = Printer(s)
-            boot = list(s.lines(2.5))   # boards restart when the port opens and print a greeting
+            boot = []                   # boards restart when the port opens and print a greeting
+            for l in s.lines(2.5):
+                boot.append(l)
+                if len(boot) >= 500: break
             pr.transcript += boot; pr.unsolicited += [l for l in boot if re.match(r"(Error|!!)", l)]
-            r = pr.ask("M115", 3)
+            try: r = pr.ask("M115", 3)
+            except OSError as e: log(f"talk {p}: {e!r}"); s.close(); break
             if r is not None and any("FIRMWARE_NAME" in l or "ok" in l for l in r + ["ok"]):
                 if any("FIRMWARE_NAME" in l for l in r): return pr, p, b, r
             s.close()
@@ -420,11 +438,11 @@ EXPLAIN = [
     (r"MINTEMP", "MINTEMP: the printer reads an impossibly cold temperature, which almost always means the temperature sensor "
      "(thermistor) is unplugged or its wire is broken. Fix: power off, reseat the thermistor plug on the board and at the hot end/bed, check the wire for breaks."),
     (r"MAXTEMP", "MAXTEMP: the printer reads an impossibly hot temperature: the sensor's wires are touching (shorted), or a heater is stuck on. "
-     "Fix: power off, check the thermistor wires for a short; if it really was hot, the heater MOSFET on the board may have failed: replace the board."),
+     "Fix: power off, check the thermistor wires for a short; if it really was hot, the heater switch (MOSFET) on the board may have failed: pull the plug and don't use the printer until the board is replaced."),
     (r"[Tt]hermal [Rr]unaway", "THERMAL RUNAWAY: the printer heated but the temperature didn't follow. Common causes: the thermistor has fallen out of "
      "its hole in the heater block, a loose heater cartridge, a draught or the part fan blowing on the nozzle. Fix: push the thermistor fully in and "
-     "tighten its screw, check the heater cartridge, then run PID tuning (M303 E0 S200 C8, then M500)."),
-    (r"[Hh]eating failed", "Heating failed: the heater couldn't reach the temperature in time: heater cartridge or its wire/plug is broken, or the power supply is weak."),
+     "tighten its screw, check the heater cartridge. Do this with the plug out and the printer cold; never switch this protection off, and stay with the printer for the first print afterwards."),
+    (r"(?i)heating failed", "Heating failed: the heater couldn't reach the temperature in time: heater cartridge or its wire/plug is broken, or the power supply is weak."),
     (r"[Pp]rinter halted|kill\(\) called|Printer stopped", "The printer stopped itself for safety. It must be switched off and on after the cause is fixed."),
     (r"[Ss]hutdown|MCU .* shutdown", "Klipper shut down: read the reason above, fix it, then FIRMWARE_RESTART."),
 ]
@@ -440,36 +458,37 @@ def check_temps(t):
     bad = 0
     names = {"T": "nozzle", "T0": "nozzle", "T1": "second nozzle", "B": "bed"}
     if not t: warn("the printer didn't report temperatures"); return 1
+    if not any(k.startswith("T") for k in t): warn("the printer didn't report a nozzle temperature, so the nozzle sensor wasn't checked")
     for k, (v, tgt) in t.items():
         n = names.get(k, k)
         if v <= -10:
-            found(f"{n} reads {v:.0f} C: that is the reading of an UNPLUGGED or broken temperature sensor (thermistor). "
+            found(f"{n} reads {v:.0f} C: that nearly always means an UNPLUGGED or broken temperature sensor (thermistor). "
                   "Power off and reseat its plug on the board and at the heater; check the wire."); bad += 1
         elif v == 0 or v >= 400:
             found(f"{n} reads {v:.0f} C: the sensor is shorted or the board can't read it. Power off and check the thermistor wires."); bad += 1
+        elif tgt > 0 and v > tgt + 25:
+            warn(f"{n} is {v:.0f} C, much hotter than the {tgt:.0f} C asked for: it may be cooling down, or the heater is stuck on. If it keeps rising, switch off at the wall.")
         elif v > 60 and tgt == 0:
             warn(f"{n} is {v:.0f} C while switched off: it may be cooling down, or the heater is stuck on. If it keeps rising, switch off at the wall.")
-        else: note(f"{n}: {v:.0f} C (target {tgt:.0f} C) - sensor working")
+        else: note(f"{n}: {v:.0f} C (target {tgt:.0f} C) - sensor working (this can't show if it sits properly in its hole)")
     return bad
 
 def check_endstops(lines):
     bad = 0; seen = False
-    for l in lines or []:
-        m = re.match(r"(\w+(?:_\w+)*):\s*(TRIGGERED|open)", l, re.I)
-        if not m: continue
+    for m in [m for l in lines or [] for m in re.finditer(r"(\w+):\s*(TRIGGERED|open)\b", l, re.I)]:   # Klipper puts them all on one line
         seen = True; name, st = m.group(1), m.group(2).lower()
         if "filament" in name.lower():
             (note if st == "open" else note)(f"filament sensor: {'filament present' if st == 'open' else 'reports NO filament (or the sensor is stuck)'}")
         elif st == "triggered":
-            found(f"{name} is pressed. If nothing is touching that switch right now, it is stuck, broken or wired wrong, and the printer "
-                  "will refuse to move that way or home wrongly. Press it by hand and run the check again: it should change."); bad += 1
+            warn(f"{name} is pressed. That is normal if the head or bed is parked against it. If nothing is touching that switch, it is stuck, "
+                 "broken or wired wrong: move the head away by hand (printer off), then run the check again: it should say open.")
         else: note(f"{name}: open (not pressed) - normal when the head is away from it")
     if not seen: warn("the printer didn't report its end-stop switches")
     return bad
 
 # ------------------------------------------------------------------ settings backup / restore
 SETTING_CMDS = {"M92", "M203", "M201", "M204", "M205", "M206", "M851", "M301", "M304", "M900", "M145", "M200", "M413",
-                "M414", "M420", "M907", "M913", "M914", "M906", "M209", "M218", "M593", "M220", "M221", "M666", "M665", "M149"}
+                "M414", "M420", "M907", "M913", "M914", "M906", "M209", "M218", "M306", "M569", "M603", "M593", "M220", "M221", "M666", "M665", "M149"}
 
 def settings_lines(m503):
     out = []
@@ -478,12 +497,16 @@ def settings_lines(m503):
         if l and l.split()[0] in SETTING_CMDS: out.append(l)
     return out
 
+def is_defaults(m503): return any(re.search(r"EEPROM|error", l, re.I) and "version" in l.lower() for l in m503 or [])
+def machine(info): m = re.search(r"MACHINE_TYPE:\s*(.+?)(?:\s+\w+:|$)", info); return m.group(1).strip() if m else ""
+
 def backup_settings(pr, m115, m503):
     d = os.path.join(PRINTER_DIR, "Backups"); os.makedirs(d, exist_ok=True)
     name = re.search(r"MACHINE_TYPE:([^:]+?)(?:\s+\w+:|$)", " ".join(m115 or []))
     tag = re.sub(r"[^A-Za-z0-9-]+", "-", (name.group(1) if name else "printer").strip())[:40]
+    if is_defaults((m503 or []) + pr.transcript): tag += "-DEFAULTS"      # the printer lost its settings: never pick this one by itself for a restore
     p = os.path.join(d, f"{tag}-{time.strftime('%Y%m%d-%H%M%S')}.gcode")
-    with open(p, "w", newline="\n") as f:
+    with open(p, "w", encoding="utf-8", errors="replace", newline="\n") as f:
         f.write("; Unbrick backup of the printer's settings (M503). Restore with: printerdoctor.py restore \"" + p + "\"\n")
         f.write("; " + " ".join(m115 or []) + "\n")
         f.write("\n".join(settings_lines(m503)) + "\n")
@@ -492,18 +515,32 @@ def backup_settings(pr, m115, m503):
 def restore(path=None, port=None, baud=None, yes=False):
     d = os.path.join(PRINTER_DIR, "Backups")
     if not path:
-        bk = sorted(glob.glob(os.path.join(d, "*.gcode")), key=os.path.getmtime)
+        bk = sorted((x for x in glob.glob(os.path.join(glob.escape(d), "*.gcode")) if "-DEFAULTS-" not in os.path.basename(x)), key=os.path.getmtime)
         if not bk: raise Stop("There is no saved settings file on the stick yet. Run the printer check first: it saves them.")
         path = bk[-1]
-    with open(path) as f: cmds = [l.strip() for l in f if l.strip() and not l.startswith(";")]
+    note(f"using the saved settings in {path}")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f: text = f.read().splitlines()
+    except OSError: raise Stop("That settings file can't be opened.")
+    cmds = [l.strip() for l in text if l.strip() and not l.startswith(";")]
     cmds = [c for c in cmds if c.split()[0] in SETTING_CMDS]
     if not cmds: raise Stop("That backup holds no settings.")
     pr, p, b, m115 = connect(port, baud)
-    before = backup_settings(pr, m115, pr.ask("M503", 6))
+    was, now = machine(" ".join(l for l in text if l.startswith(";"))), machine(" ".join(m115))
+    if was and now and was != now:
+        pr.ser.close(); raise Stop(f"Those settings were saved from a '{was}', but this printer is a '{now}'. Another printer's settings can crash the nozzle into the bed or overheat it, so nothing was sent.")
+    cur = pr.ask("M503", 6)
+    if not settings_lines(cur): pr.ser.close(); raise Stop("The printer didn't list its current settings, so they couldn't be saved first. Nothing was changed.")
+    before = backup_settings(pr, m115, cur)
     note(f"the printer's current settings were saved first: {before} (restore that file to undo)")
+    failed = []
     for c in cmds:
         r = pr.ask(c, 4)
-        if r is None: warn(f"no answer to {c}")
+        if r is None or any(re.search(r"Unknown command|^Error|^!!", l) for l in r): failed.append(c)
+        if len(failed) >= 5: break
+    if failed:
+        for c in failed[:10]: warn(f"the printer didn't accept: {c}")
+        pr.ser.close(); raise Stop("Not every setting was accepted, so nothing was stored permanently. Switch the printer off and on to get its old settings back.")
     fixed(f"{len(cmds)} settings from {os.path.basename(path)} sent; they are active now but NOT saved (switching off forgets them)")
     if MODE == "auto" and not yes and not sys.stdin.isatty():
         note("To make them permanent, run this in a terminal: printerdoctor.py restore --yes"); pr.ser.close(); return
@@ -512,7 +549,9 @@ def restore(path=None, port=None, baud=None, yes=False):
         try: ok = input("  Type SAVE to store them permanently in the printer (M500), or press Enter to leave them temporary: ").strip() == "SAVE"
         except EOFError: ok = False
     if ok:
-        pr.ask("M500", 6); fixed("settings stored permanently (M500)")
+        r = pr.ask("M500", 6)
+        if r is None or any(re.search(r"Unknown command|^Error|^!!|disabled", l, re.I) for l in r): warn("the printer didn't confirm it stored them. Switch it off and on, then run the check to see which settings it kept.")
+        else: fixed("settings stored permanently (M500)")
     else: note("not stored: switching the printer off and on brings the old settings back")
     pr.ser.close()
 
@@ -532,9 +571,10 @@ def scan(port=None, baud=None):
     m503 = pr.ask("M503", 6)
     if klipper: note("Klipper keeps its settings in printer.cfg, not in the board: use 'printerdoctor.py klipper' to check it")
     elif settings_lines(m503):
-        bk = backup_settings(pr, m115, m503); fixed(f"settings saved to {bk}")
-        if any(re.search(r"EEPROM|[Ee]rror", l) and "version" in l.lower() for l in m503 or []):
-            warn("the printer says its stored settings don't match its firmware; it is using defaults. Restoring the backup and saving fixes it.")
+        bk = backup_settings(pr, m115, m503); note(f"settings saved to {bk}")
+        if is_defaults((m503 or []) + pr.transcript):
+            warn("the printer says its stored settings don't match its firmware, so it is using factory defaults. The copy just saved holds those defaults, not your own settings. "
+                 "If you have an older backup in Printer/Backups, restore that one; otherwise set the Z-offset and levelling again before you print.")
     else: warn("the printer didn't list its settings (M503 may be switched off in this firmware)")
     say("4 heaters: reading the temperatures (M105)")
     problems += check_temps(temps(pr.ask("M105", 3)))
@@ -552,7 +592,7 @@ def scan(port=None, baud=None):
     pr.ser.close()
     say()
     if problems: say(f"{problems} problem(s) found: fix the one listed first, then run the check again.")
-    else: say("The printer's electronics look healthy. Print Printer/<your model>/UNBRICK-SELFTEST.gcode and compare it with Guide/Printers.md.")
+    else: say("The printer's sensors and switches gave no sign of a fault (this can't test wiring under load or loose parts). Print Printer/<your model>/UNBRICK-SELFTEST.gcode and compare it with Guide/Printers.md.")
     if MODE == "auto": write_selftests()
     return problems
 

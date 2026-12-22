@@ -105,13 +105,23 @@ def references():
     return out
 
 
-def locked_sibling(path):
-    """Ransomware usually writes '<name>.locked' (or any longer name) and removes the original."""
+def locked_sibling(path, want):
+    """Ransomware usually writes '<name>.locked' (or any longer name) and removes the original.
+    A person renaming the file leaves its contents as they were: that isn't a locked copy."""
     d, base = os.path.split(path)
     try:
-        return any(e != base and e.startswith(base) for e in os.listdir(d))
+        names = [e for e in os.listdir(d) if e != base and e.startswith(base)]
     except OSError:
         return False
+    for e in names:
+        try:
+            if sha(os.path.join(d, e)) != want:
+                return True
+        except IsADirectoryError:
+            pass
+        except OSError:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- who is writing
@@ -391,10 +401,13 @@ def respond(changed):
         say("WARNING no program is writing into your folders right now (it may have finished)")
     wifi = wifi_off()
     say(f"FIXED {wifi}" if wifi == "Wi-Fi switched off" else f"WARNING {wifi}")
-    notify("Unbrick: ransomware stopped" if frozen else "Unbrick: ransomware warning",
-           (f"'{found[1]}' was locking your files. It has been frozen and the Wi-Fi switched off. " if frozen
-            else "Your files may be being locked. The Wi-Fi has been switched off. ")
-           + "Don't pay anyone. Plug in the Unbrick stick and run Scan and Fix.", dialog=True)
+    notify("Unbrick: a program was frozen" if frozen else "Unbrick: ransomware warning",
+           "A file only ransomware should touch was changed. "
+           + (f"'{found[1]}' looked like the cause, so it has been frozen. " if frozen else "The program doing it wasn't found. ")
+           + ("The Wi-Fi has been switched off. " if wifi == "Wi-Fi switched off"
+              else "The network is still on: unplug the cable or switch Wi-Fi off now. ")
+           + "Don't pay anyone. Plug in the Unbrick stick and run Scan and Fix."
+           + (f" If you trust the program, open Terminal and type: sudo kill -CONT {frozen}" if frozen else ""), dialog=True)
     scan = []
     if frozen and qd:
         try:
@@ -465,7 +478,7 @@ def main():
                 if sha(p) != want:
                     changed.append(p)
             except FileNotFoundError:
-                (changed if locked_sibling(p) else missing).append(p)
+                (changed if locked_sibling(p, want) else missing).append(p)
             except OSError:
                 pass
         for p in missing:

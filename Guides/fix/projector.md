@@ -2,7 +2,7 @@
 
 keywords: projector no signal no source hdmi not working tv no signal out of range not supported second screen not detected meeting room screen presentation mirror duplicate extend
 os: Both
-tool: projector (Projector and No signal doctor)
+tool: projector
 
 ## Symptoms
 - Projector or TV shows "No signal", "No source" or a blue screen
@@ -23,7 +23,7 @@ tool: projector (Projector and No signal doctor)
 5. Long cables or wall plates: test with a short cable right at the screen.
 
 ## Unbrick tool
-Run: projector (Projector and No signal doctor)
+- More tools > Projector and No signal doctor
 
 ## When to stop and get a pro
 - Lamp or temperature warning lights that stay on after cooling and cleaning the filter.

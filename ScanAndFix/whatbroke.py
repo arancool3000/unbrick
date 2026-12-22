@@ -373,11 +373,12 @@ class Device:
         root_dev = os.lstat(root).st_dev
         stick = os.path.realpath(stick_dir(self.args))
         unread = [0]
+        self.unread_dirs = []
         stack, n, t0 = [""], 0, time.time()
         while stack:
             d = stack.pop()
             try: it = os.scandir(os.path.join(root, d) if d else root)
-            except OSError: unread[0] += 1; continue
+            except OSError: unread[0] += 1; self.unread_dirs.append(d + "/" if d else ""); continue
             with it:
                 for e in it:
                     rel = f"{d}/{e.name}" if d else e.name
@@ -440,7 +441,8 @@ def find_suspects(dev, args):
             elif not same(b, n): found.append((rel, "changed", n))
             elif b[1] != n[1]: touched += 1
         for rels in gone.values():
-            for rel in rels: found.append((rel, "removed", bf[rel]))
+            for rel in rels:   # in a folder that can't be opened now, files are hidden, not removed
+                if not rel.startswith(tuple(dev.unread_dirs)): found.append((rel, "removed", bf[rel]))
         mode = "baseline"
         if touched: notes.append(f"{touched:,} files only had their date changed (same contents): ignored.")
         if base.get("made_epoch", 0) > now + DAY:
@@ -515,7 +517,8 @@ def cmd_suspects(dev, args):
     s = r["suspects"]
     cnt = {k: sum(1 for x in s if x["change"] == k) for k in ("added", "changed", "removed", "changed recently")}
     if not s:
-        say("Nothing has changed apart from files that are part of the system." if r["system"] else "Nothing has changed.")
+        say(("Nothing has changed apart from files that are part of the system" if r["system"] else "Nothing has changed")
+            + (" in the files that could be read." if getattr(dev, "unreadable", 0) else "."))
     else:
         parts = [f"{v:,} {k}" for k, v in cnt.items() if v]
         say(f"\n{len(s):,} suspects: " + ", ".join(parts) + ".")
@@ -820,10 +823,10 @@ def steps_left(st):
 
 def cmd_bisect(dev, args):
     act = args.action
+    if act == "undo": return cmd_undo(dev, args)
     sp = state_path(args, dev)
     st = load_json(sp, "search state")
     if st: upgrade(st)
-    if act == "undo": return cmd_undo(dev, args)
     if act == "start" and not (st and st.get("phase") in ("moving", "finishing", "undoing")):
         # (if the last command was stopped part-way, running start again finishes it, below)
         if st and st.get("phase") != "done":
@@ -1001,14 +1004,15 @@ def read_logs(dev, args):
 
 def cmd_undo(dev, args):
     sp = state_path(args, dev)
-    st = load_json(sp, "search state")
+    try: st = load_json(sp, "search state")
+    except Plain: st = None   # a damaged search record must not stop files going back: the restore logs list them
     if st and st.get("phase") != "done":
         st["phase"] = "undoing"
         try: save_json(sp, st)
         except Plain: pass   # a full or locked stick must not stop files going back
     pairs = read_logs(dev, args)
     restored, problems, sessions = 0, [], set()
-    for (p, q), sess in sorted(pairs.items()):
+    for (p, q), sess in sorted(pairs.items(), reverse=True):   # the same file moved twice: the newest version goes back
         dev.check_present()
         mv = Mover(dev, args, sess or "unknown")
         item = {"p": p, "q": q}

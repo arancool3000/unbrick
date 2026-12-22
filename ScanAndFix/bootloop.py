@@ -127,7 +127,7 @@ def main():
         if cmd == "backup":
             ph = [p for p in pr.find_phones() if p["mode"] == "device"] if pr.ADB else []
             if not ph: say("  No phone reachable over adb (it must be running Android with USB debugging allowed)."); return 2
-            pr.backup(ph[0]["serial"]); return 0
+            return 0 if pr.backup(ph[0]["serial"]) else 1
         say(__doc__); return 2
     except KeyboardInterrupt: say("  Stopped."); return 130
 

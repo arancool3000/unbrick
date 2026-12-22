@@ -18,8 +18,9 @@ and, for drives that don't report health (SD cards, USB sticks), at a short read
 errors point at a loose or poor cable rather than the drive; if they are happening right now, repairs are paused
 until the cable is reseated or replaced.
 
-The stick carries its own copy of `smartctl` (smartmontools 7.5) for Windows, Mac and Linux (x86 and Raspberry Pi
-64-bit), so this works offline.
+The full health report needs a small program called `smartctl` (smartmontools). It is used if the computer has it, or if
+it was put on the stick with `build-smartmontools.sh`; the phone download doesn't include it. Without it, Unbrick uses
+what the system itself reports, which is less detailed, so "nothing worrying" is not a promise.
 
 ## Emergency grab
 

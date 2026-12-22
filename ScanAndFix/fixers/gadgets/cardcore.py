@@ -821,6 +821,9 @@ def _fsck_cmd(card, repair, undo_file=None):
 def check_fs(card):
     """('clean'|'problems'|'unknown', [plain issues]) without changing anything."""
     if card.image and not card.is_fat(): return "unknown", []
+    # without the rights to read the card a checker only prints 'denied', which must not be reported as damage
+    if not card.image and not is_admin() and (OS == "windows" or not (card.raw_path and os.access(card.raw_path, os.R_OK))):
+        return "unknown", ["checking the card needs administrator rights; run Unbrick as administrator"]
     cmd = _fsck_cmd(card, False)
     if not cmd:
         return "unknown", ["this computer has no checker for a " + card.fs_word() + " card" +
@@ -840,6 +843,7 @@ def check_fs(card):
     if rc == 127: return "unknown", ["the checker could not be started"]
     if rc == 124: return "unknown", ["the check took too long (the card may be very slow or failing)"]
     if OS == "windows":
+        if rc == 0 and not re.search(r"found (errors|problems)", text, re.I): return "clean", []      # any language: chkdsk ends with 0
         return ("clean", []) if re.search(r"found no problems|no further action is required", text, re.I) else ("problems", plain_issues(text) or ["Windows found problems"])
     issues = plain_issues(text)
     if rc == 0 and not re.search(r"dirty bit is set", text, re.I): return "clean", []

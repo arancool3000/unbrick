@@ -72,5 +72,5 @@ complete (the bz2 checks itself) and is a real disk image. Get it only from Valv
 - Windows parts (`hwfix.ps1`, card checks through `chkdsk`) are parse-checked but were not run on a real Windows PC.
 - exFAT folder entries that happen to straddle two clusters are not edited (the Switch's own repair handles those);
   the warning says how many.
-- Tests: `tests/vm-test.sh` (cards), `tests/vm-hw-test.sh` (hardware) and `tests/vm-adversarial.sh` (locked cards,
+- Tests, in `ScanAndFix/fixers/gadgets/tests/`: `vm-test.sh` (cards), `vm-hw-test.sh` (hardware) and `vm-adversarial.sh` (locked cards,
   full stick and card, interruptions, undo on the wrong card, odd names, unreadable sectors, every fix twice).

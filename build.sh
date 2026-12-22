@@ -55,6 +55,22 @@ echo "Downloads for the $SIZE GB stick: $(du -sh "$DL" | cut -f1)"
 [ -z "$DEV" ] && { echo "Run again with a device to build the stick: sudo ./build.sh $SIZE /dev/sdX"; exit 0; }
 [ "$(id -u)" = 0 ] || { echo "Building the stick needs root: sudo ./build.sh $SIZE $DEV"; exit 1; }
 [ -b "$DEV" ] || { echo "$DEV is not a disk"; exit 1; }
+stick_problem() {   # prints why this drive must not be erased; prints nothing for a plug-in stick
+  local d; d=$(readlink -f "$1")
+  [ "$(lsblk -dno TYPE "$d" 2>/dev/null)" = disk ] || { echo "$1 is not a whole drive (use /dev/sdX, not /dev/sdX1)"; return; }
+  [ "$(lsblk -dno TRAN "$d" | tr -d ' ')" = usb ] || lsblk -dno RM,HOTPLUG "$d" | grep -q 1 || { echo "$1 is an internal drive. Unbrick only builds onto plug-in sticks"; return; }
+  if lsblk -nro MOUNTPOINT "$d" | grep -qE '^(/|/boot.*|/usr|/var|/home|\[SWAP\])$'; then echo "this computer is running from $1"; return; fi
+  if lsblk -nrpo NAME "$d" | grep -qxF "$(df --output=source . | tail -1)"; then echo "$1 holds this folder"; fi
+}
+why=$(stick_problem "$DEV"); [ -z "$why" ] || { echo "Stopped, nothing was erased: $why."; exit 1; }
+echo "Checking the downloads against their known fingerprints..."
+while read -r tier check want name url; do
+  case $tier in ''|\#*) continue;; esac
+  [ "$SIZE" -ge "$tier" ] && [ -s "$DL/$name" ] || continue
+  [ "$(sha256sum < "$DL/$name" | cut -d' ' -f1)" = "$want" ] && continue
+  if [ "$check" = latest ]; then echo "  note: $name is newer than the copy this list was checked with"
+  else echo "Stopped, nothing was erased: $name doesn't match its known fingerprint. Delete $DL/$name and run this again."; exit 1; fi
+done < build-downloads.txt
 lsblk "$DEV"; read -r -p "EVERYTHING on $DEV will be erased. Type ERASE to continue: " ok; [ "$ok" = ERASE ] || exit 1
 
 tar -xzf "$DL/ventoy-$VENTOY-linux.tar.gz" -C "$DL"
@@ -66,6 +82,7 @@ cp "$DL"/*.iso "$MNT/"; unzip -q -o "$DL/mt86plus_${MEMTEST}_x86_64.iso.zip" -d 
 [ -n "${WIN_ISO:-}" ] && [ -f "$WIN_ISO" ] && cp "$WIN_ISO" "$MNT/Windows-install.iso"
 T="$MNT/Tools"; mkdir -p "$T"/{Windows,Mac,Linux,Pi,AI,Drivers}
 unzip -q -o "$DL/clamav-$CLAM.win.x64.zip" -d "$T/Windows/clamav-tmp" && mkdir -p "$T/Windows/clamav" && mv "$T"/Windows/clamav-tmp/*/* "$T/Windows/clamav/" && rm -rf "$T/Windows/clamav-tmp"
+rm -rf "$T"/Windows/clamav/*.pdb "$T"/Windows/clamav/*.lib "$T"/Windows/clamav/include "$T"/Windows/clamav/UserManual   # debug and build files (about 850 MB); a scan never uses them
 unzip -q -o "$DL/testdisk-7.2.win64.zip" -d "$T/Windows/testdisk"; cp "$DL/7zr.exe" "$T/Windows/"
 for a in x86_64 aarch64; do   # portable Linux/Pi scanners: unpack the official .deb, keep the scanner and its libraries
   x=$(mktemp -d); dpkg-deb -x "$DL/clamav-$CLAM.linux.$a.deb" "$x"; mkdir -p "$T/Linux/clamav-$a"

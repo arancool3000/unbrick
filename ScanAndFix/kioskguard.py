@@ -66,7 +66,8 @@ def reg_restore(item):
 
 # ---------- kiosk user hive (for the custom shell) ----------
 def user_sid(user):
-    c, out = ps(f"(New-Object System.Security.Principal.NTAccount('{user}')).Translate([System.Security.Principal.SecurityIdentifier]).Value")
+    q = user.replace("'", "''")
+    c, out = ps(f"(New-Object System.Security.Principal.NTAccount('{q}')).Translate([System.Security.Principal.SecurityIdentifier]).Value")
     sid = out.strip().splitlines()[-1].strip() if out.strip() else ""
     return sid if sid.startswith("S-1-") else ""
 
@@ -130,6 +131,8 @@ def install(a):
     os.makedirs(DIR, exist_ok=True)
     ps1 = os.path.join(DIR, "kioskguard.ps1")
     shutil.copy2(os.path.join(HERE, "kioskguard.ps1"), ps1)
+    try: os.remove(os.path.join(DIR, "stop"))          # left by an earlier Remove: the guardian would quit at once
+    except OSError: pass
     old = load(CFG, {})
     cfg = {**old,
         "app": app, "args": a.args or "", "isUrl": is_url,
@@ -150,7 +153,7 @@ def install(a):
     say(f"  Settings saved to {CFG} (edit it any time; the guardian re-reads it every minute).")
 
     user = cfg["kioskUser"]
-    principal = (f"New-ScheduledTaskPrincipal -UserId '{user}' -LogonType Interactive -RunLevel Highest" if user
+    principal = (f"New-ScheduledTaskPrincipal -UserId '{user.replace(chr(39), chr(39) * 2)}' -LogonType Interactive -RunLevel Highest" if user
                  else "New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest")
     script = f"""$ErrorActionPreference='Stop'
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '{task_xml_args(ps1)}'
@@ -181,11 +184,12 @@ Register-ScheduledTask -TaskName '{TASK}' -Action $act -Trigger $logon -Settings
         reg_set(undo, "HKLM", r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoRebootWithLoggedOnUsers", 1)
         s, e = 7, 23
         try: s, e = (int(x) for x in (a.open_hours or "07-23").split("-"))
-        except ValueError: pass
-        if (e - s) % 24 > 18: e = (s + 18) % 24   # Windows allows at most 18 active hours
+        except ValueError: say("  Opening hours not understood (they look like 07-23); using 07-23.")
+        s, e = s % 24, e % 24
+        if s == e or (e - s) % 24 > 18: e = (s + 18) % 24   # Windows allows at most 18 active hours
         reg_set(undo, "HKLM", r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "ActiveHoursStart", s)
         reg_set(undo, "HKLM", r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "ActiveHoursEnd", e)
-        fixed(f"Crash dialogs hidden, notifications off, and Windows Update won't restart during {s:02d}:00-{e:02d}:00 (it installs at the nightly restart instead).")
+        fixed(f"Crash dialogs hidden, notifications off, and Windows Update won't restart during {s:02d}:00-{e:02d}:00" + (" (updates finish at the nightly restart)." if cfg["restartTime"] else "."))
     if a.hide_explorer:
         if not user: say("  Explorer shell: skipped. Give --kiosk-user (the dedicated kiosk account) so admins still get a normal desktop.")
         else:
@@ -213,8 +217,9 @@ Register-ScheduledTask -TaskName '{TASK}' -Action $act -Trigger $logon -Settings
 def uninstall():
     if os.path.isdir(DIR): open(os.path.join(DIR, "stop"), "w").close()   # the watchdog sees this and exits cleanly
     run(["schtasks", "/Delete", "/F", "/TN", TASK], 30); run(["schtasks", "/Delete", "/F", "/TN", NIGHT], 30)
-    ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object CommandLine -like '*kioskguard.ps1*' | "
+    ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.CommandLine -like '*kioskguard.ps1*' -and $_.ProcessId -ne $PID } | "
        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }", 60)
+    if run(["schtasks", "/Query", "/TN", TASK], 20)[0] == 0: say("PROBLEM: Windows would not remove the guardian's scheduled task. Your settings were not put back yet; try again as administrator."); return 1
     fixed("Kiosk guardian stopped and its scheduled tasks removed.")
     undo = load(UNDO, []); bad = 0
     for item in reversed(undo):

@@ -7,15 +7,16 @@ files so they only mention parts that still exist, and write a brand-new zip. As
 extracted to a .txt file.
 """
 import bz2, io, lzma, os, re, struct, time, zipfile, zlib
-import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
-from bf_common import Outcome, Plain, Data, pct, human, write_atomic
+from bf_common import Outcome, Plain, NeedsTool, Data, pct, human, write_atomic
 
 LFH = b"PK\x03\x04"
 CDH = b"PK\x01\x02"
 EOCD = b"PK\x05\x06"
 DDS = b"PK\x07\x08"
 MAX_MEM_PART = 64 << 20          # XML parts bigger than this are copied, not edited
+BOMB = 1 << 30                   # a part that unpacks to more than this and 200 times its size is a "zip bomb"
 XML_EXT = (".xml", ".rels", ".vml")
 
 
@@ -158,11 +159,15 @@ def decode(mm, e, sink=None, keep=False):
     if d is None:
         e.status = "unsupported"; e.why = "compression method %d" % e.method
         return None
+    if keep and sink is None:          # kept in memory: never more than an XML part should hold
+        most = MAX_MEM_PART
+    else:
+        most = None
     pos = e.start + skip
     limit = len(mm) if known is None else min(len(mm), e.start + known)
     eof = False; err = False
     while pos < limit:
-        chunk = mm[pos:min(limit, pos + (1 << 16))]
+        chunk = mm[pos:min(limit, pos + (1 << 16 if e.method == 8 else 1 << 12))]      # bzip2 and LZMA can expand far more
         snap = d.copy() if e.method == 8 else None
         try:
             b = d.decompress(chunk)
@@ -190,6 +195,8 @@ def decode(mm, e, sink=None, keep=False):
             pos -= len(d.unused_data)
             break
         if e.usize and got > e.usize + (1 << 20) and known is not None:
+            err = True; break
+        if (most and got > most) or (got > (BOMB if sink else 64 * BOMB) and got > 200 * (pos - e.start)):
             err = True; break
     if not eof and not err and e.method == 8:
         try:
@@ -323,6 +330,14 @@ class Writer(object):
                 self.f.write(src_mm[i:min(e.end, i + (1 << 20))])
         self._put(e.name, e.method, e.flag & 0x7, e.crc, size, e.usize, e.mtime, feed)
 
+    def add_partial(self, src_mm, e):
+        """The readable start of a damaged file, written straight to disk (it can be a video of many GB)."""
+        crc = [0, 0]
+        def count(b): crc[0] = zlib.crc32(b, crc[0]); crc[1] += len(b)
+        decode(src_mm, e, sink=count)
+        if crc[1]:
+            self._put(_partial_name(e.name), 0, 0, crc[0] & 0xFFFFFFFF, crc[1], crc[1], e.mtime, lambda: decode(src_mm, e, sink=self.f.write))
+
     def close(self):
         start = self.f.tell()
         for raw, method, flag, crc, csize, usize, md, mt, off in self.cd:
@@ -344,16 +359,14 @@ class Writer(object):
 
 # ---------------------------------------------------------------- rescuing damaged XML
 
-TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|<!\[CDATA\[.*?\]\]>|<!DOCTYPE[^>]*>|<(/?)([A-Za-z_][\w:.\-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(/?)>",
+TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|<!\[CDATA\[.*?\]\]>|<!DOCTYPE[^<>]*>|<(/?)([A-Za-z_][\w:.\-]*)((?:[^<>\"']|\"[^<\"]*\"|'[^<']*')*?)(/?)>",
                    re.S)
 
 
 def wellformed(b):
     try:
-        ET.fromstring(b)
+        expat.ParserCreate(None, "}").Parse(b, True)      # checks it without building the whole document in memory
         return True
-    except ET.ParseError:
-        return False
     except Exception:
         return False
 
@@ -367,6 +380,10 @@ def close_xml(data, safe=None):
     bad = re.search(u"[�\x00-\x08\x0b\x0c\x0e-\x1f]", text)
     if bad:
         text = text[:bad.start()]
+    for a, z in (("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")):      # never closed: nothing after it can be used
+        j = text.find(a, text.rfind(z) + 1)
+        if j >= 0:
+            text = text[:j]
     stack = []; cuts = []        # (position after a safe close, copy of stack)
     for m in TOKEN.finditer(text):
         if m.group(2) is None:
@@ -387,6 +404,8 @@ def close_xml(data, safe=None):
                 cuts.append((m.end(), tuple(stack)))
         else:
             stack.append(name)
+            if len(stack) > 1000:
+                break        # no real document nests like this
     if not cuts:
         return None
     # try the latest cut first, then step back until it parses
@@ -683,9 +702,11 @@ def family(names, mimetype=None):
         return "odf"
     if mimetype and mimetype.startswith(b"application/epub+zip"):
         return "epub"
-    if any(n.startswith("word/") for n in s): return "docx"
-    if any(n.startswith("xl/") for n in s): return "xlsx"
-    if any(n.startswith("ppt/") for n in s): return "pptx"
+    # a plain zip can hold a folder called "word" too: Office files also have their own bookkeeping parts
+    for d, fam in (("word/", "docx"), ("xl/", "xlsx"), ("ppt/", "pptx")):
+        if any(n.startswith(d) for n in s) and ("[Content_Types].xml" in s or "_rels/.rels" in s or MAIN[fam] in s
+                                                or any(n.startswith(d + "_rels/") for n in s)):
+            return fam
     if "content.xml" in s or "META-INF/manifest.xml" in s: return "odf"
     return "zip"
 
@@ -710,15 +731,26 @@ def check(path):
     problems = []
     try:
         with zipfile.ZipFile(path) as z:
+            total = sum(i.file_size for i in z.infolist())
+            if total > BOMB and total > 200 * os.path.getsize(path):
+                raise NeedsTool("it would unpack to %s, far more than its own size, which is how a trap file (a \"zip "
+                                "bomb\") looks" % human(total))
             bad = z.testzip()
             if bad:
                 problems.append("a part inside is damaged (%s)" % bad)
             names = z.namelist()
             fam = family(names)
-            if fam in MAIN and MAIN[fam] not in names:
+            main = MAIN.get(fam)
+            if main and main not in names and "_rels/.rels" in names:
+                # some programs give the main part another name (document2.xml, workbook.bin): the package says which
+                m = re.search(rb'<Relationship\b[^>]*/officeDocument"[^>]*>', z.read("_rels/.rels"))
+                t = re.search(rb'Target="/?([^"]*)"', m.group(0)) if m else None
+                if t and t.group(1).decode("utf-8", "replace") in names:
+                    main = t.group(1).decode("utf-8", "replace")
+            if main and main not in names:
                 problems.append("the main part of the document is missing")
-            elif fam in MAIN:
-                if not wellformed(z.read(MAIN[fam])):
+            elif main and main.endswith(".xml") and z.getinfo(main).file_size <= 4 * MAX_MEM_PART:
+                if not wellformed(z.read(main)):
                     problems.append("the main part of the document is damaged")
     except zipfile.BadZipFile:
         problems.append("the file's index (end of the zip) is missing or damaged")
@@ -820,9 +852,7 @@ def repair(path, name_for, kind_hint=None):
             if fam == "zip":
                 # damaged files inside a plain zip: keep the readable start, clearly named
                 for e in partial:
-                    data = decode(mm, e, keep=True)
-                    if data:
-                        w.add_bytes(_partial_name(e.name), data)
+                    w.add_partial(mm, e)
             w.close()
         write_atomic(out, writer)
 
