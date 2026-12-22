@@ -514,7 +514,7 @@ if [ -z "$CLAM" ] && [ -n "$HAVE" ]; then
 elif [ "$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))" -lt 6000 ] && [ "${UNBRICK_FULL_SCAN:-}" != 1 ]; then
   say_ "  skipped: the scanner needs over 1 GB of memory, which would bring a Mac with this little to a standstill. macOS's own scanner (XProtect) still runs."
 elif [ -z "$CLAM" ]; then say_ "  skipped: the virus scanner is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
-elif ! ls "$DB"/*.cvd "$DB"/*.cld >/dev/null 2>&1; then
+elif ! ls "$DB"/*.c[vl]d >/dev/null 2>&1; then
   warn "the virus scan could not run: the virus definitions are missing from the stick. Run prepare-mac.sh with internet to download them."
 else
   ERRS="$QDIR/scan-errors.txt"; before=$(grep -c "FOUND:" "$REPORT" 2>/dev/null); num "$before" || before=0
