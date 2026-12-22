@@ -2,7 +2,8 @@
 
 Five research passes (other rescue toolkits, malware defence, repair techniques, firmware/hardware, trust and selling),
 merged, de-duplicated, and with anything Unbrick already does removed. Ranked by how many people it helps and how much
-it can save or lose. Items raised by several passes independently are marked ×N.
+it can save or lose. **This is a dated wish list, not a list of what Unbrick does.** Some items have been built since; the README
+and the app's own cards say what is there today. Items raised by several passes independently are marked ×N.
 
 ## Do first (protects your own data)
 1. **Secure Boot 2026** ×3: updated PCs will refuse out-of-date boot loaders. Detect a refused boot and walk the user

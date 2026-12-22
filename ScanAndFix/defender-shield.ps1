@@ -20,7 +20,7 @@ $ASR = [ordered]@{
   'd4f940ab-401b-4efc-aadc-ad5f3c50688a' = 'Office apps starting other programs'
   'be9ba2d9-53ea-4cdc-84e5-9b1eeee46550' = 'dangerous email attachments'
 }
-function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators') }
+function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Status {
   $s = Get-MpComputerStatus; $p = Get-MpPreference
   if (-not $s) { Say 'Microsoft Defender is not running here (another antivirus may be in charge).'; return }
@@ -30,13 +30,24 @@ function Status {
   Say "Attack-blocking rules on: $on of $($ASR.Count)"
   Say ("Watcher: " + $(if (Get-ScheduledTask -TaskName 'Unbrick Defender shield' -ErrorAction SilentlyContinue) { 'on' } else { 'off' }))
 }
+function RuleAction($p, $id) {   # what a rule is set to now, or $null when it isn't set
+  $ids = @($p.AttackSurfaceReductionRules_Ids | ForEach-Object { "$_".ToLower() }); $i = [array]::IndexOf($ids, $id)
+  if ($i -ge 0) { [int]@($p.AttackSurfaceReductionRules_Actions)[$i] }
+}
 function Install {
-  $p = Get-MpPreference
+  $p = Get-MpPreference; $s = Get-MpComputerStatus
+  if (-not $p -or -not $s -or -not $s.AntivirusEnabled) { Say 'Microsoft Defender is not running here (another antivirus may be in charge), so nothing was changed.'; exit 1 }
+  if (Test-Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules') { Say 'Your organisation manages these Defender rules on this PC, so nothing was changed. Ask its IT people.'; exit 1 }
   New-Item -ItemType Directory -Force $ShieldDir | Out-Null
-  icacls $ShieldDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+  icacls $ShieldDir /setowner '*S-1-5-32-544' /T /C 2>&1 | Out-Null   # IDs, not names: they work in every language
+  icacls $ShieldDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 2>&1 | Out-Null
+  $was = $null; if (Test-Path $Base) { $was = Get-Content $Base -Raw | ConvertFrom-Json }   # installed before: the first settings are the ones to go back to
   @{ ex = @(@($p.ExclusionPath) + @($p.ExclusionProcess) + @($p.ExclusionExtension) | Where-Object { $_ });
-     asrIds = @($p.AttackSurfaceReductionRules_Ids); asrActs = @($p.AttackSurfaceReductionRules_Actions) } | ConvertTo-Json | Set-Content $Base
-  foreach ($id in $ASR.Keys) { Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions Enabled; Say "blocking $($ASR[$id])" }
+     asrIds = @(if ($was) { $was.asrIds } else { $p.AttackSurfaceReductionRules_Ids }); asrActs = @(if ($was) { $was.asrActs } else { $p.AttackSurfaceReductionRules_Actions });
+     pua = $(if ($was) { $was.pua } else { [int]$p.PUAProtection }); net = $(if ($was) { $was.net } else { [int]$p.EnableNetworkProtection }) } | ConvertTo-Json | Set-Content $Base
+  foreach ($id in $ASR.Keys) { Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions Enabled }
+  $now = Get-MpPreference; $on = 0
+  foreach ($id in $ASR.Keys) { if ((RuleAction $now $id) -eq 1) { $on++; Say "blocking $($ASR[$id])" } else { Say "WARNING: Windows would not switch on blocking of $($ASR[$id])" } }
   Set-MpPreference -DisableRealtimeMonitoring $false -PUAProtection Enabled -EnableNetworkProtection Enabled
   $me = Join-Path $ShieldDir 'defender-shield.ps1'; Copy-Item $PSCommandPath $me -Force
   $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$me`" check"
@@ -45,13 +56,17 @@ function Install {
   $ev = New-CimInstance -CimClass $cls -ClientOnly; $ev.Enabled = $true
   $ev.Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-Windows Defender/Operational"><Select Path="Microsoft-Windows-Windows Defender/Operational">*[System[(EventID=5007 or EventID=5001 or EventID=5010 or EventID=5012)]]</Select></Query></QueryList>'
   $rep = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)
-  Register-ScheduledTask -TaskName 'Unbrick Defender shield' -Action $act -Trigger @($ev, $rep) -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-  Note 'installed'; Say "$(Get-Date -Format HH:mm:ss) FIXED Defender shield is on: attack-blocking rules on, and changes to Defender are undone within seconds."
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable   # laptops too
+  Register-ScheduledTask -TaskName 'Unbrick Defender shield' -Action $act -Trigger @($ev, $rep) -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+  if (-not $on -or -not (Get-ScheduledTask -TaskName 'Unbrick Defender shield')) { Say 'WARNING: the Defender shield could not be fully switched on (see above). Try again after a restart.'; Note 'install incomplete'; exit 1 }
+  Say 'If you add a Defender exclusion yourself later, the watcher removes it. To keep one: switch the shield off, add it, then switch the shield on again.'
+  Note 'installed'; Say "$(Get-Date -Format HH:mm:ss) FIXED Defender shield is on: $on of $($ASR.Count) attack-blocking rules on, and changes to Defender are undone within seconds."
   if (-not (Get-MpComputerStatus).IsTamperProtected) { Say 'WARNING: Tamper Protection is off. Turn it on: Windows Security > Virus & threat protection > Manage settings > Tamper Protection.' }
 }
 function Check {
   $b = Get-Content $Base -Raw | ConvertFrom-Json; $p = Get-MpPreference; $s = Get-MpComputerStatus
-  if ($s -and -not $s.RealTimeProtectionEnabled) { Set-MpPreference -DisableRealtimeMonitoring $false; Note 'real-time protection was switched off: switched back on' }
+  if (-not $b -or -not $p) { Note 'could not read the saved settings: nothing changed'; return }   # without them every exclusion would look new
+  if ($s -and $s.AntivirusEnabled -and -not $s.RealTimeProtectionEnabled) { Set-MpPreference -DisableRealtimeMonitoring $false; Note 'real-time protection was switched off: switched back on' }
   foreach ($e in @($p.ExclusionPath)) { if ($e -and $b.ex -notcontains $e) { Remove-MpPreference -ExclusionPath $e; Note "removed new exclusion: $e" } }
   foreach ($e in @($p.ExclusionProcess)) { if ($e -and $b.ex -notcontains $e) { Remove-MpPreference -ExclusionProcess $e; Note "removed new exclusion: $e" } }
   foreach ($e in @($p.ExclusionExtension)) { if ($e -and $b.ex -notcontains $e) { Remove-MpPreference -ExclusionExtension $e; Note "removed new exclusion: $e" } }
@@ -61,9 +76,17 @@ function Check {
 }
 function Uninstall {
   Unregister-ScheduledTask -TaskName 'Unbrick Defender shield' -Confirm:$false
-  if (Test-Path $Base) { $b = Get-Content $Base -Raw | ConvertFrom-Json
-    foreach ($id in $ASR.Keys) { $i = [array]::IndexOf(@($b.asrIds), $id); $a = if ($i -ge 0) { [int]$b.asrActs[$i] } else { 0 }
-      Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions $a } }
+  if (Get-ScheduledTask -TaskName 'Unbrick Defender shield') { Say 'WARNING: Windows would not remove the watcher, so the shield is still on.'; exit 1 }
+  $b = $null; if (Test-Path $Base) { $b = Get-Content $Base -Raw | ConvertFrom-Json }
+  if (-not $b) { Say 'The watcher is off. No saved settings were found, so Defender was left as it is.'; return }
+  $old = @{ AttackSurfaceReductionRules_Ids = @($b.asrIds); AttackSurfaceReductionRules_Actions = @($b.asrActs) }; $bad = 0
+  foreach ($id in $ASR.Keys) { $a = RuleAction $old $id
+    if ($null -eq $a) { Remove-MpPreference -AttackSurfaceReductionRules_Ids $id } else { Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions $a } }
+  if ($null -ne $b.pua) { Set-MpPreference -PUAProtection $b.pua }
+  if ($null -ne $b.net) { Set-MpPreference -EnableNetworkProtection $b.net }
+  $now = Get-MpPreference; foreach ($id in $ASR.Keys) { if ([int](RuleAction $now $id) -ne [int](RuleAction $old $id)) { $bad++ } }
+  if ($bad) { Say "WARNING: the watcher is off, but Windows would not put $bad Defender rule(s) back. Check Windows Security."; Note 'uninstall incomplete'; exit 1 }
+  Remove-Item $Base -Force   # the next install remembers the settings of that day
   Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Defender shield is off; Defender's rules are back as they were."
 }
 if ($Action -ne 'status' -and -not (IsAdmin)) { Say 'The Defender shield needs administrator rights. Open Unbrick as administrator.'; exit 1 }

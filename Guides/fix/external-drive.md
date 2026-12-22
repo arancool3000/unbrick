@@ -2,7 +2,7 @@
 
 keywords: external drive not showing usb stick not detected hard drive not recognised recognized doesn't appear unreadable initialise initialize
 os: Both
-tool: diskhealth, deeprecover (Deep recover), disksurgeon
+tool: diskhealth, deeprecover, disksurgeon
 
 ## Symptoms
 - Plugged in but nothing appears
@@ -19,7 +19,9 @@ tool: diskhealth, deeprecover (Deep recover), disksurgeon
 4. Run First Aid (Mac) or chkdsk (Windows) only once the files are safe elsewhere.
 
 ## Unbrick tool
-Run: diskhealth, deeprecover (Deep recover), disksurgeon
+- More tools > Disk health
+- More tools > Deep Recovery
+- More tools > Disk surgeon (Mac and Linux only)
 
 ## When to stop and get a pro
 - Clicking, beeping or not spinning: If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.

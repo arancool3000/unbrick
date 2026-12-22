@@ -243,6 +243,7 @@ def _switch_archive_raw(c, s):
 
 def _switch_archive_api(c, s):
     nin = next((os.path.join(c.mount, n) for n in os.listdir(c.mount) if n.lower() == "nintendo"), None)
+    if not nin: return
     need = []
     for r, ds, fs in os.walk(nin):
         for d in ds:
@@ -331,7 +332,9 @@ def _rescue_broken(c, s, broken, args):
     probe = dest
     while probe and not os.path.isdir(probe) and os.path.dirname(probe) != probe: probe = os.path.dirname(probe)
     free = C.free_space(probe) or 0
-    if todo and need + 100 * C.MB > free:
+    try: room = max(100 * C.MB, C.shutil.disk_usage(probe).total // 20)      # never fill the computer's own disk to the brim
+    except OSError: room = 100 * C.MB
+    if todo and need + room > free:
         warn(f"not enough space to copy the damaged videos ({hsize(need)} needed); choose a folder with --to"); return
     if done: note(f"{len(done)} of them were already copied off by an earlier run")
     if todo and not ask(f"Copy the {len(todo)} damaged video(s) ({hsize(need)}) to the computer for repair? (the card is not changed)", auto_ok=True):
@@ -479,6 +482,7 @@ def printer_firmware(c, s, fw, want_sha=None):
         return
     if (C.free_space(c.mount) or 0) < os.path.getsize(fw) + C.MB:
         raise Stop("There isn't enough free space on the card for the firmware file. Nothing was changed.")
+    if C.MODE == "scan": note("would put this firmware on the card (scan only: nothing was changed)"); return
     if old and ask(f"Move the {len(old)} older firmware file(s) on the card to the stick's Quarantine first?", auto_ok=True):
         for n in old: s.move(os.path.join(c.mount, n), "old firmware file on printer card")
     ext = os.path.splitext(fw)[1].lower()
@@ -502,6 +506,7 @@ def printer_firmware(c, s, fw, want_sha=None):
 def printer_format(c, s, args):
     import shutil
     if not c or not c.dev and not (C.OS == "windows" and c.mount): raise Stop("Choose the printer card with --device.")
+    if C.MODE == "scan": note("would format the card (scan only: nothing was changed)"); return
     if "--yes-format" not in C.FLAGS: raise Stop("Formatting erases the card's layout. Add --yes-format to go ahead (files are copied off and back).")
     if c.size and c.size > 34 * 10 ** 9 and C.OS == "windows":
         raise Stop("Windows can't make FAT32 on cards over 32 GB. Use an 8-32 GB card (best for printers anyway).")
@@ -518,6 +523,8 @@ def printer_format(c, s, args):
         except (fatfs.FsError, TypeError):
             pass
     keep = None
+    if c.fs and not (c.mount and os.path.isdir(c.mount)):
+        raise Stop("The card isn't open on this computer, so its files can't be copied off first. Open it (unplug it and plug it back in), then try again. It was not formatted.")
     if c.mount and os.path.isdir(c.mount):
         total = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(c.mount) for n in fs
                     if os.path.isfile(os.path.join(r, n)))
@@ -532,6 +539,7 @@ def printer_format(c, s, args):
             raise Stop("Some of the card's files could not be read, so it was not formatted. Copy what you need off it first "
                        f"(what was copied so far is in {keep}).")
         C.chown_like_user(keep)
+    say(f"  ERASING the {c.name()} now...")
     state = None
     if C.OS == "linux":
         state = C.Mount.release(c.dev)
@@ -546,13 +554,14 @@ def printer_format(c, s, args):
     if C.OS == "linux" and not state:
         pass
     if rc != 0: raise Stop("The card could not be formatted (its lock switch may be on, or it is too small for FAT32). "
-                           "Nothing on it was changed; a copy of its files is in " + (keep or "-"))
+                           + (f"If files are missing from it now, a copy of them is safe in {keep}" if keep else ""))
     # formatting can't be undone; the record says so, and where the copy of the card's files is
     s.announced = True
     s.add({"t": "note", "format": True, "what": "printer card formatted (FAT32, 4 KB clusters)", "where": keep or "-"})
     say("UNDO: formatting can't be undone" + (f"; a copy of the card's files is kept in {keep}" if keep else ""))
     fixed("the card is now FAT32 with 4 KB clusters")
-    mp = c.mount or C.Mount.where(c.dev)
+    mp = c.mount if C.OS == "windows" else C.Mount.where(c.dev)      # where it is open NOW: the new name can move it, and an empty folder may be left behind
+    if keep and not (mp and os.path.isdir(mp)): warn(f"the card didn't open again, so its files were not copied back. They are safe in {keep}")
     if keep and mp and os.path.isdir(mp):
         for r, ds, fs in os.walk(keep):
             for n in fs:

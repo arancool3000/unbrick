@@ -2,7 +2,7 @@
 
 keywords: disk full storage full mac system data other low space startup disk almost full
 os: Mac
-tool: diskspace (Disk space)
+tool: diskspace
 
 ## Symptoms
 - 'Your startup disk is almost full'
@@ -19,7 +19,7 @@ tool: diskspace (Disk space)
 5. Move photos and videos to an external drive.
 
 ## Unbrick tool
-Run: diskspace (Disk space)
+- More tools > Disk space doctor
 
 ## When to stop and get a pro
 - The disk is full and the Mac won't start: back up from Recovery first.

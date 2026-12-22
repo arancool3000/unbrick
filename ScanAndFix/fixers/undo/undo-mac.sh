@@ -225,8 +225,10 @@ list_all() {
   [ -s "$TMP/changes.tsv" ] || say "  nothing was installed or added"
   while IFS="$(printf '\t')" read -r t _ k x p; do
     i=$((i + 1))
+    [ $i -le 20 ] || continue
     if [ "$p" != "-" ]; then say "  $(when_txt "$t") [$i]: $x"; else say "  $(when_txt "$t"): $x"; fi
   done < "$TMP/changes.tsv"
+  [ $i -le 20 ] || say "  and $((i - 20)) more"
   local probs
   probs=$(awk -F'\t' -v s="$SINCE" '$2=="P" && $1>=s {if (!($3 in f)) {f[$3]=$1; t[$3]=$4; o[++n]=$3} c[$3]++}
     END {for (i=1;i<=n && i<=6;i++) {x=t[o[i]]; sub(/ started /, " kept ", x); printf "%s%s (%d times)", (i>1?"; ":""), x, c[o[i]]}}' "$EV")
@@ -234,14 +236,18 @@ list_all() {
 }
 
 # ------------------------------------------------------------ the undo log
-log_add() {   # id time state kind what from to change-time
-  mkdir -p "$LOGDIR" 2>/dev/null && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "${8:--}" >> "$LOG" 2>/dev/null || return 1
+log_add() {   # id time state kind what from to change-time (written to both copies; fails when the stick's copy can't be written)
+  local rc=0
+  { mkdir -p "$LOGDIR" && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "${8:--}" >> "$LOG"; } 2>/dev/null || rc=1
   mkdir -p "$(dirname "$MIRROR")" 2>/dev/null && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "${8:--}" >> "$MIRROR" 2>/dev/null
-  return 0
+  return $rc
 }
 log_latest() {  # newest state of every entry, oldest first
-  local f="$LOG"; [ -s "$f" ] || f="$MIRROR"; [ -s "$f" ] || return 0
-  awk -F'\t' '{ if (!($1 in s)) o[++n]=$1; s[$1]=$0 } END { for (i=1;i<=n;i++) print s[o[i]] }' "$f"
+  # one copy may have missed lines (stick full or away): for each entry the copy with more lines is complete
+  { cat "$LOG" 2>/dev/null; echo "=mirror="; cat "$MIRROR" 2>/dev/null; } | awk -F'\t' '
+    $0=="=mirror=" { m=1; next }  NF < 7 { next }
+    { if (!($1 in seen)) { seen[$1]=1; o[++n]=$1 } c[m+0,$1]++; s[m+0,$1]=$0 }
+    END { for (i=1;i<=n;i++) { w = (c[1,o[i]]+0 > c[0,o[i]]+0) ? 1 : 0; print s[w,o[i]] } }' | sort -t "$(printf '\t')" -k1,1
 }
 
 already_moved() { log_latest | awk -F'\t' -v p="$1" '$3=="done" && $6==p {f=1} END {exit !f}'; }
@@ -272,12 +278,24 @@ move_aside() {   # path kind [change time] -> moved into Quarantine on the same 
   return 1
 }
 
-cmd_undo() {
-  local row id t st kind what from to ctime
-  row=$(log_latest | awk -F'\t' '$3=="done"' | tail -1)
-  [ -n "$row" ] || { say "  Nothing to undo: Unbrick hasn't moved anything on this Mac."; return 0; }
+cmd_undo() {   # everything the last run moved (the run's number is the third part of the id), newest first
+  local rows row last rc=0
+  # "started" with the item in Quarantine: the run was cut off between the move and its log line
+  rows=$(log_latest | while IFS= read -r row; do
+    st=$(printf '%s' "$row" | cut -f3)
+    if [ "$st" = done ] || { [ "$st" = started ] && [ -e "$(printf '%s' "$row" | cut -f7)" ]; }; then printf '%s\n' "$row"; fi
+  done)
+  [ -n "$rows" ] || { say "  Nothing to undo: Unbrick hasn't moved anything on this Mac."; return 0; }
+  last=$(printf '%s\n' "$rows" | tail -1 | cut -f1 | cut -d- -f3)
+  printf '%s\n' "$rows" | awk -F'\t' -v p="$last" '{split($1, a, "-"); if (a[3]==p) r[++n]=$0; else n=0} END {for (i=n;i>0;i--) print r[i]}' > "$TMP/undo.tsv"
+  while IFS= read -r row <&3; do undo_one "$row" || rc=1; done 3< "$TMP/undo.tsv"
+  return $rc
+}
+
+undo_one() {
+  local id t st kind what from to ctime
   IFS="$(printf '\t')" read -r id t st kind what from to ctime <<EOF
-$row
+$1
 EOF
   say "  Undoing: $what ($(lower1 "$(when_txt "$t")"))"
   if [ -e "$from" ]; then warn "something new is already at $from, so the old one was left in $to."; return 1; fi
@@ -287,7 +305,7 @@ EOF
       case "$from" in */LaunchDaemons/*) launchctl bootstrap system "$from" </dev/null >/dev/null 2>&1 ;; esac
     fi
     log_add "$id" "$(date +%s)" undone "$kind" "$what" "$from" "$to" "$ctime"
-    fixed "put $(basename "$from") back where it was${kind:+ (start-up items start again at the next login or restart)}"
+    fixed "put $(basename "$from") back where it was$([ "$kind" = launch ] && echo " (start-up items start again at the next login or restart)")"
     return 0
   fi
   warn "couldn't put $(basename "$from") back; it is in $to."
@@ -353,11 +371,11 @@ fi
 
 if [ "$CMD" = auto ]; then
   bad=0; acted=0
-  # Act only on a strong link, still happening in the last day: a system-wide problem (kernel panic, out of memory)
-  # that began after the change, or the crashing app is the thing that changed. Other links are only reported.
+  # Act only on a strong link, still happening in the last day: a system-wide problem (kernel panic; not low
+  # memory, which any big app causes) that began after the change, or the crashing app is the thing that changed. Other links are only reported.
   awk -F'\t' -v now="$NOW" 'now - $7 < 86400 {
       sig=$10; name=sig; sub(/^(crash|hang):/, "", name)
-      strong = (sig=="kernel" || sig=="memory")
+      strong = (sig=="kernel")
       if (!strong && name != sig && length(name) >= 3) { a=tolower($4); n=tolower(name); strong = index(a, n) > 0 }
       if (strong) print $1; else weak[$1]=1 }
     END { for (w in weak) print "weak\t" w }' "$TMP/blamed.tsv" > "$TMP/links.txt"

@@ -43,6 +43,9 @@ if want web; then
   # a new broken site with no earlier copy anywhere: only that site is switched off
   printf 'server {\n  listen 8082;\n  rooot /var/www/blog;\n}\n' > /etc/nginx/sites-available/blog
   ln -sf ../sites-available/blog /etc/nginx/sites-enabled/blog
+  fix --only web                              # nginx still runs with its earlier settings: hands off
+  has "was left alone" "a web server that still works is not touched"
+  systemctl restart nginx 2>/dev/null         # now it is really down
   fix --only web
   has "switched off /etc/nginx/sites-enabled/blog" "site with no history is switched off, the rest keep working"
   [ ! -e /etc/nginx/sites-enabled/blog ] && [ -e /etc/nginx/sites-available/blog ] && ok "only the link was moved (file kept)" || bad "blog link state wrong"

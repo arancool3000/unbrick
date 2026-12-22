@@ -4,7 +4,8 @@ Print this page and keep it next to the printer.
 
 ## 1. Run the self-test print
 
-1. On the stick, open `Printer/` and pick the folder for your printer:
+1. In Unbrick, plug the printer in by USB, open **More tools > 3D printer doctor** and press **Fix**: that puts the
+   test prints on the stick. (No USB? Run `python3 ScanAndFix/printerdoctor.py selftest-files`.) Then open `Printer/` on the stick and pick the folder for your printer:
    `ender3-v3-se`, `ender3-v2`, `ender3-s1` (Marlin), `ender3-v3`, `ender3-v3-plus`, `ender3-v3-ke`, `k1` (Creality OS / Klipper),
    or `generic-marlin` / `generic-klipper` for any other printer (these stay in a small 180 x 180 mm area and skip levelling).
 2. Copy `UNBRICK-SELFTEST.gcode` to the printer's memory card (K1 / KE / V3: upload it in Creality Print or put it on a USB stick).
@@ -35,7 +36,7 @@ Print this page and keep it next to the printer.
 
 ## 3. When the printer itself is broken
 
-Plug it into a computer with its USB cable and run **Printer doctor** in Unbrick. It saves the printer's settings
+Plug it into a computer with its USB cable and run **More tools > 3D printer doctor** in Unbrick. It saves the printer's settings
 to the stick first (`Printer/Backups/`), then explains temperatures, switches and errors:
 
 - **-14 C** (or a very low number): the temperature sensor is unplugged.

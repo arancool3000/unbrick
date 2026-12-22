@@ -25,7 +25,8 @@ def main(argv):
               "/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XProtect.yara"):
         if os.path.isfile(p):
             try:
-                shutil.copyfile(p, os.path.join(db, "unbrick-xprotect.yara")); added += 1
+                tmp = os.path.join(db, ".unbrick-xprotect.tmp"); shutil.copyfile(p, tmp)      # half a rule file would break every scan
+                os.replace(tmp, os.path.join(db, "unbrick-xprotect.yara")); added += 1
                 say("  added Apple's own malware rules (XProtect)")
             except OSError: pass
             break

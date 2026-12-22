@@ -17,7 +17,7 @@ tool: backups
 3. Check file names for unsupported characters.
 
 ## Unbrick tool
-Run: backups
+- More tools > Backups
 
 ## When to stop and get a pro
 - Files deleted in the cloud: check the online recycle bin quickly.

@@ -19,9 +19,10 @@ everyone, programs in bin folders can be run, admin tools keep their special bit
 /etc belongs to a normal user. Only clear breakage is changed; anything uncertain is reported and left alone.
 Lines start with "perms:" (a problem) or "FIXED:" (put right).
 """
-import glob, hashlib, os, shlex, stat, subprocess, sys, tarfile, tempfile
+import fnmatch, glob, hashlib, os, shlex, stat, subprocess, sys, tarfile, tempfile
 
 INFO = "/var/lib/dpkg/info"
+DPKG_CFG = ["/etc/dpkg/dpkg.cfg", "/etc/dpkg/dpkg.cfg.d/*"]
 
 
 def out(t):
@@ -64,8 +65,26 @@ def diverted_paths():
     return d
 
 
+def left_out_rules():
+    """dpkg's own list of files never to install (small systems leave out manuals and translations on purpose)."""
+    rules = []
+    for pat in DPKG_CFG:
+        for c in sorted(glob.glob(pat)):
+            for line in read_lines(c):
+                k, _, v = line.strip().partition("="); k = k.strip().lstrip("-")
+                if k in ("path-exclude", "path-include"): rules.append((k == "path-exclude", v.strip().strip("\"'")))
+    return rules
+
+
+def left_out(path, rules):
+    r = False
+    for exclude, pat in rules:       # as in dpkg: the last rule that matches decides
+        if fnmatch.fnmatchcase(path, pat): r = exclude
+    return r
+
+
 def check_contents():
-    conf = set()
+    conf = set(); rules = left_out_rules()
     for c in glob.glob(f"{INFO}/*.conffiles"):
         conf.update(l.strip().split(" ")[0] for l in read_lines(c) if l.strip())
     diverted = diverted_paths()
@@ -79,6 +98,7 @@ def check_contents():
             if path in conf or path in diverted: continue
             checked += 1
             if not os.path.lexists(path):
+                if rules and left_out(path, rules): continue
                 out(f"debsums: missing file {path} (from {pkg} package)"); bad += 1
             elif os.path.isfile(path) and not os.path.islink(path):
                 try:
@@ -234,6 +254,11 @@ def gid_of(name):
     except (KeyError, TypeError): return None
 
 
+def has_setuid(path):
+    try: return bool(os.stat(path).st_mode & 0o4000)
+    except OSError: return False
+
+
 def find_problems(stick, download):
     """Return a list of findings: dict(path, pkg, cur, want, uid, want_uid, gid, want_gid, why, sure)."""
     over = statoverrides(); own = owners(); debs = Debs(stick, download)
@@ -275,6 +300,8 @@ def find_problems(stick, download):
         if not isdir and stat.S_ISREG(st.st_mode) and path.startswith(BIN_DIRS) and not cur & 0o111: susp.append("x")
         if not isdir and stat.S_ISREG(st.st_mode) and path.startswith("/usr/") and not cur & 0o004 and st.st_gid == 0: susp.append("r")
         if path in TABLE and cur not in TABLE[path][0]: susp.append("t")
+        if susp == ["t"] and path == "/usr/bin/pkexec" and cur == 0o755 and has_setuid("/usr/bin/sudo"):
+            continue        # switched off on purpose (the well-known advice for its 2022 security hole): not our call
         if not isdir and cur & 0o6000 and path not in TABLE:
             base = os.path.basename(path); bare = base.rstrip("0123456789.")
             if base in NEVER_SETUID or bare in NEVER_SETUID: susp.append("S")             # admin backdoor for sure
@@ -360,6 +387,9 @@ def perms(args):
             if (f["uid"], f["gid"]) != (f["want_uid"], f["want_gid"]):
                 os.lchown(f["path"], f["want_uid"], f["want_gid"])   # (changing owner clears setuid, so mode goes after)
             os.chmod(f["path"], f["want"])
+            st = os.lstat(f["path"])
+            if (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid) != (f["want"], f["want_uid"], f["want_gid"]):
+                raise OSError("the change did not stick")       # some drives accept it and ignore it
             done += 1
             if done <= 40: out(f"FIXED: {f['path']} restored to {f['want']:04o}")
         except OSError:

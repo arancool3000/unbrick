@@ -2,11 +2,11 @@
 #   install     : harden Microsoft Defender, add a ransomware tripwire, and fill the stick's Vault
 #   reconnect   : after a tripwire alarm (and a clean-up), turn the network back on and re-arm the tripwire
 #   uninstall   : remove the tripwire and put Defender's settings back the way they were before
-#   freeze-test : prove the freeze-and-dump step works here, on a Notepad it opens (changes nothing else)
+#   freeze-test : prove the freeze-and-dump step works here, on a small test program it opens (changes nothing else)
 # It doesn't replace Defender: it switches on the strongest protections Defender ships with (mostly
 # off by default) and adds a tripwire. When the tripwire's hidden bait files are encrypted it freezes the
-# program doing it, cuts the network, saves that program's memory to the stick (its encryption keys may be
-# in there) and only then stops it.
+# program writing the most, cuts the network and saves that program's memory to the stick (its encryption keys
+# may be in there). The program stays frozen, not ended: it is a best guess, and reconnect can un-freeze it.
 param([string]$Action = 'install', [string]$Report)
 $ErrorActionPreference = 'Stop'
 $Action = "$Action".Trim().ToLower()
@@ -58,9 +58,11 @@ $Tripwire = @'
 # Unbrick Guardian tripwire. Runs every minute as SYSTEM (scheduled task "RepairStick Tripwire").
 # Ransomware encrypts every file it finds, including hidden bait files that nothing else touches. When a bait
 # file is changed or renamed: freeze the program writing the most, cut the network, save its memory to the
-# stick (Quarantine\<computer>-memory, the encryption keys may be in it), stop it, warn the user, scan.
+# stick (Quarantine\<computer>-memory, the encryption keys may be in it), warn the user, scan. It is only
+# ended if it can't be frozen.
 #   -TestPid <id> : run only the freeze-and-dump step on that process (used by "guardian.ps1 freeze-test")
-param([int]$TestPid = 0)
+#   -Resume : un-freeze what an alarm froze (used by "guardian.ps1 reconnect")
+param([int]$TestPid = 0, [switch]$Resume)
 $ErrorActionPreference = 'SilentlyContinue'
 $H = Join-Path $env:ProgramData 'RepairStickGuardian'
 function Log([string]$t) {
@@ -115,7 +117,7 @@ function Dump-Folder {
 function Top-Writers {
   $skip = 'System', 'Idle', 'Registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'LsaIso', 'svchost',
           'fontdrvhost', 'dwm', 'Memory Compression', 'MsMpEng', 'NisSrv', 'MsSense', 'MpDefenderCoreService',
-          'SecurityHealthService', 'SgrmBroker', 'TrustedInstaller', 'TiWorker', 'audiodg', 'conhost'
+          'SecurityHealthService', 'SgrmBroker', 'TrustedInstaller', 'TiWorker', 'audiodg', 'conhost', 'explorer', 'SearchIndexer', 'vmmem', 'vmmemWSL'
   $mine = @($PID); try { $mine += [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId } catch {}
   $a = @{}; foreach ($p in @(Get-CimInstance Win32_Process)) { $a[[int]$p.ProcessId] = [double]$p.WriteTransferCount }
   Start-Sleep -Seconds 3
@@ -136,9 +138,10 @@ function Freeze-Dump-Stop($targets, [scriptblock]$BetweenFreezeAndDump) {
   if (-not ('UnbrickFreeze' -as [type])) {
     try { Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop } catch { Log 'could not load the freeze helper; stopping the program instead'; }
   }
+  $frozen = @()
   $haveHelper = [bool]('UnbrickFreeze' -as [type])
   foreach ($t in $targets) {
-    if ($haveHelper) { $e = [UnbrickFreeze]::Suspend($t.Id); if ($e) { Log "could not freeze $($t.Name) ($($t.Id)): $e" } else { Log "froze $($t.Name) ($($t.Id))" } }
+    if ($haveHelper) { $e = [UnbrickFreeze]::Suspend($t.Id); if ($e) { Log "could not freeze $($t.Name) ($($t.Id)): $e" } else { $frozen += $t.Id; if (-not $TestPid) { Add-Content -LiteralPath (Join-Path $H 'frozen.txt') -Value $t.Id }; Log "froze $($t.Name) ($($t.Id))" } }
   }
   if ($BetweenFreezeAndDump) { & $BetweenFreezeAndDump }
   $out = Dump-Folder
@@ -158,11 +161,19 @@ function Freeze-Dump-Stop($targets, [scriptblock]$BetweenFreezeAndDump) {
       if ($e) { Log "could not save the memory of $($t.Name) ($($t.Id)): $e"; Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
       else { $mb = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB); Log "saved $mb MB of $($t.Name)'s memory to $file"; $saved += $file }
     }
+    # frozen is enough: it can't write any more, and if the guess was wrong nobody's open work is lost
+    if (-not $TestPid -and $t.Id -in $frozen) { continue }
     try { Stop-Process -Id $t.Id -Force -ErrorAction Stop; Log "stopped $($t.Name) ($($t.Id))" } catch { Log "could not stop $($t.Name) ($($t.Id))" }
   }
   $saved
 }
 
+if ($Resume) {
+  Add-Type -TypeDefinition $cs -Language CSharp
+  foreach ($id in @(Get-Content -LiteralPath (Join-Path $H 'frozen.txt'))) { if ($id -and -not [UnbrickFreeze]::Resume([int]$id)) { $id } }
+  Remove-Item -LiteralPath (Join-Path $H 'frozen.txt') -Force
+  return
+}
 if ($TestPid -gt 0) {
   $p = Get-CimInstance Win32_Process -Filter "ProcessId=$TestPid"
   if (-not $p) { 'no such process'; return }
@@ -170,22 +181,38 @@ if ($TestPid -gt 0) {
   return
 }
 
+# how random a file's contents are: 8 is fully random, which is how encrypted files look
+function Get-Entropy([string]$f) {
+  try { $b = [IO.File]::ReadAllBytes($f) } catch { return 0 }
+  $c = New-Object int[] 256; foreach ($x in $b) { $c[$x]++ }
+  $e = 0.0; foreach ($k in $c) { if ($k) { $p = $k / $b.Length; $e -= $p * [math]::Log($p, 2) } }
+  $e
+}
 if (Test-Path -LiteralPath (Join-Path $H 'tripped')) { return }   # already fired; "guardian.ps1 reconnect" re-arms it
-$changed = @(); $missing = @()
+$changed = @(); $missing = @(); $swapped = @(); $seen = @(Get-Content -LiteralPath (Join-Path $H 'seen.txt'))   # encrypted copies left from an earlier alarm
 foreach ($line in @(Get-Content -LiteralPath (Join-Path $H 'bait.txt'))) {
   $hash, $path = $line -split '\|', 2
   if (-not $path) { continue }
   if (Test-Path -LiteralPath $path) {
     $now = $null; try { $now = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
-    if ($now -ne $hash) { $changed += $path }
+    if ($now -and $now -ne $hash) { $changed += $path }   # unreadable (a backup or virus scan has it open) proves nothing: look again in a minute
   } else {
-    # renamed (bait.docx -> bait.docx.locked) means encrypted; simply gone is probably someone tidying up
-    $renamed = @(Get-ChildItem -LiteralPath (Split-Path $path) -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ((Split-Path $path -Leaf) + '?*') })
-    if ($renamed) { $changed += $path } else { $missing += $path }
+    # renamed (bait.docx -> bait.docx.locked) means encrypted, and so does a new scrambled file of the same size
+    # in its place (counted only when that happened to two or more);
+    # simply gone, even several at once, is someone tidying up, a removed account or OneDrive moving the folder
+    $kids = @(Get-ChildItem -LiteralPath (Split-Path $path) -File -Force -ErrorAction SilentlyContinue)
+    $renamed = @($kids | Where-Object { $_.Name -like ((Split-Path $path -Leaf) + '?*') -and "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)" -notin $seen })
+    if ($renamed) { $changed += $path; continue }
+    $missing += $path
+    if (@($kids | Where-Object { $_.Length -ge 70696 -and $_.Length -le 71800 -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-10) -and (Get-Entropy $_.FullName) -gt 7.9 }).Count) { $swapped += $path }
   }
 }
-if (-not $changed -and $missing.Count -ge 2) { $changed = $missing }   # several gone at once: treat as an attack
-elseif (-not $changed) { if ($missing) { Log "a bait file was deleted (probably by hand); run Guardian install again to put it back" }; return }
+if ($swapped.Count -ge 2) { $changed += $swapped }
+if (-not $changed) {
+  $mf = Join-Path $H 'missing.txt'   # noted once, not every minute
+  if ($missing -and "$(Get-Content -LiteralPath $mf)" -ne "$($missing.Count)") { Set-Content -LiteralPath $mf -Value $missing.Count; Log "$($missing.Count) bait file(s) were deleted (probably by hand); run Guardian install again to put them back" }
+  return
+}
 
 Set-Content -LiteralPath (Join-Path $H 'tripped') -Value (Get-Date -Format s)
 Log "RANSOMWARE TRIPWIRE: $($changed.Count) bait file(s) changed"
@@ -193,13 +220,13 @@ $targets = @(Top-Writers)
 if (-not $targets) { Log 'no program is writing heavily right now (it may have finished)' }
 $cut = {
   $up = @(Get-NetAdapter | Where-Object Status -eq 'Up')
-  $up | ForEach-Object { $_.Name } | Set-Content -LiteralPath (Join-Path $H 'cut-adapters.txt')
+  $up | ForEach-Object { $_.Name } | Add-Content -LiteralPath (Join-Path $H 'cut-adapters.txt')   # added to, so one still off from last time isn't forgotten
   $up | Disable-NetAdapter -Confirm:$false
   Log "network cut ($($up.Count) adapter(s))"
 }
 if ($targets) { $saved = @(Freeze-Dump-Stop $targets $cut) } else { & $cut }
 
-$text = 'RANSOMWARE WARNING: files on this PC were being encrypted. Unbrick Guardian froze the program doing it and cut the network. Shut down the PC now, then start it from the Unbrick stick.'
+$text = 'RANSOMWARE WARNING: files on this PC were being encrypted. Unbrick Guardian froze the program most likely doing it and cut the network. Shut down the PC now, then start it from the Unbrick stick. If you are sure it is a false alarm, choose Guardian: turn the network back on.'
 $msg = Join-Path $env:SystemRoot 'System32\msg.exe'
 if (Test-Path -LiteralPath $msg) { & $msg * /TIME:86400 $text }
 else {
@@ -225,7 +252,7 @@ function Bait-Bytes([string]$ext) {
   [byte[]]($note * 40 + $body)
 }
 function Place-Baits {
-  $made = 0; $lines = @()
+  $made = 0; $lines = @(); $seen = @()
   $vault = Join-Path $Stick "Vault\$env:COMPUTERNAME"
   try { New-Item -ItemType Directory -Force -Path $vault | Out-Null } catch { $vault = $null }
   foreach ($p in Profiles) {
@@ -233,6 +260,10 @@ function Place-Baits {
       $dir = Join-Path $p.FullName $pair[0]
       if (-not (Test-Path -LiteralPath $dir)) { continue }
       $file = Join-Path $dir ($BaitName + $pair[1]); $bytes = Bait-Bytes $pair[1]
+      # an encrypted copy left from an alarm (bait.docx.locked) stays for unlock.py, but must not set the tripwire off again
+      foreach ($o in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$BaitName$($pair[1])?*" })) {
+        $seen += "$($o.FullName)|$($o.LastWriteTimeUtc.Ticks)"
+      }
       try {
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllBytes($file, $bytes); $made++ }
         $it = Get-Item -LiteralPath $file -Force; $it.Attributes = $it.Attributes -bor [IO.FileAttributes]::Hidden
@@ -242,7 +273,23 @@ function Place-Baits {
     }
   }
   Set-Content -LiteralPath (Join-Path $Home2 'bait.txt') -Value $lines -Encoding UTF8
+  Set-Content -LiteralPath (Join-Path $Home2 'seen.txt') -Value $seen -Encoding UTF8
+  Remove-Item -LiteralPath (Join-Path $Home2 'missing.txt') -Force -ErrorAction SilentlyContinue
   New-Object psobject -Property @{ Count = $lines.Count; Made = $made }
+}
+# Put back what an alarm switched off: the network adapters, and (after a false alarm) the frozen programs.
+function Undo-Alarm {
+  $list = Join-Path $Home2 'cut-adapters.txt'
+  $names = @(); if (Test-Path -LiteralPath $list) { $names = @(Get-Content -LiteralPath $list | Where-Object { $_ } | Sort-Object -Unique) }
+  if (-not $names -and $Action -eq 'reconnect') { Say "  Guardian did not cut the network, so nothing to turn back on." }
+  $left = @()
+  foreach ($n in $names) { try { Enable-NetAdapter -Name $n -Confirm:$false; Fixed "network adapter '$n' switched back on" } catch { $left += $n; Say "  could not switch '$n' back on: do it in Settings > Network & internet." } }
+  if ($left) { Set-Content -LiteralPath $list -Value $left } elseif ($names) { Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue }
+  $tw = Join-Path $Home2 'tripwire.ps1'
+  if ((Test-Path -LiteralPath (Join-Path $Home2 'frozen.txt')) -and (Test-Path -LiteralPath $tw)) {
+    Set-Content -LiteralPath $tw -Value $Tripwire -Encoding UTF8   # an older copy may not know how to un-freeze
+    $back = @(& $tw -Resume); if ($back) { Fixed "$($back.Count) program(s) frozen by the alarm are running again" }
+  }
 }
 function Lock-Folder {
   # Only SYSTEM and administrators may change what the SYSTEM task runs; everyone else can only read.
@@ -255,15 +302,15 @@ function Defender-On {
 try {
 # ---------------------------------------------------------------------------------------------------------
 if ($Action -eq 'freeze-test') {
-  Say "`n[guardian] Freeze-and-dump test (on a Notepad opened just for this)"
+  Say "`n[guardian] Freeze-and-dump test (on a small program opened just for this)"
   $tw = Join-Path $env:TEMP "unbrick-tripwire-test-$PID.ps1"; Set-Content -LiteralPath $tw -Value $Tripwire -Encoding UTF8
-  $np = Start-Process -FilePath 'notepad.exe' -PassThru -WindowStyle Minimized
+  $np = Start-Process -FilePath 'ping.exe' -ArgumentList '-n', '120', '127.0.0.1' -PassThru -WindowStyle Hidden   # not Notepad: on Windows 11 that hands over to another process
   Start-Sleep -Seconds 2
   $saved = @(& $tw -TestPid $np.Id)
   $file = $saved | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
   if ($file) {
-    Fixed ("froze Notepad, saved its memory ({0} MB) to the stick, then stopped it: the freeze-and-dump step works on this PC" -f [math]::Round((Get-Item -LiteralPath $file).Length / 1MB))
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue   # only a test copy of Notepad's memory
+    Fixed ("froze the test program, saved its memory ({0:N1} MB), then stopped it: the freeze-and-dump step works on this PC" -f ((Get-Item -LiteralPath $file).Length / 1MB))
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue   # only a test copy of that program's memory
   } else { Warn "the freeze-and-dump step did not work on this PC (see the lines above). The tripwire will still cut the network and stop the program." }
   if (Get-Process -Id $np.Id -ErrorAction SilentlyContinue) { try { Stop-Process -Id $np.Id -Force } catch {} }
   Remove-Item -LiteralPath $tw -Force -ErrorAction SilentlyContinue
@@ -273,11 +320,7 @@ if ($Action -eq 'freeze-test') {
 # ---------------------------------------------------------------------------------------------------------
 if ($Action -eq 'reconnect') {
   Say "`n[guardian] Turning the network back on"
-  $list = Join-Path $Home2 'cut-adapters.txt'
-  $names = @(); if (Test-Path -LiteralPath $list) { $names = @(Get-Content -LiteralPath $list | Where-Object { $_ }) }
-  if (-not $names) { Say "  Guardian did not cut the network, so nothing to turn back on." }
-  foreach ($n in $names) { try { Enable-NetAdapter -Name $n -Confirm:$false; Fixed "network adapter '$n' switched back on" } catch { Say "  could not switch '$n' back on: do it in Settings > Network & internet." } }
-  Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue
+  Undo-Alarm
   if (Test-Path -LiteralPath (Join-Path $Home2 'tripwire.ps1')) {
     Remove-Item -LiteralPath (Join-Path $Home2 'tripped') -Force -ErrorAction SilentlyContinue
     $b = Place-Baits
@@ -291,6 +334,8 @@ if ($Action -eq 'reconnect') {
 if ($Action -eq 'uninstall') {
   Say "`n[guardian] Removing Guardian"
   foreach ($t in $Task, 'RepairStick Alert') { try { Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction Stop } catch {} }
+  if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Warn "Windows would not remove the tripwire's schedule, so Guardian was left in place. Restart the PC and try again."; return }
+  Undo-Alarm
   # bait files are Guardian's own (fixed name), never anyone's documents
   $baitList = Join-Path $Home2 'bait.txt'
   if (Test-Path -LiteralPath $baitList) {
@@ -308,11 +353,12 @@ if ($Action -eq 'uninstall') {
       $keep = @($before.AsrIds)
       $drop = @($ASR.Keys | Where-Object { $_ -notin $keep })
       if ($drop) { try { Remove-MpPreference -AttackSurfaceReductionRules_Ids $drop } catch { $ok = $false } }
-    } else {
-      try { Set-MpPreference -EnableControlledFolderAccess Disabled -PUAProtection Disabled } catch { $ok = $false }
-      try { Remove-MpPreference -AttackSurfaceReductionRules_Ids @($ASR.Keys) } catch { $ok = $false }
+      for ($i = 0; $i -lt $keep.Count; $i++) {   # rules that were already set go back to what they were (off, audit or block)
+        if ($keep[$i] -in $ASR.Keys -and $before.AsrActs) { try { Add-MpPreference -AttackSurfaceReductionRules_Ids $keep[$i] -AttackSurfaceReductionRules_Actions @($before.AsrActs)[$i] } catch { $ok = $false } }
+      }
     }
-    if ($ok) { Say "  Defender settings put back as they were before Guardian" } else { Say "  Some Defender settings could not be put back (Tamper Protection may block it). Check Windows Security." }
+    if (-not $before) { Say "  No record of Defender's earlier settings was found, so they were left as they are. Check Windows Security if you want to change them." }
+    elseif ($ok) { Say "  Defender settings put back as they were before Guardian" } else { Say "  Some Defender settings could not be put back (Tamper Protection may block it). Check Windows Security." }
   }
   # keep any alarm log and saved memory: move them aside instead of deleting
   $evidence = @(Get-ChildItem -LiteralPath $Home2 -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'alerts.log', 'memory' })
@@ -341,7 +387,7 @@ try {
   $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
   $who = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
   Register-ScheduledTask -TaskName $Task -Action $act -Trigger $trg -Settings $set -Principal $who -Force | Out-Null
-  Fixed "tripwire on: $($b.Count) hidden bait files, checked every minute. If they're encrypted: the program doing it is frozen, its memory saved to the stick, the network cut and a warning shown."
+  Fixed "tripwire on: $($b.Count) hidden bait files, checked every minute. If they're encrypted: the program most likely doing it is frozen, its memory saved to the stick, the network cut and a warning shown."
 } catch { Warn "the tripwire could not be scheduled on this PC (Task Scheduler refused). The rest of Guardian still works." }
 
 Say "`n[guardian] Hardening Microsoft Defender"
@@ -354,6 +400,7 @@ if (-not (Defender-On)) {
       $pref = Get-MpPreference; $o = [ordered]@{}
       foreach ($k in $MpKeys) { $o[$k] = $pref.$k }
       $o['AsrIds'] = @($pref.AttackSurfaceReductionRules_Ids | Where-Object { $_ })
+      $o['AsrActs'] = @($pref.AttackSurfaceReductionRules_Actions | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
       (New-Object psobject -Property $o) | ConvertTo-Json | Set-Content -LiteralPath $bj -Encoding UTF8
     } catch {}
   }
@@ -366,9 +413,11 @@ if (-not (Defender-On)) {
     'real-time protection'    = { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false }
     "$($ASR.Count) attack rules" = { Add-MpPreference -AttackSurfaceReductionRules_Ids @($ASR.Keys) -AttackSurfaceReductionRules_Actions @($ASR.Values) }
   }
+  if (-not (Test-Path -LiteralPath $bj)) { Warn "Defender's current settings could not be saved, so they were not changed (there would be no way back)."; $steps.Clear() }
   foreach ($k in $steps.Keys) { try { & $steps[$k]; $on += $k } catch { $off += $k } }
   if ($on) { Fixed ("switched on: " + ($on -join ', ')) }
   if ($off) { Say ("  could not switch on: " + ($off -join ', ') + " (this Windows edition or a company policy doesn't allow it)") }
+  if ('ransomware shield' -in $on) { Say "  If a program you trust can't save files any more, allow it in Windows Security > Virus & threat protection > Ransomware protection." }
   Say "  Tamper Protection can only be turned on by you: Windows Security > Virus & threat protection > Manage settings."
 }
 
@@ -378,6 +427,7 @@ $sz = Join-Path $Stick 'Tools\Windows\7zr.exe'
 try { New-Item -ItemType Directory -Force -Path $vault | Out-Null } catch { $vault = $null }
 if (-not $vault) { Say "  The stick can't be written to (full or read-only), so the Vault was skipped." }
 elseif (-not (Test-Path -LiteralPath $sz)) { Say "  7zr.exe is missing from the stick (run build.sh), so only the bait copies are in the Vault." }
+elseif (Test-Path -LiteralPath (Join-Path $vault 'originals.7z')) { Say "  sample files from an earlier install are already there and were left as they are (newer ones could be damaged copies)" }
 else {
   $types = '*.docx', '*.xlsx', '*.pdf', '*.jpg', '*.png', '*.txt', '*.pptx', '*.zip'
   $where = @('Documents', 'Desktop', 'Pictures' | ForEach-Object { Join-Path $env:USERPROFILE $_ } | Where-Object { Test-Path -LiteralPath $_ })

@@ -13,7 +13,7 @@ cp -p /etc/environment /root/environment.before-apps-test
 id $TU >/dev/null 2>&1 || useradd -m -s /bin/bash $TU
 python3 -I "$APPS/tests/make_samples.py" "$TH" --clean && chown -R $TU:$TU "$TH"
 mkdir -p /etc/opt/chrome/policies/managed
-echo '{"ExtensionInstallForcelist": ["abcdefghijklmnopabcdefghijklmnop;https://x.test/u.xml"], "HomepageLocation": "http://search.hijack-sample.test/"}' >/etc/opt/chrome/policies/managed/zz-sample.json
+echo '{"ExtensionInstallForcelist": ["abcdefghijklmnopabcdefghijklmnop;https://x.test/u.xml"], "HomepageLocation": "http://search.searchmarquis.test/"}' >/etc/opt/chrome/policies/managed/zz-sample.json
 echo 'http_proxy="http://127.0.0.1:3999/"' >>/etc/environment
 lpadmin -x unbrick-test 2>/dev/null; lpadmin -p unbrick-test -E -v socket://127.0.0.1:9 -m raw 2>/dev/null
 echo "test page" | lp -d unbrick-test >/dev/null; sleep 4; cupsdisable unbrick-test

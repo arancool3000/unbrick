@@ -2,7 +2,7 @@
 
 keywords: file history windows backup restore previous version backup failed
 os: Windows
-tool: backups (Backups)
+tool: backups
 
 ## Symptoms
 - Backups stopped
@@ -17,7 +17,7 @@ tool: backups (Backups)
 3. Restore: right-click a file > Show more options > Restore previous versions.
 
 ## Unbrick tool
-Run: backups (Backups)
+- More tools > Backups
 
 ## When to stop and get a pro
 - Backup drive failing.

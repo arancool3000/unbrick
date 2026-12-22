@@ -7,9 +7,26 @@ Always works on a private copy (with its -wal/-journal files), never the origina
    own table again (using the database's own table list when it survived), and keep rows whose table can't
    be identified in a table called lost_and_found.
 """
-import os, shutil, sqlite3, struct
+import os, re, shutil, sqlite3, struct, time
 
-from bf_common import Outcome, Plain, find_tool, run, scratch_dir, rmtree_quiet, write_atomic, human
+from bf_common import Outcome, Plain, NeedsTool, find_tool, run, scratch_dir, rmtree_quiet, write_atomic, human
+
+
+CREATE = re.compile(r"\s*CREATE\s+(?:UNIQUE\s+|VIRTUAL\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)\b", re.I)
+
+
+def _make(con, sql):
+    """Run a CREATE statement found in the damaged file. Nothing else a hostile file holds (ATTACH, DROP...) is run:
+    it could reach other files."""
+    if not isinstance(sql, str) or not CREATE.match(sql):
+        raise sqlite3.DatabaseError("not a table description")
+    con.execute(sql)
+
+
+def _connect(path, seconds=1800):
+    con = sqlite3.connect(path); end = time.time() + seconds
+    con.set_progress_handler(lambda: time.time() > end, 200000)      # a trap in the file can't run for ever
+    return con
 
 
 def _work_copy(path, tmp):
@@ -29,12 +46,14 @@ def check(path):
     try:
         w = _work_copy(path, tmp)
         try:
-            con = sqlite3.connect(w)
+            con = _connect(w, 600)
             try:
                 r = con.execute("PRAGMA quick_check").fetchall()
             finally:
                 con.close()
         except sqlite3.DatabaseError as e:
+            if "interrupted" in str(e).lower():
+                raise NeedsTool("checking this big database took too long")
             return ["the database can't be opened (%s)" % _plain_db(e)]
         if not r or r[0][0] != "ok":
             return ["the database reports %d damaged spot%s" % (len(r), "" if len(r) == 1 else "s")]
@@ -277,7 +296,7 @@ def _insert_raw(con, table, rows):
 
 def _sql_copy(work, out):
     """Copy what SQLite itself can read. Returns (schema rows, {table: rows copied}, {table: had errors})."""
-    con = sqlite3.connect(out)
+    con = _connect(out)
     con.execute("ATTACH DATABASE ? AS old", (work,))
     schema = con.execute("SELECT type, name, tbl_name, rootpage, sql FROM old.sqlite_master").fetchall()
     copied = {}; errors = {}
@@ -285,8 +304,10 @@ def _sql_copy(work, out):
         if typ != "table" or not sql or name.startswith("sqlite_"):
             continue
         try:
-            con.execute(sql)
+            _make(con, sql)
         except sqlite3.DatabaseError:
+            if not con.execute("SELECT 1 FROM main.sqlite_master WHERE name = ?", (name,)).fetchone():
+                errors[name] = True      # (a search table's helper tables are already there: made with it)
             continue
         qn = '"%s"' % name.replace('"', '""')
         try:
@@ -300,7 +321,7 @@ def _sql_copy(work, out):
         # row by row, stepping over damaged spots
         n = 0; last = -(1 << 63); step = 1; fails = 0
         ncols = len(_cols(con, name)[0])
-        while fails < 200:
+        while fails < 200 and last < (1 << 63) - 1:
             try:
                 rows = con.execute("SELECT rowid, * FROM old.%s WHERE rowid > ? ORDER BY rowid LIMIT 200" % qn,
                                    (last,)).fetchall()
@@ -320,12 +341,6 @@ def _sql_copy(work, out):
                 last = r[0]
         con.commit()
         copied[name] = n
-    for typ, name, tbl, root, sql in schema:
-        if typ in ("index", "view", "trigger") and sql:
-            try:
-                con.execute(sql)
-            except sqlite3.DatabaseError:
-                pass
     con.commit()
     con.execute("DETACH DATABASE old")
     con.close()
@@ -366,11 +381,15 @@ def repair(path, name_for, note=None):
         how = None
         cli = find_tool(["sqlite3"])
         if cli:
-            rc, sql, err = run([cli, work, ".recover"], timeout=3600)
+            # -safe: text inside a hostile database can't make the tool run commands or open other files
+            rc, sql, err = run([cli, "-safe", work, ".recover"], timeout=3600)
             if rc == 0 and sql.strip():
-                rc2, _, _ = run([cli, new], stdin_data=sql, timeout=3600)
-                if rc2 is not None and os.path.exists(new):
-                    how = "sqlite3 .recover"
+                rc2, _, _ = run([cli, "-safe", new], stdin_data=sql, timeout=3600)
+                try:
+                    if rc2 is not None and os.path.exists(new) and sum(_count_rows(new).values()):
+                        how = "sqlite3 .recover"       # (nothing in it: use our own way below)
+                except sqlite3.DatabaseError:
+                    pass
         if how is None:
             if os.path.exists(new):
                 os.remove(new)           # our own scratch file
@@ -381,7 +400,7 @@ def repair(path, name_for, note=None):
                 schema, copied, errors = [], {}, {"*": True}
                 if os.path.exists(new):
                     os.remove(new)
-            con = sqlite3.connect(new)
+            con = _connect(new)
             try:
                 have = set(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'"))
                 if not schema:
@@ -389,7 +408,7 @@ def repair(path, name_for, note=None):
                     for typ, name, tbl, root, sql in rr["schema"]:
                         if typ == "table" and sql and not name.startswith("sqlite_") and name not in have:
                             try:
-                                con.execute(sql); have.add(name)
+                                _make(con, sql); have.add(name)
                             except sqlite3.DatabaseError:
                                 pass
                 for name, rows in rr["tables"].items():
@@ -402,15 +421,17 @@ def repair(path, name_for, note=None):
                     for no, rowid, v in rr["lost"]:
                         con.execute("INSERT INTO lost_and_found VALUES (%s)" % ", ".join("?" * (width + 2)),
                                     [no, rowid] + list(v) + [None] * (width - len(v)))
-                if not schema:
-                    for typ, name, tbl, root, sql in rr["schema"]:
-                        if typ in ("index", "view", "trigger") and sql:
-                            try: con.execute(sql)
-                            except sqlite3.DatabaseError: pass
+                # last, so the database's own triggers don't act on the rows being put back
+                for typ, name, tbl, root, sql in schema or rr["schema"]:
+                    if typ in ("index", "view", "trigger") and sql:
+                        try: _make(con, sql)
+                        except sqlite3.DatabaseError: pass
                 con.commit()
             finally:
                 con.close()
             how = "page scan" if (errors or not schema) else "copy"
+        # tables whose rows couldn't all be read and can't be found by the page scan either
+        short = [] if how == "sqlite3 .recover" else sorted(n for n in errors if n != "*" and n not in rr["tables"])
         counts = _count_rows(new)
         con = sqlite3.connect(new)
         ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -445,7 +466,11 @@ def repair(path, name_for, note=None):
             notes.append("%d damaged page%s could not be read; the rows stored there are lost"
                          % (rr["bad_pages"], "" if rr["bad_pages"] == 1 else "s"))
             frac = None if frac is None or frac >= 0.999 else frac
-        st = "repaired" if (frac is None or frac >= 0.999) and not lost and not rr.get("bad_pages") \
+        if short:
+            notes.append("some or all rows of %d table%s could not be read: %s" % (
+                len(short), "" if len(short) == 1 else "s", ", ".join(short[:10]) + (" and %d more" % (len(short) - 10) if len(short) > 10 else "")))
+            frac = None
+        st = "repaired" if (frac is None or frac >= 0.999) and not short and not lost and not rr.get("bad_pages") \
             and not rr.get("missing_pages") else "partial"
         return Outcome(st, msg + ".", frac, [out], notes)
     finally:

@@ -68,5 +68,5 @@ m.MODE = "scan"; check("doctor on fake Pico", m.doctor() == 0)
 os.environ["MCU_FAKE_USB"] = "[]"; os.environ["MCU_RP2_DIR"] = "/nonexistent"
 check("doctor with nothing plugged in", m.doctor() == 1)
 os.environ["MCU_FAKE_USB"] = '[["10c4","ea60","CP2102"]]'; os.environ["MCU_FAKE_PORTS"] = fake(esp_rom)[0]
-check("doctor finds ESP32 behind a CP210x", m.doctor() == 0)
+check("doctor finds ESP32 behind a CP210x", m.doctor(closer=True) == 0)
 shutil.rmtree(TMP); print("all passed" if not fails else f"{fails} failed"); sys.exit(1 if fails else 0)

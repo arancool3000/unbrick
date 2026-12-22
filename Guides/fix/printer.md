@@ -2,7 +2,7 @@
 
 keywords: printer won't print offline print queue stuck paper jam printing error printer not found scanner
 os: Both
-tool: printer (Printer)
+tool: paperprinter
 
 ## Symptoms
 - Printer shows Offline
@@ -22,7 +22,7 @@ tool: printer (Printer)
 5. Give the printer a fixed IP in the router if it keeps going offline.
 
 ## Unbrick tool
-Run: printer (Printer)
+- More tools > Printer doctor (paper)
 
 ## When to stop and get a pro
 - Hardware error codes on the printer's own screen.

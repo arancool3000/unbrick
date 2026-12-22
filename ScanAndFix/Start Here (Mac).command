@@ -19,4 +19,5 @@ fi
 # Unbrick's own window (with its logo in the Dock) needs pywebview; fetch it quietly for next time if it's missing
 python3 -c "import webview" 2>/dev/null || (python3 -m pip install --user -q pywebview >/dev/null 2>&1 &)
 echo "Repair Stick needs your password once, for disk checks and repairs."
-sudo -v && python3 gui.py
+sudo -v || { echo "Unbrick didn't open, and nothing was changed. It needs the password of an administrator of this Mac: open it again from an administrator's account."; exit 1; }
+python3 gui.py

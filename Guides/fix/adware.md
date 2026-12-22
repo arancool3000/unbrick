@@ -2,7 +2,7 @@
 
 keywords: pop ups popups pop-ups adware fake virus warning scareware ads everywhere notifications spam call this number tech support scam
 os: Both
-tool: shield (Shield), scamcheck
+tool: scamcheck, browser, shield
 
 ## Symptoms
 - Ads everywhere
@@ -19,7 +19,9 @@ tool: shield (Shield), scamcheck
 5. Mac: check System Settings > General > Login Items & Extensions.
 
 ## Unbrick tool
-Run: shield (Shield), scamcheck
+- More tools > Scam and spying check
+- More tools > Browser reset helper
+- More tools > Defender shield (Windows only)
 
 ## When to stop and get a pro
 - You gave a scammer remote access or payment details: disconnect from the internet, call your bank, change passwords from another device.

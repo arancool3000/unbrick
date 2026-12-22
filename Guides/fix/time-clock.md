@@ -2,7 +2,7 @@
 
 keywords: wrong time clock wrong date certificate error your connection is not private time zone
 os: Both
-tool: hardware
+tool: apps, network
 
 ## Symptoms
 - Clock wrong
@@ -17,7 +17,8 @@ tool: hardware
 3. Clock resets every boot on an old PC: the CMOS battery needs replacing.
 
 ## Unbrick tool
-Run: hardware
+- More tools > Everyday fixes
+- More tools > Internet doctor
 
 ## When to stop and get a pro
 - Repeated clock loss: replace the CMOS battery.

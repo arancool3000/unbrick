@@ -14,8 +14,10 @@ import os, sys, platform, shutil, time
 
 MODE = (os.environ.get("MODE") or "scan").lower()
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TINY = os.path.join(STICK, "unbrick", "tiny")
-GRUB = os.path.join(STICK, "EFI", "debian", "grub.cfg")
+# in the beginner layout everything is in "System files", but what a computer starts from stays at the top of the stick
+TOP = os.path.dirname(STICK) if os.path.basename(STICK).lower() == "system files" else STICK
+TINY = os.path.join(TOP, "unbrick", "tiny")
+GRUB = os.path.join(TOP, "EFI", "debian", "grub.cfg")
 BACKUP = GRUB + ".unbrick-tiny-backup"
 LOG = os.path.join(STICK, "Reports", "tinyos.log")
 MARK = "# unbrick-tiny: start entries for the tiny rescue system"
@@ -47,9 +49,14 @@ def kernel_ok(p, a):
     if a == "amd64": return h[:2] == b"MZ"                    # a PC kernel is also a UEFI program: starts with MZ
     return h[:2] == b"MZ" or h[0x38:0x3c] == b"ARM\x64"       # Arm: UEFI-startable, or the plain Arm64 image
 
+def put(data, dst):
+    """Write beside, then swap in: a stick pulled out half-way still has a whole start menu."""
+    with open(dst + ".new", "wb") as f: f.write(data); f.flush(); os.fsync(f.fileno())
+    os.replace(dst + ".new", dst)
+
 def undo():
     if not os.path.exists(BACKUP): say("Nothing to undo: the start menu was not changed by this tool."); return 0
-    shutil.copy2(BACKUP, GRUB); os.remove(BACKUP); log("undo: restored grub.cfg")
+    put(open(BACKUP, "rb").read(), GRUB); os.remove(BACKUP); log("undo: restored grub.cfg")
     say("Done: the stick's start menu is back exactly as it was."); return 0
 
 def main():
@@ -95,8 +102,8 @@ def main():
         say("  NOT YET: the start menu does not offer it. Press Fix to add it (the menu is saved first; Undo puts it back).")
         return 0
     try:
-        if not os.path.exists(BACKUP): shutil.copy2(GRUB, BACKUP)
-        with open(GRUB, "a", encoding="utf-8") as f: f.write(("\n" if not cfg.endswith("\n") else "") + BLOCK)
+        old = open(GRUB, "rb").read(); put(old, BACKUP)
+        put(old + (("\n" if not cfg.endswith("\n") else "") + BLOCK).encode(), GRUB)
         log("added tiny entries to grub.cfg (backup: grub.cfg.unbrick-tiny-backup)")
     except OSError as e:
         log(f"write grub.cfg: {e}"); say("  Could not change the start menu (the stick may be locked or read-only). Nothing was changed.")

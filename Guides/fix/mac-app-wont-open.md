@@ -2,7 +2,7 @@
 
 keywords: app won't open mac can't be opened damaged unidentified developer gatekeeper could not verify
 os: Mac
-tool: apps, scamcheck
+tool: scamcheck
 
 ## Symptoms
 - 'App is damaged and can't be opened'
@@ -17,7 +17,7 @@ tool: apps, scamcheck
 3. Update the app for the current macOS.
 
 ## Unbrick tool
-Run: apps, scamcheck
+- More tools > Scam and spying check
 
 ## When to stop and get a pro
 - The source of the app is unknown: don't open it.

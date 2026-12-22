@@ -496,7 +496,7 @@ def build_report(stick, report):
 def cmd_share(stick, report, show=False):
     cfg = settings(stick)
     if not show and cfg.get("share") is not True:
-        say("Sharing with the community is off, so nothing was sent. Turn on \"Share\" in Settings to help other sticks.")
+        say("Sharing with the community is off, so nothing was sent. To help other sticks, put \"share\": true in settings.json on the stick.")
         return 0
     payload, raw = build_report(stick, report)
     if show:
@@ -635,7 +635,7 @@ def cmd_pull(stick):
 def cmd_fixes(stick, report):
     cfg = settings(stick)
     if cfg.get("share") is not True:
-        say("Community fixes need \"Share\" turned on in Settings (the problem words are sent to look them up).")
+        say("Community fixes need \"share\": true in settings.json on the stick (the problem words are sent to look them up).")
         return 0
     url = server_url(cfg)
     if not url:

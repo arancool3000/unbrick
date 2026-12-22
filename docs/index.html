@@ -107,7 +107,7 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
 <main>
 <div class="hero">
   <h1>Computer won't start? Fix it with your phone and a USB stick.</h1>
-  <p class="lead">Download Unbrick on your phone, copy it onto any USB stick, and start the broken computer from it. It checks the disk, removes viruses and repairs Windows by itself. Free.</p>
+  <p class="lead">Download Unbrick on your phone, copy it onto any USB stick, and start the broken computer from it. It checks the disk, repairs what it safely can and tells you what to do next. Free, and still a work in progress.</p>
   <a class="dl" id="dl" href="https://github.com/arancool3000/unbrick/releases/latest/download/Unbrick-USB.zip" data-asset="Unbrick-USB.zip">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
     Download for your phone
@@ -144,8 +144,8 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
         <li>Touch and hold one item, then tap <strong>Select all</strong> (the list icon at the top).</li>
         <li>Tap <strong>&#8942;</strong> &gt; <strong>Copy to</strong>, choose the USB drive, then <strong>Copy here</strong>.</li></ol>
         <p>Samsung: My Files works the same way: <strong>All</strong>, then <strong>Copy</strong>, open USB storage, <strong>Copy here</strong>.</p></div></details>
-      <p class="check"><strong>Check:</strong> open the stick. You should see a folder called <strong>EFI</strong> at the top.<br>
-      Only see one folder called Unbrick-USB? That's fine too: open it, and <strong>move just the EFI folder</strong> to the top of the stick.<br>
+      <p class="check"><strong>Check:</strong> open the stick. You should see folders called <strong>EFI</strong>, <strong>unbrick</strong> and <strong>ScanAndFix</strong> at the top.<br>
+      Only see one folder called Unbrick-USB? Open it, select everything inside, and <strong>move it all</strong> to the top of the stick. EFI, unbrick and ScanAndFix must sit next to each other.<br>
       See <strong>Unbrick-USB.zip</strong> on the stick instead? That file is still zipped: go back to step 2 and copy what's inside the folder.<br>
       See a folder called <strong>EFI 2</strong>, or was asked to replace or skip files? The stick already had an EFI folder: <a href="#format">erase the stick</a> and copy again.</p></div>
     </li>
@@ -153,7 +153,8 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
       <svg viewBox="0 0 120 120" aria-hidden="true"><rect class="ill" x="14" y="22" width="78" height="52" rx="5"/><path class="ill" d="M6 84h94l-6-10H12z"/><path d="M44 36v14a9 9 0 0 0 18 0v-6" class="ill acc" stroke-width="4"/><path class="accf" d="M62 32l7 10H55z"/><rect class="ill acc" x="98" y="70" width="16" height="22" rx="3"/><path class="ill acc" d="M100 70v-6h12v6"/></svg>
       <div><h3><span class="num">4</span>Start the computer from the stick</h3>
       <p>Unplug the stick from your phone and plug it into the broken computer. Switch it on and <strong>tap the boot menu key straight away</strong>, then choose the USB stick. <a href="#boot">Which key?</a></p>
-      <p>Unbrick starts and checks the computer. Safe repairs happen by themselves; anything risky asks first.</p></div>
+      <p>Unbrick starts and checks the computer. It can't open a Windows disk locked with BitLocker, and it doesn't repair Macs this way.</p>
+      <p>If Windows still won't start, open <strong>More tools &gt; Boot doctor</strong>.</p></div>
     </li>
   </ol>
 </section>
@@ -169,7 +170,7 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
     <details name="brand"><summary>Acer</summary><div><p class="big"><kbd>F12</kbd></p><p>If nothing happens, the boot menu is switched off: press <kbd>F2</kbd> at start-up, find "F12 Boot Menu" on the Main page and set it to Enabled.</p></div></details>
     <details name="brand"><summary>MSI</summary><div><p class="big"><kbd>F11</kbd></p></div></details>
     <details name="brand"><summary>Microsoft Surface</summary><div><ol><li>Switch the Surface off.</li><li><strong>Hold the Volume Down button.</strong></li><li>Press and release the power button, and keep holding Volume Down until the logo appears.</li></ol></div></details>
-    <details name="brand"><summary>Mac (Intel)</summary><div><p class="big">Hold <kbd>Option</kbd> <span class="pill">&#8997; / Alt</span></p><p>Hold it from the start-up sound until disks appear, then choose <strong>EFI Boot</strong>.</p><p><strong>Macs from 2018 to 2020</strong> (with Apple's T2 chip) refuse USB sticks until you allow it once: hold <kbd>&#8984;</kbd>+<kbd>R</kbd> at start-up, choose Utilities &gt; <strong>Startup Security Utility</strong>, enter your Mac password, then choose <strong>No Security</strong> and <strong>Allow booting from external media</strong>.</p><p>Macs with Apple silicon (M1 and later) can't start from a USB stick: plug the stick in while the Mac is running instead.</p></div></details>
+    <details name="brand"><summary>Mac (Intel)</summary><div><p class="big">Hold <kbd>Option</kbd> <span class="pill">&#8997; / Alt</span></p><p>Hold it from the start-up sound until disks appear, then choose <strong>EFI Boot</strong>. The stick can check the Mac's disk but not repair macOS: for that, hold <kbd>&#8984;</kbd>+<kbd>R</kbd> instead.</p><p><strong>Macs from 2018 to 2020</strong> (with Apple's T2 chip) refuse USB sticks until you allow it once: hold <kbd>&#8984;</kbd>+<kbd>R</kbd> at start-up, choose Utilities &gt; <strong>Startup Security Utility</strong>, enter your Mac password, then choose <strong>No Security</strong> and <strong>Allow booting from external media</strong>. Set it back to Full Security afterwards.</p><p>Macs with Apple silicon (M1 and later) can't start from a USB stick: plug the stick in while the Mac is running instead.</p></div></details>
     <details name="brand"><summary>Something else</summary><div><p>Watch the first screen: it often says "Press F12 for boot menu" for a second. Otherwise try <kbd>F12</kbd>, <kbd>F11</kbd>, <kbd>F10</kbd>, <kbd>F9</kbd>, <kbd>F8</kbd> or <kbd>Esc</kbd>, one per try.</p></div></details>
   </div>
   <div class="card" style="margin-top:14px">
@@ -180,18 +181,19 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
   </div>
   <p class="check warnbox" style="margin-top:12px"><strong>The computer ignores the stick?</strong> Check the stick shows the <strong>EFI</strong> folder at the top and is <a href="#format">FAT32</a>, and try another USB port (on the computer itself, not a hub).</p>
   <details name="sb" id="secureboot"><summary>It says "Secure Boot", "security violation" or "did not authenticate"</summary><div>
-    <p>The computer's Secure Boot setting is refusing the stick. Some computers show nothing and just start as usual.</p>
+    <p>The stick is made to work with Secure Boot on, but some computers still refuse it, and some show nothing and just start as usual. If yours has a setting called <strong>Allow Microsoft 3rd party UEFI CA</strong>, turn that on first. If not:</p>
+    <p><strong>Find your BitLocker recovery key before you change anything:</strong> on your phone, go to <strong>aka.ms/myrecoverykey</strong> and sign in.</p>
     <ol><li>Switch the computer on and press its settings key (usually <kbd>F2</kbd>, <kbd>Del</kbd> or <kbd>F10</kbd>; HP: <kbd>Esc</kbd> then <kbd>F10</kbd>).</li>
     <li>Find <strong>Secure Boot</strong> (often under Boot or Security) and set it to <strong>Disabled</strong>. Save and exit (usually <kbd>F10</kbd>).</li>
     <li>Start from the stick and do the repair.</li>
     <li><strong>Before Windows starts again, switch Secure Boot back on.</strong></li></ol>
-    <p><strong>Important:</strong> if Windows starts while Secure Boot is off, it may ask for a <strong>BitLocker recovery key</strong>. Switching Secure Boot back on usually stops that. If it still asks, the key is in your Microsoft account: on your phone, go to <strong>aka.ms/myrecoverykey</strong> and sign in.</p></div></details>
+    <p><strong>Important:</strong> if Windows starts while Secure Boot is off, it may ask for a <strong>BitLocker recovery key</strong>. Switching Secure Boot back on usually stops that.</p></div></details>
 </section>
 
 <section aria-labelledby="still-h">
   <div class="still">
     <h2 id="still-h">PC still starts?</h2>
-    <p>Then you don't need to start from the stick. Plug it in and open <strong>Start Here</strong>:</p>
+    <p>Then you don't need to start from the stick. Plug it in and open Unbrick:</p>
     <ul><li><strong>Windows:</strong> open <strong>Unbrick.exe</strong> on the stick.</li>
     <li><strong>Mac:</strong> open <strong>Unbrick-Mac.zip</strong>, then the Unbrick app. The first time, right-click it &gt; Open (macOS 15 or later: System Settings &gt; Privacy &amp; Security &gt; Open Anyway).</li>
     <li><strong>Linux:</strong> ScanAndFix &gt; Start Here (Linux and Pi).sh</li></ul>
@@ -217,7 +219,7 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
     <li>Tap <strong>&#8942;</strong> &gt; <strong>Format</strong> (or Storage settings &gt; Format), and confirm.</li></ol>
     <p>Android makes sticks up to 32&nbsp;GB FAT32 but bigger ones exFAT, with no choice. For a 64&nbsp;GB or bigger stick, use a smaller one, or erase it on an iPhone or a computer.</p></div></details>
   <details name="fmt"><summary>What if it stays exFAT or NTFS?</summary><div>
-    <p>Everything still works inside a computer that starts: open Start Here. Only starting a dead computer needs FAT32. Phones can't open NTFS sticks at all, so an NTFS stick has to be erased first.</p></div></details>
+    <p>Everything still works inside a computer that starts. Only starting a dead computer needs FAT32. Phones can't open NTFS sticks at all, so an NTFS stick has to be erased first.</p></div></details>
 </section>
 
 <section id="connect" aria-labelledby="connect-h">
@@ -232,8 +234,9 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
 <section aria-labelledby="faq-h">
   <h2 id="faq-h">Questions</h2>
   <details name="faq"><summary>How much space does my phone need?</summary><div><p id="space">About twice the download: the zip and the unzipped folder. You can delete both from your phone once the stick is made.</p></div></details>
-  <details name="faq"><summary>What does it fix?</summary><div><p>Disk errors, damaged Windows system files, viruses, startup problems, and recently crashed apps. Safe fixes happen by themselves; anything risky asks first. It can't repair broken hardware.</p></div></details>
-  <details name="faq"><summary>Is it safe? Does it send my files anywhere?</summary><div><p>Unbrick is free and open source. Your files stay on your computer, and reports stay on the stick. Nothing is uploaded unless you choose to.</p></div></details>
+  <details name="faq"><summary>What does it fix?</summary><div><p>In a computer that still runs: disk errors, damaged Windows system files, viruses, slow start-up, internet and printer trouble, and more. It can't repair broken hardware, and it won't fix every problem.</p><p>In a computer that won't start: disk errors, and start-up files for Windows and Linux. Many Windows faults need Windows' own recovery screen.</p><p>The virus scanner needs its virus definitions first: on a computer with internet, open Unbrick and press Settings &gt; Check the stick &gt; Update.</p></div></details>
+  <details name="faq"><summary>Has it been tested?</summary><div><p>Partly. The repairs have been used on real Macs and tested on Linux in virtual machines. Starting a dead PC has been tested in an emulator (a pretend PC), and the Windows version has had less testing on real PCs. If your files matter, copy them off before repairing.</p></div></details>
+  <details name="faq"><summary>Is it safe? Does it send my files anywhere?</summary><div><p>Unbrick is free and open source. Your files stay on your computer, and reports stay on the stick. Your files aren't uploaded unless you choose to send something. It does use the internet to check for updates and test your connection: the app lists everything under Settings &gt; Privacy and trust.</p></div></details>
   <details name="faq"><summary>I have a working computer. Is there a bigger version?</summary><div><p>Yes: the full edition adds a Windows rescue desktop (Hiren's BootCD PE) and room for a Windows install image, and needs a computer to build. See <a href="https://github.com/arancool3000/unbrick#build-your-own-stick-full-edition">Build your own stick</a>.</p></div></details>
 </section>
 </main>

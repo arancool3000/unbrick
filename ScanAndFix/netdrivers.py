@@ -20,16 +20,20 @@ def base_id(h):
     return m.group(1) if m else None
 
 def devices():
-    """Network adapters plus driverless devices: [{id, name, cls, code, hw: [...]}]."""
+    """Network adapters plus driverless devices: [{id, name, cls, code, hw: [...]}]. None if Windows couldn't be asked."""
     if FAKE: return json.load(open(FAKE))
     o = ps("Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq 'Net' -or $_.ConfigManagerErrorCode -ne 0 -or -not $_.Class } | "
            "Where-Object { $_.InstanceId -match '^(PCI|USB)\\\\' } | ForEach-Object { "
            "$h = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction SilentlyContinue).Data; "
            "[pscustomobject]@{id=$_.InstanceId; name=$_.FriendlyName; cls=$_.Class; code=[int]$_.ConfigManagerErrorCode; hw=@($h)} } "
-           "| ConvertTo-Json -Depth 3 -Compress", 120)
+           "| ConvertTo-Json -Depth 3 -Compress; if (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue) { 'DONE' }", 120)
+    if "DONE" not in (o or ""): return None
+    o = o.replace("DONE", "").strip()
     try: d = json.loads(o or "[]")
-    except ValueError: return []
-    return d if isinstance(d, list) else [d]
+    except ValueError: return None
+    d = d if isinstance(d, list) else [d]
+    for x in d: x["hw"] = [h for h in x.get("hw") or [] if h]   # Windows lists nothing for some devices
+    return d
 
 def load_index():
     try: return json.load(open(os.path.join(PACK, "index.json"))).get("ids", {})
@@ -96,18 +100,23 @@ def main():
         "IDs each driver fits, so we install only an exact match, with no internet.")
     unpack_cabs(); idx = load_index()
     if not idx: say(f"  The driver pack isn't on this stick yet ({PACK}). Prepare it on any computer with: python3 netdrivers-fetch.py")
-    devs = [d for d in devices() if is_net(d, idx)]
+    found = devices()
+    if found is None:
+        say("  Couldn't ask Windows which network chips this PC has (it needs Windows 8.1 or later), so nothing was checked."); tethering(); return 1
+    devs = [d for d in found if is_net(d, idx)]
+    if not devs and online(): say("  This PC is online, so its network driver works. Nothing to do here."); summary(); return 0
     if not devs:
         problem("Windows can't see any network chip at all", "If the PC has Wi-Fi, check it isn't switched off in the BIOS or with a key (F-key with an aerial). Otherwise use phone USB tethering below.")
         tethering(); summary(); return 1
-    broken = [d for d in devs if d.get("code")]
+    off = [d for d in devs if d.get("code") == 22]; broken = [d for d in devs if d.get("code") and d not in off]
+    for d in off: say(f"  Your {' ('.join(describe(d))}) is switched off in Device Manager. If you want it, right-click it there and choose Enable device.")
     for d in devs:
         if d.get("code"): continue
         kind, nm = describe(d); ok(f"Your {kind} is {nm}, and it has a working driver.")
     if not broken:
         say("  Network drivers are fine." + ("" if online() else " If there is still no internet, use 'Internet doctor' (router, Wi-Fi password, DNS)."))
         summary(); return 0
-    nothing = []
+    nothing = []; left = 0
     for d in broken:
         e = match(d, idx); kind, nm = describe(d, e)
         why = "has no driver" if d.get("code") == 28 else f"has a driver problem (code {d.get('code')})"
@@ -122,16 +131,18 @@ def main():
         except Exception as x: rc, out = -1, str(x)
         if rc in (0, 3010):
             time.sleep(8)
-            now = next((x for x in devices() if x.get("id") == d.get("id")), {})
+            now = next((x for x in devices() or [] if x.get("id") == d.get("id")), {})
             if now and not now.get("code"):
                 fixed(f"Installed driver {e['name']} {e.get('ver','')}. Your {kind} now works." + (" You're online." if online() else " Connect to your network now."))
-            else: say(f"  Installed {e['name']}, but Windows hasn't started it yet. Restart the PC and check again.")
+            else: left += 1; say(f"  Installed {e['name']}, but Windows hasn't started it yet. Restart the PC and check again.")
+        elif rc == 259:   # nothing on this PC took it
+            say(f"  This driver doesn't fit your exact chip, or Windows already has a newer one, so nothing changed."); nothing.append(d)
         else:
             say(f"  Windows refused this driver: {(out or '').strip()[-300:]}"); nothing.append(d)
     if nothing or not idx:
         tethering()
         if not idx or nothing: say("  Or on another computer, download the driver from the PC maker's support page (search the model and 'drivers'), copy the folder to the stick's Tools\\netdrivers, and press Fix again.")
-    summary(); return 1 if broken and not wants_fix() else 0
+    summary(); return 1 if nothing or left or broken and not wants_fix() else 0
 
 if __name__ == "__main__":
     raise SystemExit(main())

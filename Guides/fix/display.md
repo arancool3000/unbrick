@@ -2,7 +2,7 @@
 
 keywords: black screen display flickering monitor not detected no signal external monitor hdmi resolution blurry screen
 os: Both
-tool: drivers, hardware
+tool: display, projector
 
 ## Symptoms
 - Black screen but the computer is on
@@ -21,7 +21,8 @@ tool: drivers, hardware
 5. Set the recommended resolution and refresh rate.
 
 ## Unbrick tool
-Run: drivers, hardware
+- More tools > Display doctor
+- More tools > Projector and No signal doctor
 
 ## When to stop and get a pro
 - Lines or blotches on the built-in screen: panel or cable fault.

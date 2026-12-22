@@ -91,6 +91,7 @@ def download(url, dest, magic=None, min_size=0):
     if os.path.isfile(dest) and total and os.path.getsize(dest) == total:
         say(f"  Already downloaded: {dest}"); return dest
     part = dest + ".part"; have = os.path.getsize(part) if os.path.isfile(part) else 0
+    if total and have >= total: have = 0   # left over from another version: start again
     hdr = {"User-Agent": UA}
     if have: hdr["Range"] = f"bytes={have}-"
     say(f"  Downloading {hsize(total)} from {url.split('/')[2]} (the maker's own server)...")
@@ -165,12 +166,14 @@ def list_drives(wait=25):
 def _list_drives():
     """External removable drives: [{mount, name, size, fs, whole}]. Internal disks and the Unbrick drive are left out."""
     out, me = [], _stick_mount()
+    never = set()   # whole disks never offered: a stick often has several partitions, and formatting erases them all
     if OS == "Darwin":
         for n in (os.listdir("/Volumes") if os.path.isdir("/Volumes") else []):
             m = os.path.join("/Volumes", n)
             rc, o = run(["diskutil", "info", "-plist", m], 20)
             try: i = plistlib.loads(o.encode())
             except Exception: continue
+            if os.path.realpath(m) == me: never.add("/dev/" + (i.get("ParentWholeDisk") or ""))
             if i.get("Internal", True) or not (i.get("Removable") or i.get("RemovableMedia") or i.get("Ejectable")): continue
             out.append(dict(mount=m, name=n, size=int(i.get("TotalSize") or 0), fs={"msdos": "vfat"}.get(i.get("FilesystemType", ""), i.get("FilesystemType", "")),
                             whole="/dev/" + (i.get("ParentWholeDisk") or "")))
@@ -178,12 +181,14 @@ def _list_drives():
         rc, o = run(["lsblk", "-J", "-b", "-o", "NAME,PKNAME,MOUNTPOINT,LABEL,SIZE,FSTYPE,RM,TRAN,TYPE"], 20)
         try: devs = json.loads(o).get("blockdevices", [])
         except Exception: devs = []
-        def walk(ds, parent=None):
+        def walk(ds, top=None):
             for d in ds:
-                yield d, parent
-                yield from walk(d.get("children") or [], d)
+                yield d, top
+                yield from walk(d.get("children") or [], top or d)
         for d, par in walk(devs):
             top = par or d
+            m = d.get("mountpoint") or ""
+            if m and (os.path.realpath(m) == me or m in ("/", "/usr", "/home", "/boot", "/boot/efi", "/boot/firmware", "/cdrom", "/run/live/medium")): never.add("/dev/" + top["name"])
             if d.get("type") != "part" or not d.get("mountpoint"): continue
             if not (str(top.get("rm")) in ("1", "True", "true") or top.get("tran") == "usb"): continue
             out.append(dict(mount=d["mountpoint"], name=d.get("label") or d["name"], size=int(d.get("size") or 0),
@@ -196,9 +201,12 @@ def _list_drives():
         try: j = json.loads(o or "[]"); j = j if isinstance(j, list) else [j]
         except Exception: j = []
         for d in j:
+            if os.path.realpath(d["mount"]) == me: never.add(str(d["whole"]))
             out.append(dict(mount=d["mount"], name=d.get("name") or d["mount"], size=int(d.get("size") or 0),
                             fs={"fat32": "vfat"}.get((d.get("fs") or "").lower(), (d.get("fs") or "").lower()), whole=str(d["whole"])))
-    return [d for d in out if os.path.realpath(d["mount"]) != me and not os.path.realpath(me).startswith(os.path.realpath(d["mount"]) + os.sep)
+    for d in out:   # any Unbrick stick, whatever it's called
+        if any(os.path.isfile(os.path.join(d["mount"], *f)) for f in (("ScanAndFix", "selfcheck.py"), ("System files", "ScanAndFix", "selfcheck.py"), ("Unbrick-USB", "ScanAndFix", "selfcheck.py"), ("unbrick", "unbrick-stick.txt"))): never.add(d["whole"])
+    return [d for d in out if d["whole"] not in never and os.path.realpath(d["mount"]) != me and not os.path.realpath(me).startswith(os.path.realpath(d["mount"]) + os.sep)
             and d["mount"] not in ("/", "C:\\")]
 
 
@@ -231,7 +239,9 @@ def format_drive(d, fs, confirm):
     if OS == "Darwin":
         if fs == "ntfs": raise Stop("A Mac can't make NTFS sticks. Format it on a Windows PC (right-click the drive > Format > NTFS), then run Prepare again.")
         rc, _ = run(["diskutil", "eraseDisk", {"vfat": "FAT32", "exfat": "ExFAT"}[fs], label, "MBRFormat", whole], 600)
-        mnt = f"/Volumes/{label}"
+        _, o = run(["diskutil", "info", "-plist", whole + "s1"], 30)   # ask where it went: another drive may already be called UNBRICK
+        try: mnt = plistlib.loads(o.encode()).get("MountPoint") or ""
+        except Exception: mnt = ""
     elif OS == "Windows":
         f = {"vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS"}[fs]
         rc, o = run(["powershell", "-NoProfile", "-Command",
@@ -244,11 +254,18 @@ def format_drive(d, fs, confirm):
         if os.geteuid() != 0: raise Stop("Formatting on Linux needs Unbrick started with sudo. Nothing was erased.")
         mk = {"vfat": ["mkfs.vfat", "-F", "32", "-n", label], "exfat": ["mkfs.exfat", "-L", label], "ntfs": ["mkfs.ntfs", "-f", "-L", label]}[fs]
         if not shutil.which(mk[0]): raise Stop(f"This computer is missing {mk[0]}, needed to make {FSNAME[fs]}. Nothing was erased.")
-        run(["umount", d["mount"]]); run(["parted", "-s", whole, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], 120)
+        run(["umount", d["mount"]])
+        if os.path.ismount(d["mount"]): raise Stop("The stick is in use, so nothing was erased. Close any window or program using it and try again.")
+        if run(["parted", "-s", whole, "mklabel", "msdos", "mkpart", "primary", "1MiB", "100%"], 120)[0]: raise Stop("The stick couldn't be prepared (it may be in use, locked or failing). Unplug and replug it and try again.")
         run(["partprobe", whole]); run(["udevadm", "settle"]); time.sleep(1)
         part = whole + ("p1" if whole[-1].isdigit() else "1")
         run(["sfdisk", "--part-type", whole, "1", {"vfat": "c", "exfat": "7", "ntfs": "7"}[fs]])
-        rc, _ = run(mk + [part], 600); mnt = d["mount"]; os.makedirs(mnt, exist_ok=True); run(["mount", part, mnt])
+        rc, _ = run(mk + [part], 600); mnt = d["mount"]
+        if not rc:
+            os.makedirs(mnt, exist_ok=True); run(["mount", part, mnt])
+            # without this check the files would go into an empty folder on this computer
+            if os.path.realpath(run(["findmnt", "-n", "-o", "SOURCE", "--mountpoint", mnt])[1].strip() or "-") != os.path.realpath(part):
+                raise Stop("The stick was formatted but couldn't be opened, so nothing was copied. Unplug and replug it, then run this again without --format.")
     if rc or not mnt or not os.path.isdir(mnt): raise Stop("Formatting didn't finish. Unplug and replug the stick and try again.")
     fixed(f"formatted the stick as {FSNAME[fs]} (MBR)"); return mnt
 

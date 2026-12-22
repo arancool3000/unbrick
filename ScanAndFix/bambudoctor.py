@@ -68,22 +68,28 @@ def wiki_url(code, family="x1"): return f"https://wiki.bambulab.com/en/{WIKI_FAM
 # link printed with every code is the authority. AMS codes repeat per unit and slot: 0700_<unit>..._<slot> below are
 # written for the first unit/slot and matched for any unit / slot by hms_lookup().
 HMS = {
-    "0300_0100_0001_0001": ("The heatbed temperature is too high (over its limit).",
-        "Turn the printer off, let it cool. Check the heatbed cable plug at the bed and on the main/AC board. If it happens again the AC board or heatbed sensor needs replacing (Bambu support)."),
-    "0300_0100_0001_0002": ("The heatbed temperature sensor reads wrong (it may be shorted).",
-        "Check the bed cable for crushed or pinched wires where it bends; reseat the connector. A shorted sensor means a new heatbed or cable."),
+    "0300_0100_0001_0001": ("The heatbed temperature is abnormal; the heater may have a short circuit.",
+        "Don't use the printer. Check the heatbed cable for damage; if it comes back the heatbed or AC board needs replacing (Bambu support)."),
+    "0300_0100_0001_0002": ("The heatbed temperature is abnormal; the heater may have an open circuit, or its thermal switch may be open.",
+        "Let it cool, then check the heatbed cable plugs and look for a broken wire. If it stays, contact Bambu support."),
+    "0300_0100_0001_0003": ("The heatbed is over temperature.",
+        "Turn the printer off and let it cool. Don't leave it running until the cause is found; if it comes back, contact Bambu support."),
+    "0300_0100_0001_0005": ("A heatbed temperature control fault: the heating module may be damaged.",
+        "Power off at once and leave it off. Bambu says to replace the AC board, following its wiki page."),
     "0300_0100_0001_0006": ("The heatbed temperature is abnormal; the sensor may have a short circuit.",
         "Power off, reseat the heatbed cable at both ends, look for damage. If it persists Bambu advises replacing the AC board first, then the heatbed."),
     "0300_0100_0001_0007": ("The heatbed temperature is abnormal; the sensor may have an open circuit (bed shows 0 C).",
         "The bed's sensor is not connected: reseat the heatbed cable at the bed and the board, check for a broken wire. Then the heatbed or its cable needs replacing."),
-    "0300_0100_0001_000C": ("The heatbed did not heat up as expected (heating failed).",
-        "Check the bed cable and that the mains voltage switch/AC board is right for your country. Bambu advises replacing the AC board first if it keeps happening."),
+    "0300_0100_0001_000C": ("The heatbed has worked at full power for a long time; its temperature control may be faulty.",
+        "Turn it off and let it cool. If it happens again, stop using the printer and contact Bambu support."),
     "0300_0200_0001_0001": ("The nozzle temperature is abnormal: the heater may be short-circuited.",
         "Power off. Reseat the hotend heater cable at the toolhead board; replace the hotend heater (or whole hotend) if it repeats."),
     "0300_0200_0001_0002": ("The nozzle temperature is abnormal: the heater may be open-circuit.",
         "The heater is not connected or broken: reseat the hotend plug on the toolhead board; replace the heater/hotend if it stays."),
     "0300_0200_0001_0003": ("The nozzle temperature is abnormal: the heater is over temperature.",
         "Turn off and cool. Check the thermistor is fully pushed into the heater block; replace hotend if it keeps happening."),
+    "0300_0200_0001_0005": ("A nozzle temperature control fault: the heating module may be damaged.",
+        "Pull the plug at once, stop using the printer and contact Bambu support."),
     "0300_0200_0001_0006": ("The nozzle temperature is abnormal: the sensor may be short-circuited.",
         "Check the thermistor wires at the hotend for melted insulation; replace the thermistor / hotend."),
     "0300_0200_0001_0007": ("The nozzle temperature is abnormal: the sensor may be open-circuit.",
@@ -98,18 +104,20 @@ HMS = {
         "Power off, reseat the motor cable at the motor and the main board."),
     "0300_0D00_0001_0003": ("The build plate is not placed properly.",
         "Put the plate on so it sits flat against the rear pins; clean dust/filament from under it."),
-    "0300_0D00_0001_000B": ("The build plate may not be placed / the plate type does not match.",
-        "Check the plate is seated and that the plate chosen in the slicer is the one on the printer."),
-    "0300_1000_0002_0001": ("Possible nozzle clog / extrusion problem detected.",
-        "See 'Clogged nozzle' below: cold pull, or replace the hotend/nozzle."),
+    "0300_0D00_0001_000B": ("The Z axis motor seems to be stuck when moving.",
+        "Power off and look for anything caught on the Z sliders or Z belt wheels."),
+    "0300_1000_0002_0001": ("The resonance frequency of the X axis is low; the timing belt may be loose.",
+        "Check the X belt tension following Bambu's wiki page, then run calibration."),
     "0300_4000_0002_0001": ("Data transmission over the serial bus is abnormal.",
         "Usually a loose cable inside the printer: power off and reseat the toolhead cable; update firmware."),
-    "0500_0100_0003_0004": ("The microSD card is not inserted / not found.",
+    "0500_0100_0003_0004": ("The microSD card is full: videos and timelapses can't be recorded.",
+        "Copy off the timelapses you want, then delete old ones."),
+    "0500_0100_0003_0005": ("The microSD card is read-only: videos and timelapses can't be recorded.",
+        "Take the card out and check it on a computer. Cards often go read-only when they are wearing out: copy your files off, then replace it."),
+    "0500_0100_0003_0006": ("The microSD card isn't formatted in a way the printer can read.",
+        "Formatting erases the card. Copy off anything you want first, then format it in the printer (Settings > Storage > Format)."),
+    "0500_0100_0003_0007": ("No microSD card detected.",
         "Insert a microSD card (FAT32 or exFAT). See 'SD card' below."),
-    "0500_0100_0003_0005": ("The microSD card is abnormal or the file system is not supported.",
-        "Back up the card, then format it in the printer (Settings > Storage > Format) or as FAT32 (32 GB and under) / exFAT (bigger)."),
-    "0500_0100_0003_0006": ("The microSD card is read-only or full.",
-        "Free space (delete old timelapses) or replace the card; check the card's lock switch if using an adapter."),
     "0500_0200_0002_0001": ("Failed to connect to the internet / Bambu cloud.",
         "Check Wi-Fi (2.4 GHz only on most models), router, and that the printer is not in LAN-only mode if you expect cloud access."),
     "0500_0200_0002_0002": ("Failed to log in to the device (cloud).",
@@ -126,16 +134,14 @@ HMS = {
         "Open the AMS, unload the slot, remove the broken piece from the feeder/PTFE tube, trim the end square and reload."),
     "0700_2000_0002_0004": ("AMS slot: filament may be broken in the toolhead.",
         "A broken piece is pressing the toolhead filament sensor: unload, open the toolhead cover/extruder and pull the piece out."),
-    "0700_2000_0002_0005": ("AMS slot: failed to cut the filament (cutter stuck).",
-        "Check the cutter lever on the toolhead moves freely and springs back; clear filament debris."),
-    "0700_2000_0002_0007": ("AMS slot: failed to pull back filament from the toolhead.",
-        "See 'AMS feed / retraction failures' below: check for a blob or a bent filament end in the toolhead, a kinked PTFE tube, or a tangled spool."),
+    "0700_2000_0002_0005": ("AMS slot: filament has run out and the old filament didn't purge properly.",
+        "Check whether filament is stuck in the toolhead."),
+    "0700_2000_0002_0007": ("AMS slot: the feed-out sensor is disconnected (poor connector contact).",
+        "Power off, reseat the AMS cable and the feeder connectors."),
     "0700_2000_0002_0008": ("AMS slot: feed-in sensor not responding (poor connector contact).",
         "Power off, reseat the AMS cable and the feeder connectors; update firmware."),
     "0700_2000_0002_0009": ("AMS slot: failed to extrude; the extruder may be clogged or the filament too thin so the extruder slips.",
         "Do a cold pull / clean the extruder gears; check the filament diameter; see 'Clogged nozzle'."),
-    "0700_2000_0002_000A": ("AMS slot: failed to feed the filament into the toolhead.",
-        "Check the PTFE tube from AMS to toolhead isn't kinked or pulled out; cut the filament end square; check the spool turns freely."),
     "0700_2000_0002_0012": ("AMS slot: feeder motor overloaded, cannot turn the spool.",
         "The spool is tangled or stuck: unload, unwind/re-wind a few turns, check cardboard spools aren't rubbing (use spool adapter rings)."),
     "0700_6000_0002_0001": ("AMS slot is overloaded: filament tangled or spool stuck.",
@@ -144,20 +150,18 @@ HMS = {
         "Check the AMS for stuck filament; power-cycle; reseat the AMS cable."),
     "0700_0100_0002_0002": ("AMS assist motor overloaded: filament tangled or stuck.",
         "Untangle; check filament path; Retry."),
-    "0700_0500_0002_0001": ("AMS RFID tag reading failed.",
-        "Not serious: the spool can still be used; set the filament type by hand in the slicer/app."),
-    "0700_4500_0002_0001": ("AMS: filament in the buffer / filament path is blocked or cut.",
-        "Check the PTFE tubes and the 4-in-1 hub for a jammed piece."),
+    "0700_4500_0002_0001": ("The filament cutter sensor isn't working properly.",
+        "Power off and check the cutter sensor's plug in the toolhead."),
     "0C00_0100_0001_0001": ("The Micro Lidar camera is offline.",
         "Power off, reseat the lidar cable in the toolhead; clean the lidar window. Replace the lidar if it stays."),
     "0C00_0100_0001_0003": ("Micro Lidar: synchronisation problem / not working.", "Update firmware; power-cycle; reseat the cable."),
     "0C00_0100_0001_0004": ("Micro Lidar lens seems dirty.",
         "Wipe the lidar window gently with a lint-free cloth and a little isopropyl alcohol."),
-    "0C00_0100_0001_0005": ("Micro Lidar calibration data is lost / not calibrated.",
-        "Run the Lidar calibration (Settings > Calibration) with the calibration plate (the textured side marker)."),
+    "0C00_0100_0001_0005": ("Micro Lidar parameter is abnormal.",
+        "Contact Bambu support."),
     "0C00_0100_0001_000A": ("Micro Lidar LED may be broken.", "Contact Bambu support; print without first-layer inspection meanwhile."),
-    "0C00_0300_0002_0001": ("First-layer inspection: defects detected on the first layer.",
-        "See 'First layer / lidar' below: clean the plate, check plate type, re-run bed levelling."),
+    "0C00_0300_0002_0001": ("The first-layer check could not read this filament well (too little laser reflection).",
+        "The first-layer inspection may be wrong for this material; look at the first layer yourself."),
     "0C00_0300_0002_000C": ("The build plate marker (QR) was not detected.",
         "Make sure the plate is in place, the marker isn't covered or dirty, and the lidar window is clean."),
     "0C00_0300_0003_0008": ("Possible spaghetti (print came loose) detected.",
@@ -186,19 +190,23 @@ def hms_lookup(c):
                 return HMS[k] + ("the exact AMS unit and slot are named on the wiki page",)
     return None
 
+HEATER_SAFETY = ("SAFETY: switch off, pull the plug out of the wall and let it cool before you touch anything; on many models the bed runs on mains voltage. "
+                 "Don't leave the printer running alone until this is fixed.")
+
 def explain_hms(c, family="x1"):
     r = hms_lookup(c)
     if r:
         meaning, fix, where = r
         found(f"HMS {c}: {meaning}{' (' + where + ')' if where else ''}")
-        note(f"Official fix: {fix}")
+        note(f"What to do: {fix}")
     else:
         found(f"HMS {c}: not in Unbrick's table; it concerns {MODULES.get(c[:4], 'an unknown part')}.")
+    if c.startswith(("0300_01", "0300_02")): note(HEATER_SAFETY)
     note(f"Bambu's page for this code: {wiki_url(c, family)}  (all codes: {HMS_HOME})")
 
 # print_error is a short form of the same codes: 0x0300400C -> 0300_400C
 PRINT_ERRORS = {
-    "0300_400C": "The print was cancelled.", "0500_4003": "Printing stopped because the nozzle temperature problem.",
+    "0300_400C": "The print was cancelled.", "0500_4003": "The print stopped because the printer couldn't read the file. Slice and send it again.",
     "0700_8010": "AMS assist motor overloaded.", "0700_8003": "AMS failed to pull back the filament.",
     "0700_8005": "AMS failed to feed the filament.", "0500_C010": "The microSD card failed to write / read.",
     "0300_8009": "Heatbed temperature malfunction.", "0500_4002": "Unsupported print file path or name.",
@@ -354,7 +362,7 @@ def get_status(ip, serial, code, seconds=10):
     for topic, msg in m.messages(seconds):
         if "print" in msg: merge(st, msg["print"])
         if "info" in msg and msg["info"].get("module"): info = msg["info"]
-        if st.get("command") == "push_status" and "gcode_state" in st and info: break
+        if "gcode_state" in st and "hms" in st and info: break
         if time.time() > end: break
     m.close()
     return st, info
@@ -369,16 +377,19 @@ def num(v):
 def fan_pct(v):
     v = num(v); return None if v is None else round(v / 15 * 100)   # Bambu reports fans as 0..15
 
-def check_heaters(st):
-    bad = 0
-    for name, cur, tgt, hi in (("Nozzle", "nozzle_temper", "nozzle_target_temper", 320), ("Bed", "bed_temper", "bed_target_temper", 120)):
+def check_heaters(st, family="x1"):
+    bad = 0; seen = 0
+    for name, cur, tgt, hi in (("Nozzle", "nozzle_temper", "nozzle_target_temper", 355 if family in ("h2", "h2s") else 325), ("Bed", "bed_temper", "bed_target_temper", 125)):
         c, t = num(st.get(cur)), num(st.get(tgt))
         if c is None: continue
-        note(f"{name}: {c:.0f} C (asked for {t or 0:.0f} C)")
+        seen += 1; note(f"{name}: {c:.0f} C (asked for {t or 0:.0f} C)")
         if c <= 1 and (t or 0) > 0: found(f"{name} reads {c:.0f} C while heating: the sensor is unplugged or broken (see the HMS codes)."); bad += 1
-        elif c > hi: found(f"{name} at {c:.0f} C is over its safe limit: turn the printer off."); bad += 1
+        elif c <= 1: warn(f"{name} reads {c:.0f} C with heating off. Unless the room is freezing, its sensor is probably unplugged or broken; don't start a print before checking.")
+        elif c > hi: found(f"{name} at {c:.0f} C is over its normal limit: switch the printer off at the wall and let it cool."); bad += 1
+        elif t and c - t > 15: warn(f"{name} is {c - t:.0f} C hotter than asked: it may be cooling down, or the heater is stuck on. If it keeps rising, switch off at the wall.")
         elif t and t > 0 and abs(c - t) > 15: warn(f"{name} is {abs(c - t):.0f} C away from its target: still heating, or a heater/cable problem if it stays there.")
-        elif not t and c > 60: warn(f"{name} is {c:.0f} C with heating off: still cooling, or a stuck heater if it keeps rising.")
+        elif not t and c > 60: warn(f"{name} is {c:.0f} C with heating off: still cooling, or a stuck heater: if it keeps rising, switch off at the wall.")
+    if not seen: warn("the printer didn't report its temperatures, so the heaters were not checked")
     ch = num(st.get("chamber_temper"))
     if ch is not None and ch > 0: note(f"Chamber: {ch:.0f} C" + (" (X1/P1S: over 45 C, open the door/lid for PLA)" if ch > 45 else ""))
     return bad
@@ -388,7 +399,7 @@ def check_job(st):
     note(f"State: {STATES.get(g, g)}" + (f", {st.get('mc_percent', 0)}% done, {st.get('mc_remaining_time', 0)} min left, layer {st.get('layer_num', '?')}/{st.get('total_layer_num', '?')}" if g in ("RUNNING", "PAUSE") else ""))
     if st.get("subtask_name"): note(f"Job: {st['subtask_name']}")
     fans = [(n, fan_pct(st.get(k))) for n, k in (("part cooling", "cooling_fan_speed"), ("aux", "big_fan1_speed"), ("chamber", "big_fan2_speed"), ("hotend", "heatbreak_fan_speed"))]
-    note("Fans: " + ", ".join(f"{n} {p}%" for n, p in fans if p is not None))
+    note("Fans: " + (", ".join(f"{n} {p}%" for n, p in fans if p is not None) or "not reported"))
     hb, nt = fan_pct(st.get("heatbreak_fan_speed")), num(st.get("nozzle_temper"))
     bad = 0
     if hb == 0 and nt and nt > 60: found("The hotend fan is stopped while the nozzle is hot: clean or replace it (heat creep causes clogs)."); bad += 1
@@ -400,22 +411,24 @@ def check_job(st):
     pe = st.get("print_error") or 0
     if pe:
         c = f"{pe >> 16 & 0xFFFF:04X}_{pe & 0xFFFF:04X}"
+        if c == "0300_400C": note("The last print was cancelled (not a fault)."); return bad
         found(f"Print error {c}: {PRINT_ERRORS.get(c, 'see Bambu wiki')}  ({HMS_HOME}, search {c})"); bad += 1
     return bad
 
-HUMID = {1: "dry (good)", 2: "fairly dry", 3: "getting damp", 4: "damp: change the desiccant", 5: "wet: dry the desiccant and filament"}
+# Bambu Studio's own code (AMSItem.cpp) shows under 20% humidity as level 5 and over 80% as level 1.
+HUMID = {5: "dry (good)", 4: "fairly dry", 3: "getting damp", 2: "damp: change the desiccant", 1: "wet: dry the desiccant and filament"}
 def check_ams(st):
     a = st.get("ams") or {}; units = a.get("ams") or []
     if not units: note("No AMS connected (or the printer didn't report one)."); return 0
     bad = 0; now = a.get("tray_now")
     for u in units:
-        uid = int(u.get("id", 0)); letter = "ABCD"[uid] if uid < 4 else str(uid)
-        h = int(num(u.get("humidity")) or 0)   # Bambu's 1 (dry) .. 5 (wet) level
+        uid = int(num(u.get("id")) or 0); letter = "ABCD"[uid] if uid < 4 else str(uid)
+        h = int(num(u.get("humidity")) or 0)   # Bambu's 5 (dry) .. 1 (wet) level
         raw = u.get("humidity_raw")
-        note(f"AMS {letter}: humidity level {h} = {HUMID.get(h, '?')}" + (f" ({raw}% RH)" if raw else "") + (f", {u['temp']} C" if u.get("temp") else ""))
-        if h >= 4: warn(f"AMS {letter} is damp: swap/dry the desiccant packs (or rechargeable desiccant) and dry wet filament (PLA 50 C, PETG 65 C, 6-8 h).")
+        note(f"AMS {letter}: " + (f"humidity level {h} = {HUMID[h]}" if h in HUMID else "humidity not reported") + (f" ({raw}% RH)" if raw else "") + (f", {u['temp']} C" if u.get("temp") else ""))
+        if h in (1, 2): warn(f"AMS {letter} is damp: swap/dry the desiccant packs (or rechargeable desiccant) and dry wet filament (PLA 50 C, PETG 65 C, 6-8 h).")
         for t in u.get("tray") or []:
-            tid = int(t.get("id", 0)); gid = uid * 4 + tid
+            tid = int(num(t.get("id")) or 0); gid = uid * 4 + tid
             if not t.get("tray_type"): note(f"   slot {tid + 1}: empty"); continue
             rem = num(t.get("remain")); col = (t.get("tray_color") or "")[:6]
             note(f"   slot {tid + 1}: {t.get('tray_sub_brands') or t['tray_type']} #{col}" + (f", {rem:.0f}% left" if rem is not None and rem >= 0 else "") + ("  <- loaded now" if str(gid) == str(now) else ""))
@@ -423,8 +436,9 @@ def check_ams(st):
     return bad
 
 def check_hms(st, family):
+    if "hms" not in st: warn("The printer didn't send its error list, so its errors were NOT checked. Run Check again."); return 0
     lst = st.get("hms") or []
-    if not lst: note("No HMS errors: the printer reports nothing wrong."); return 0
+    if not lst: note("No HMS errors reported by the printer."); return 0
     for e in lst: explain_hms(hms_code(int(e.get("attr", 0)), int(e.get("code", 0))), family)
     return len(lst)
 
@@ -432,13 +446,14 @@ def check_hms(st, family):
 FIXES = {
     "clog": ("Clogged nozzle", [
         "Signs: thin or no lines, clicking extruder, HMS 'failed to extrude'.",
-        "Unload filament, heat the nozzle to 250 C (Bambu Studio > Device > nozzle temperature).",
-        "Cold pull: push PLA in by hand, cool to 90 C, pull it out firmly; repeat until the tip comes out clean.",
+        "Unload filament, heat the nozzle to 250 C (Bambu Studio > Device > nozzle temperature). It burns: keep your fingers away and stay with it.",
+        "Cold pull: push PLA in by hand, cool to 90 C, pull it out firmly; repeat until the tip comes out clean. Set the heater back to 0 when done.",
         "Or poke the nozzle with Bambu's unclogging pin tool from the accessory box.",
         "Still blocked: swap the hotend (X1/P1: two clips; A1: quick-swap lever), see wiki.bambulab.com 'nozzle clog'."]),
     "heat": ("Heatbed / nozzle temperature anomalies", [
         "Reads 0 C or -1 C: sensor unplugged/broken. Reads very high at room temperature: sensor shorted.",
-        "Power off, reseat the cable (bed: under the plate cover; nozzle: toolhead board), look for pinched wires.",
+        HEATER_SAFETY,
+        "Then reseat the cable (bed: under the plate cover; nozzle: toolhead board), look for pinched wires.",
         "Bed problems: Bambu advises checking/replacing the AC board first. Nozzle: replace the hotend.",
         "The wiki page printed next to each HMS code has the exact steps and part numbers."]),
     "ams": ("AMS feed / retraction failures", [
@@ -453,8 +468,8 @@ FIXES = {
         "Wipe the lidar window (X1) with a lint-free cloth; run Calibration > Lidar / bed levelling.",
         "A1 / P1 have no lidar: run auto bed levelling and Z-offset calibration instead."]),
     "sd": ("microSD card not found / abnormal", [
-        "Use a real microSD card (not SDXC adapters) of 32 GB or more is fine; FAT32 (up to 32 GB) or exFAT (bigger).",
-        "Back up the card, then format it in the printer: Settings > Storage > Format (best), or on a computer:",
+        "Use a good microSD card; 32 GB or bigger is fine. FAT32 (up to 32 GB) or exFAT (bigger).",
+        "Formatting erases the card: copy your files off first. Then format it in the printer: Settings > Storage > Format (best), or on a computer:",
         "   Mac: Disk Utility > card > Erase > 'MS-DOS (FAT)' (<=32 GB) or 'ExFAT'.   Windows: right-click > Format > exFAT/FAT32.",
         "Timelapses fill the card: delete the timelapse folder contents (Unbrick's Fix measures it).",
         "If the card fails again after formatting, replace it (cards wear out from timelapses)."]),
@@ -489,7 +504,7 @@ def fs_type(path):
 def looks_like_bambu_card(p):
     try: names = set(os.listdir(p))
     except OSError: return False
-    return bool(names & {"timelapse", "model", "cache", "verify_job"}) or any(n.endswith((".3mf", ".gcode.3mf")) for n in names)
+    return bool(names & {"timelapse", "verify_job"}) or {"model", "cache"} <= names or any(n.endswith(".gcode.3mf") for n in names)
 
 def find_cards():
     roots = {"Darwin": ["/Volumes/*"], "Linux": ["/media/*/*", "/run/media/*/*", "/media/*"]}.get(OS, [f"{c}:\\" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"])
@@ -527,7 +542,13 @@ def check_card(card):
 # Bambu's offline firmware downloads (bambulab.com/en/support/firmware-download) are zip files named after the model
 # and version, e.g. "X1C_offline_firmware_01.08.02.00.zip" or "offline-ota-p1_v01.07.00.00-....zip"; inside is the
 # image the printer looks for. We only accept files whose name names a Bambu model and a 01.xx.xx.xx version.
-FW_NAME = re.compile(r"(?i)^(?=.*(x1e|x1c|x1|p1p|p1s|p1|a1[-_ ]?mini|a1|h2d|h2s|p2s|n1|n2s|c11|c12|c13|o1d))(?=.*\d{2}\.\d{2}\.\d{2}\.\d{2}).*\.(zip|bin|img)$")
+FW_NAME = re.compile(r"(?i)^(?=(?:.*[^a-z0-9])?(x1e|x1c|x1|p1p|p1s|p1|a1[-_ ]?mini|a1|h2d|h2s|p2s|n1|n2s|c11|c12|c13|o1d)(?![a-z0-9]))(?=.*\d{2}\.\d{2}\.\d{2}\.\d{2}).*\.(zip|bin|img)$")
+
+def fw_family(name):
+    """Which printer family a firmware file is for, from its name ('' if unclear)."""
+    m = FW_NAME.match(name); t = re.sub(r"[-_ ]", "", m.group(1).lower()) if m else ""
+    return {"x1e": "x1e", "x1c": "x1", "x1": "x1", "c13": "x1e", "p1p": "p1", "p1s": "p1", "p1": "p1", "c11": "p1", "c12": "p1", "a1mini": "a1mini", "n1": "a1mini",
+            "a1": "a1", "n2s": "a1", "h2d": "h2", "o1d": "h2", "h2s": "h2s", "p2s": "p2s"}.get(t, "")
 
 def find_firmware():
     dl = os.path.expanduser("~/Downloads")
@@ -539,9 +560,10 @@ def lay_out_firmware(f, card):
     if not os.path.isdir(card): raise Stop(f"Card {card} not found.")
     need = os.path.getsize(f) * 3
     if shutil.disk_usage(card).free < need: raise Stop("Not enough free space on the card for the firmware: delete old timelapses first.")
-    h = hashlib.sha256(open(f, "rb").read()).hexdigest()
+    with open(f, "rb") as fh: h = hashlib.sha256(fh.read()).hexdigest()
     note(f"{base}: SHA-256 {h}  (compare with the checksum on Bambu's download page if it shows one)")
     if base.lower().endswith(".zip"):
+        if not zipfile.is_zipfile(f): raise Stop("The zip is damaged or incomplete: download it again from Bambu's site.")
         with zipfile.ZipFile(f) as z:
             bad = z.testzip()
             if bad: raise Stop(f"The zip is damaged ({bad}): download it again from Bambu's site.")
@@ -549,10 +571,18 @@ def lay_out_firmware(f, card):
                 if n.startswith("/") or ".." in n.split("/") or n.endswith("/"): continue
                 if n.startswith("__MACOSX"): continue
                 dst = os.path.join(card, os.path.basename(n))
-                with z.open(n) as a, open(dst, "wb") as b: shutil.copyfileobj(a, b)
+                if os.path.exists(dst): os.replace(dst, dst + time.strftime(".before-%Y%m%d-%H%M%S"))     # never overwrite something on the card
+                with z.open(n) as a, open(dst, "wb") as b: shutil.copyfileobj(a, b); b.flush(); os.fsync(b.fileno())
+                with z.open(n) as a, open(dst, "rb") as b:
+                    if hashlib.sha256(a.read()).digest() != hashlib.sha256(b.read()).digest(): raise Stop("The copy on the card doesn't match: the card may be failing. Don't use it for the update.")
                 fixed(f"put {os.path.basename(n)} on the card's top folder")
     else:
-        shutil.copy2(f, os.path.join(card, base)); fixed(f"put {base} on the card's top folder")
+        dst = os.path.join(card, base)
+        if os.path.exists(dst): os.replace(dst, dst + time.strftime(".before-%Y%m%d-%H%M%S"))
+        shutil.copy2(f, dst)
+        with open(dst, "rb") as fh:
+            if hashlib.sha256(fh.read()).hexdigest() != h: raise Stop("The copy on the card doesn't match: the card may be failing. Don't use it for the update.")
+        fixed(f"put {base} on the card's top folder")
     log(f"firmware {base} sha256 {h} -> {card}")
     note("Eject the card safely, put it in the printer, then on the printer: Settings > Firmware > update from SD / offline update.")
     note("Follow any readme inside Bambu's download: some models want the file renamed or in a folder; that note wins over this one.")
@@ -580,7 +610,7 @@ def scan(ip=None, serial=None):
         found("No Bambu printer answered. Is it on, on the same Wi-Fi as this computer (not a guest network)?")
         note("Type the printer's IP in the box (printer screen: Settings > WLAN / Network) and try again."); explain_fix("wifi"); return 1
     if len(printers) > 1 and not ip: warn(f"{len(printers)} printers found; checking {pr['ip']}. Type an IP to pick another.")
-    ip = ip or pr["ip"]; serial = serial or (pr or {}).get("serial", ""); family = (pr or {}).get("family", "x1")
+    known = bool(pr and pr["model_code"] in MODELS); x1e = bool(pr and pr["model_code"] == "C13"); ip = ip or pr["ip"]; serial = serial or (pr or {}).get("serial", ""); family = (pr or {}).get("family", "x1")
     if not pr: note(f"Using the IP you typed: {ip} (the printer's broadcast wasn't heard; that's fine).")
 
     step(2, "connect", "the printer has a built-in status channel (MQTT, encrypted, port 8883); it lets in user 'bblp' with the access code from its screen.")
@@ -608,21 +638,21 @@ def scan(ip=None, serial=None):
                 note(f"{m.get('name')}: firmware {m.get('sw_ver', '?')}" + (f" ({m.get('product_name')})" if m.get("product_name") else ""))
         prod = next((m.get("product_name") for m in info.get("module", []) if m.get("product_name")), "")
         for k, (n, fam) in MODELS.items():
-            if prod and n.lower() in prod.lower(): family = fam
+            if prod and n.lower() in prod.lower(): family = fam; known = True; x1e = n == "X1E"
     if st.get("upgrade_state", {}).get("new_version_state") == 1: warn("A firmware update is available (see 'Firmware update').")
     log(f"status from {ip} serial {serial[-4:]}: state {st.get('gcode_state')} hms {len(st.get('hms') or [])}")
 
     step(4, "heaters", "the printer reports each heater's temperature and the temperature it was asked to reach; far apart or 0 C means a fault.")
-    problems += check_heaters(st)
+    problems += check_heaters(st, family)
     step(5, "job", "state, progress, fans (reported 0-15, shown as %), memory card and Wi-Fi from the same report.")
     problems += check_job(st)
-    step(6, "AMS", "each AMS reports a humidity level (1 dry to 5 wet) and what each slot holds, read from the spool's RFID tag.")
+    step(6, "AMS", "each AMS reports a humidity level (5 dry to 1 wet) and what each slot holds, read from the spool's RFID tag.")
     problems += check_ams(st)
     step(7, "errors", "HMS codes are the printer's own fault codes (4 groups of 4 hex digits); each has a page on Bambu's wiki.")
     problems += check_hms(st, family)
     explain_all(st)
-    if MODE == "auto": auto_actions(ip, serial, st)
-    say(""); say(f"  {'Found ' + str(problems) + ' problem(s); the fixes are above.' if problems else 'Nothing wrong found.'}")
+    if MODE == "auto": auto_actions(ip, serial, st, "x1e" if x1e else family if known else "")
+    say(""); say(f"  {'Found ' + str(problems) + ' problem(s); the fixes are above.' if problems else 'No problem found in what the printer reported.'}")
     return 1 if problems else 0
 
 def explain_all(st=None):
@@ -634,7 +664,7 @@ def explain_all(st=None):
         keys = list(dict.fromkeys(first + keys))
     for k in keys: explain_fix(k)
 
-def auto_actions(ip, serial, st):
+def auto_actions(ip, serial, st, family=""):
     say(""); say("Safe actions (Fix)")
     if not CONFIRMED:
         warn("Fix actions need the on-screen confirm in Unbrick (or BAMBU_CONFIRMED=1). Nothing was done."); return
@@ -643,7 +673,10 @@ def auto_actions(ip, serial, st):
     if not cards: note("No printer microSD card plugged into this computer (a card with a timelapse or model folder). Plug it in to check it.")
     for c in cards: check_card(c)
     fws = find_firmware()
-    if fws and cards:
+    other = [f for f in fws if fw_family(os.path.basename(f)) != family]; fws = [f for f in fws if f not in other]
+    if other: note(f"Left alone: {os.path.basename(other[0])}" + (f" and {len(other) - 1} more" if len(other) > 1 else "") + (" (firmware for a different model)." if family else " (this printer's exact model isn't known, so it can't be matched)."))
+    if fws and len(cards) > 1: note("More than one card looks like a printer card. Unplug the others and press Fix again to copy the firmware.")
+    elif fws and cards:
         note(f"Official-looking firmware in Downloads: {os.path.basename(fws[0])}. Copying it to {cards[0]}.")
         try: lay_out_firmware(fws[0], cards[0])
         except Stop as e: warn(str(e))

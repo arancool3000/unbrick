@@ -2,7 +2,7 @@
 
 keywords: mac login loop won't log in returns to login window
 os: Mac
-tool: bootdoctor, diskspace
+tool: diskspace
 
 ## Symptoms
 - Logs in then goes back to the login window
@@ -16,7 +16,8 @@ tool: bootdoctor, diskspace
 3. Reinstall macOS from Recovery (keeps files).
 
 ## Unbrick tool
-Run: bootdoctor, diskspace
+- More tools > Disk space doctor
+- These only help if the Mac still starts. The stick can't repair macOS from outside: use macOS Recovery as above.
 
 ## When to stop and get a pro
 - Forgotten password: only the owner should reset it through Apple's official methods.

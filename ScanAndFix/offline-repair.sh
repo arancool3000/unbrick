@@ -174,17 +174,32 @@ for dev in $LIST; do say "found $dev: $(size_of "$dev"), $(fstype "$dev")"; done
 # ---------- 2. check file systems ----------
 step "Step 2 of 5: Checking each disk for errors (a big disk can take a few minutes)"
 HIBERNATED=" "; NTFS_FIXED=" "; NTFS_RO=" "   # NTFS_RO: Windows disks only looked at (state unknown)
+# A system that is asleep (hibernated) still has its open files in memory: changing any of its disks now would
+# scramble them when it wakes up. So look for that first, before anything is repaired.
+SLEEP_LINUX=""; SLEEP_WIN=""
+for dev in $LIST; do case $(fstype "$dev") in
+  swsuspend) SLEEP_LINUX=yes;;
+  ntfs) command -v ntfs-3g.probe >/dev/null && { logrun ntfs-3g.probe --readwrite "$dev"; [ $? = 14 ] && SLEEP_WIN=yes; };;
+esac; done
+if [ -n "$SLEEP_LINUX" ]; then say "The Linux on this computer is asleep (hibernated), so its disks are only looked at. Start it, shut it down fully, then run this again."
+  done_ "Linux was hibernated: only checked, nothing on its disks was changed"; fi
+asleep() {   # $1 file system type: could this disk belong to a hibernated system?
+  case $1 in ntfs) [ -n "$SLEEP_WIN" ];; vfat|exfat) [ -n "$SLEEP_WIN$SLEEP_LINUX" ];; *) [ -n "$SLEEP_LINUX" ];; esac
+}
 check_fs() {   # $1 dev, $2 type. Repairs only in automatic mode, only on healthy disks, never while mounted.
   local dev=$1 t=$2 rc can=yes tool=""
   case $t in ext2|ext3|ext4) tool=e2fsck;; xfs) tool=xfs_repair;; btrfs) tool=btrfs;; vfat) tool=fsck.fat;; esac
-  if [ -n "$tool" ] && ! command -v "$tool" >/dev/null; then say "$dev: $t could not be checked (the checking tool is missing here)"; return; fi
+  if [ -n "$tool" ] && ! command -v "$tool" >/dev/null; then say "$dev: $t could not be checked (the checking tool is missing here)"; done_ "$dev could not be checked"; return; fi
   [ "$MODE" = auto ] || can=no
-  if disk_failing "$dev"; then can=no; fi
+  if disk_failing "$dev" || asleep "$t"; then can=no; fi
   case $t in
     ext2|ext3|ext4)
       logrun e2fsck -f -n "$dev"; rc=$?
       [ $rc -eq 0 ] && { say "$dev: no errors"; return; }
-      [ $rc -ge 8 ] && { say "$dev: could not be checked here (it may be in use); left as it is"; return; }
+      [ $rc -ge 8 ] && { say "$dev: could not be checked here (it may be in use); left as it is"; done_ "$dev could not be checked"; return; }
+      # looking only: a computer that was just switched off has unfinished writes, which it completes by itself at the next start
+      if [ $can = no ] && command -v dumpe2fs >/dev/null && dumpe2fs -h "$dev" 2>/dev/null | grep -q needs_recovery; then
+        say "$dev: has errors, or was only switched off without shutting down (the check can't tell without repairing it)"; done_ "$dev was not shut down cleanly: it may need repairing"; return; fi
       if [ $can = no ]; then say "$dev: has errors (not repaired$([ "$MODE" = scan ] && echo ': check only'))"; done_ "$dev has file system errors"; return; fi
       say "$dev: has errors, repairing..."
       logrun e2fsck -f -p "$dev"; rc=$?
@@ -241,9 +256,9 @@ for dev in $LIST; do
     say "  Copy your files off first (Rescuezilla, or ddrescue), then replace the disk."; done_ "A disk is failing: copy your files off and replace it"; fi
   case $t in
     apfs|hfsplus|hfs) MACS="$MACS$dev "; say "$dev: Mac disk. Unbrick never changes Mac disks from here (use Mac - Scan and Fix on the Mac)."; continue;;
-    crypto_LUKS)      say "$dev: encrypted (locked). Skipped: unlock it by hand with cryptsetup to have it checked."; continue;;
-    BitLocker)        say "$dev: Windows disk locked with BitLocker. Skipped: repair it in Hiren's with your recovery key."; done_ "$dev is BitLocker-locked: repair in Hiren's"; continue;;
-    swap|LVM2_member|linux_raid_member|zfs_member|iso9660|udf) continue;;
+    crypto_LUKS)      say "$dev: encrypted (locked). Skipped: unlock it by hand with cryptsetup to have it checked."; done_ "$dev is encrypted (locked): not checked"; continue;;
+    BitLocker)        say "$dev: Windows disk locked with BitLocker. Skipped. That is normal; if Windows won't start, repair it in Hiren's with your recovery key."; done_ "$dev is locked with BitLocker: not checked"; continue;;
+    swap|swsuspend|LVM2_member|linux_raid_member|zfs_member|iso9660|udf) continue;;
   esac
   check_fs "$dev" "$t"
 done
@@ -312,6 +327,7 @@ in_target() {   # run a command inside the installed Linux, under its own comput
     chroot "$T" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=linux LANG=C.UTF-8 MODE="$MODE" "$@"
   fi
 }
+# Manuals and translations that aren't there were left out on purpose (Ubuntu Minimal, Armbian, localepurge): not damage.
 damaged_pkgs() {   # packages whose files are missing or changed, checked from outside (works even if the system can't run)
   local f p div
   div=$(sed -n '1~3p;2~3p' "$T/var/lib/dpkg/diversions" 2>/dev/null)
@@ -320,6 +336,8 @@ damaged_pkgs() {   # packages whose files are missing or changed, checked from o
     p=$(basename "$f" .md5sums); p=${p%%:*}
     (cd "$T" && md5sum -c --quiet "$f" 2>&1) | sed -n 's/^\(md5sum: \)\{0,1\}\(.*\): \(FAILED.*\|No such file.*\)$/\2/p' |
       while IFS= read -r path; do
+        case $path in usr/share/doc/*|usr/share/man/*|usr/share/locale/*|usr/share/info/*|usr/share/help/*|usr/share/lintian/*|usr/share/gnome/help/*|usr/share/omf/*|usr/share/doc-base/*|usr/share/bug/*)
+          [ -e "$T/$path" ] || continue;; esac
         if [ -n "$div" ] && printf '%s\n' "$div" | grep -q -x -F "/$path"; then continue; fi
         echo "$p"; break
       done
@@ -333,16 +351,16 @@ initramfs_ok() {   # exists, a sensible size, a known format, and (if compressed
   magic=$(head -c 6 "$f" | od -An -tx1 | tr -d ' \n')
   case $magic in
     1f8b*)        gzip -t "$f";;
-    28b52ffd*)    command -v zstd >/dev/null && zstd -q -t "$f" || return 0;;
+    28b52ffd*)    ! command -v zstd >/dev/null || zstd -q -t --long=31 "$f";;
     fd377a585a00) xz -t "$f";;
     303730373031|303730373032|02214c18*|5d0000*|894c5a4f*|425a68*) return 0;;
     *) return 1;;
   esac
 }
 repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
-  local dev=$1 t=$2 sv=$3 rw=rw opts what mp fst fopts dev2 sub bad p f have=0 missing="" works=yes scanrep ver kv kernels need_initrd="" grubcfg
+  local dev=$1 t=$2 sv=$3 rw=rw opts what mp fst fopts dev2 sub bad p f have=0 missing="" works=yes scanrep ver kv kernels need_initrd="" grubcfg unopened="" grc
   n=$((n+1)); T="$WORK/linux$n"; mkdir -p "$T"
-  { [ "$MODE" = scan ] || disk_failing "$dev"; } && rw=ro
+  { [ "$MODE" = scan ] || disk_failing "$dev" || asleep "$t"; } && rw=ro
   opts=$rw${sv:+,subvol=$sv}
   if [ $rw = ro ]; then ro_mount "$dev" "$t" "$T" "$sv"; else mount -o "$opts" "$dev" "$T"; fi
   if [ $? != 0 ]; then say "$dev: could not be opened. Skipped."; done_ "$dev: Linux could not be opened"; return; fi
@@ -354,14 +372,20 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
     [ -n "$line" ] || continue
     set -- $line; what=$1; mp=$2; fst=$3; fopts=$4
     case $fst in swap|none|tmpfs|nfs*|cifs|autofs) continue;; esac
-    dev2=$(resolve_spec "$what") || { quiet "  $mp: named by a device name that can change; not opened"; continue; }
-    [ -b "$dev2" ] || { say "  $mp: its disk ($what) is missing"; done_ "Linux on $dev: the disk for $mp is missing"; continue; }
+    dev2=$(resolve_spec "$what") || { quiet "  $mp: named by a device name that can change; not opened"; unopened="$unopened $mp"; continue; }
+    [ -b "$dev2" ] || { say "  $mp: its disk ($what) is missing"; unopened="$unopened $mp"; done_ "Linux on $dev: the disk for $mp is missing"; continue; }
     is_stick "$dev2" && continue
     sub=$(printf '%s' "$fopts" | tr ',' '\n' | sed -n 's/^subvol=//p' | head -1)
     [ -d "$T$mp" ] || { [ $rw = rw ] && mkdir -p "$T$mp"; }
     if [ $rw = ro ] || disk_failing "$dev2"; then ro_mount "$dev2" "$(fstype "$dev2")" "$T$mp" "$sub"; else mount -o "rw${sub:+,subvol=$sub}" "$dev2" "$T$mp"; fi \
-      && quiet "  $mp opened from $dev2" || say "  $mp ($dev2) could not be opened"
+      && quiet "  $mp opened from $dev2" || { say "  $mp ($dev2) could not be opened"; unopened="$unopened $mp"; }
   done
+  # with /usr or /var not there, everything looks damaged and repairs would land in the wrong place
+  case "$unopened " in *" /usr "*|*" /var "*)
+    say "  Part of this Linux (${unopened# }) is on a disk that couldn't be opened here, so nothing was checked or repaired in it."
+    done_ "Linux \"$H\": not checked, because${unopened} couldn't be opened"
+    for f in $(findmnt -rn -o TARGET | grep -E "^$T(/|\$)" | sort -r); do umount "$f" || umount -l "$f"; done
+    return;; esac
   # what a running system needs: devices, processes, kernel info; a private /run; the stick at /run/unbrick
   for d in dev proc sys run; do [ -d "$T/$d" ] || { [ $rw = rw ] && mkdir -p "$T/$d"; }; done
   mount --bind /dev "$T/dev" && mount --bind /dev/pts "$T/dev/pts"
@@ -416,24 +440,35 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
   fi
 
   # (c) start-up files: kernel, initramfs, GRUB menu
+  # (not judged when /boot couldn't be opened: it would only look empty)
+  if case "$unopened " in *" /boot "*) true;; *) false;; esac; then
+    say "  Start-up files not checked: /boot couldn't be opened."; done_ "Linux \"$H\": start-up files not checked"
+    sync; for f in $(findmnt -rn -o TARGET | grep -E "^$T(/|\$)" | sort -r); do umount "$f" || umount -l "$f"; done
+    return; fi
   kernels=""; need_initrd=""
   for kv in $(ls "$T/boot" 2>/dev/null | sed -n 's/^vmlinuz-//p'); do
     case $kv in *.old|*.bak) continue;; esac
     kernels="$kernels $kv"
     f=""
-    for c in "$T/boot/initrd.img-$kv" "$T/boot/initramfs-$kv.img"; do [ -e "$c" ] && f=$c; done
+    for c in "$T/boot/initrd.img-$kv" "$T/boot/initramfs-$kv.img" "$T/boot/initrd-$kv" "$T/boot/initramfs-$kv"; do [ -e "$c" ] && f=$c; done
     [ -z "$f" ] && [ "$kv" = linux ] && f="$T/boot/initramfs-linux.img"
     if [ -z "$f" ] || ! initramfs_ok "$f"; then need_initrd="$need_initrd $kv"; fi
   done
-  if [ -z "$kernels" ] && ls -d "$T"/lib/modules/* "$T"/usr/lib/modules/* >/dev/null 2>&1; then
+  # Raspberry Pi (kernel8.img), systemd-boot and others keep the kernel under another name or folder
+  if [ -z "$kernels" ] && [ -n "$(ls -d "$T"/lib/modules/* "$T"/usr/lib/modules/* 2>/dev/null)" ] &&
+     [ -z "$(find "$T/boot" "$T/efi" -maxdepth 6 \( -iname 'vmlinu*' -o -iname 'kernel*' -o -name 'linux*' -o -name 'bzImage*' -o -name 'Image*' -o -name 'uImage*' -o -ipath '*/EFI/Linux/*.efi' \) ! -type d 2>/dev/null | head -1)" ]; then
     say "  No Linux kernel in /boot: this computer can't start Linux."; done_ "Linux \"$H\": kernel missing from /boot"; boot_problem=yes
   fi
   grubcfg=""; for c in "$T/boot/grub/grub.cfg" "$T/boot/grub2/grub.cfg"; do [ -d "$(dirname "$c")" ] && grubcfg=$c && break; done
-  grub_bad=""
-  if [ -n "$grubcfg" ]; then
-    if [ ! -s "$grubcfg" ] || ! grep -q -E 'menuentry|blscfg' "$grubcfg"; then grub_bad=yes
-    else for f in $(grep -o -E '/vmlinuz-[^ ]+' "$grubcfg" | sort -u); do [ -e "$T/boot/${f##*/}" ] || grub_bad=yes; done; fi
-  fi
+  # an empty grub folder can be left over on a computer that starts another way (systemd-boot, a Pi)
+  [ -n "$grubcfg" ] && [ ! -e "$grubcfg" ] && [ -z "$(ls -d "${grubcfg%/*}"/i386-pc "${grubcfg%/*}"/*-efi "${grubcfg%/*}"/grubenv 2>/dev/null)" ] && grubcfg=""
+  grub_ok() {   # a menu whose entries for THIS Linux exist (entries for other systems on other disks are not ours to judge)
+    local f
+    [ -s "$grubcfg" ] && grep -q -E 'menuentry|blscfg' "$grubcfg" || return 1
+    for f in $({ if grep -q '^### BEGIN /etc/grub.d/10_linux ' "$grubcfg"; then sed -n '\,^### BEGIN /etc/grub.d/10_linux ,,\,^### END /etc/grub.d/10_linux ,p' "$grubcfg"; else cat "$grubcfg"; fi; } | grep -o -E '/vmlinuz-[^ ]+' | sort -u); do
+      [ -e "$T/boot/${f##*/}" ] || return 1; done
+  }
+  grub_bad=""; [ -n "$grubcfg" ] && ! grub_ok && grub_bad=yes
   if [ -z "$need_initrd$grub_bad" ]; then say "  Start-up files look fine."
   elif [ $rw = ro ] || [ $works = no ]; then
     [ -n "$need_initrd" ] && say "  Start-up file (initramfs) missing or damaged for:$need_initrd"
@@ -449,7 +484,7 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
         elif [ -x "$T/usr/bin/dracut" ] || [ -x "$T/usr/sbin/dracut" ]; then in_target dracut -f --kver "$kv"
         elif [ -x "$T/usr/bin/mkinitcpio" ]; then in_target mkinitcpio -P
         else false; fi </dev/null >>"$LOG" 2>&1
-        f=""; for c in "$T/boot/initrd.img-$kv" "$T/boot/initramfs-$kv.img" "$T/boot/initramfs-linux.img"; do [ -e "$c" ] && f=$c && break; done
+        f=""; for c in "$T/boot/initrd.img-$kv" "$T/boot/initramfs-$kv.img" "$T/boot/initrd-$kv" "$T/boot/initramfs-$kv" "$T/boot/initramfs-linux.img"; do [ -e "$c" ] && f=$c && break; done
         if [ -n "$f" ] && initramfs_ok "$f"; then say "  initramfs for $kv rebuilt"; done_ "Linux \"$H\": rebuilt the start-up file for $kv"
         else say "  initramfs for $kv could not be rebuilt"; done_ "Linux \"$H\": start-up file for $kv still broken"; boot_problem=yes; fi
       done
@@ -460,8 +495,8 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
       if   [ -x "$T/usr/sbin/update-grub" ]; then in_target update-grub
       elif [ -x "$T/usr/sbin/grub2-mkconfig" ]; then in_target grub2-mkconfig -o "${grubcfg#$T}"
       elif [ -x "$T/usr/bin/grub-mkconfig" ] || [ -x "$T/usr/sbin/grub-mkconfig" ]; then in_target grub-mkconfig -o "${grubcfg#$T}"
-      else false; fi </dev/null >>"$LOG" 2>&1
-      if [ -s "$grubcfg" ] && grep -q -E 'menuentry|blscfg' "$grubcfg"; then say "  start menu rebuilt (old copy saved on the stick)"; done_ "Linux \"$H\": rebuilt the GRUB start menu"
+      else false; fi </dev/null >>"$LOG" 2>&1; grc=$?
+      if [ $grc = 0 ] && grub_ok; then say "  start menu rebuilt (old copy saved on the stick)"; done_ "Linux \"$H\": rebuilt the GRUB start menu"
       else say "  the start menu could not be rebuilt"; done_ "Linux \"$H\": GRUB menu still broken"; boot_problem=yes; fi
     fi
   fi
@@ -488,15 +523,24 @@ setup_clam() {
 }
 lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 quarantine_win() {   # $1 file, $2 virus name, $3 Windows root, $4 rw|ro. Lock a copy away; remove the original only when safe.
-  local f=$1 sig=$2 rel hash z
+  local f=$1 sig=$2 rel hash z i back
   rel=${f#$3/}
   hash=$(sha256sum "$f" | cut -c1-64)
   say "  FOUND: $sig in $rel"
+  # one bad message must not cost someone their whole mailbox, or one bad file a whole virtual computer
+  case "$(lower "$rel")" in *.pst|*.ost|*.mbox|*.mbx|*/thunderbird/profiles/*|*.vdi|*.vmdk|*.vhd|*.vhdx|*.qcow2|*.ova|*.iso|*.img)
+    say "    this is a mailbox or a disk image with other things in it, so it was left in place (delete the bad message or file inside it yourself)"
+    WIN_LEFT=$((WIN_LEFT+1)); return;; esac
   quiet "    size $(wc -c < "$f" | tr -d ' ') bytes, SHA256 $hash, look it up: https://www.virustotal.com/gui/file/$hash"
   [ "$MODE" = scan ] && { say "    (check only: left in place)"; return; }
-  mkdir -p "$QDIR"; z="$QDIR/${hash:0:16}.zip"
-  if ! zip -q -j -P infected "$z" "$f" 2>>"$LOG"; then say "    could not be locked away, so it was left in place"; return; fi
-  quiet "    locked in quarantine: Quarantine/offline-$STAMP/${hash:0:16}.zip (password: infected)"
+  case $sig in Heuristics.*|PUA.*) say "    left in place: this is only a guess by the scanner. Scan again with Microsoft Defender in Windows"; WIN_LEFT=$((WIN_LEFT+1)); return;; esac
+  mkdir -p "$QDIR"; z="$QDIR/${hash:0:16}.zip"; i=2; while [ -e "$z" ]; do z="$QDIR/${hash:0:16}-$i.zip"; i=$((i+1)); done
+  if [ ${#hash} != 64 ] || ! zip -q -j -P infected "$z" "$f" 2>>"$LOG" </dev/null; then rm -f "$z"; WIN_LEFT=$((WIN_LEFT+1)); say "    could not be locked away, so it was left in place"; return; fi
+  # read the copy back and compare it before anything is removed (as quarantine.sh does)
+  back=$(if command -v unzip >/dev/null; then unzip -p -P infected "$z" 2>>"$LOG" </dev/null
+    else python3 -c 'import sys,zipfile,shutil; z=zipfile.ZipFile(sys.argv[1]); shutil.copyfileobj(z.open(z.namelist()[0],pwd=b"infected"),sys.stdout.buffer)' "$z" 2>>"$LOG"; fi | sha256sum | cut -c1-64)
+  if [ "$back" != "$hash" ]; then rm -f "$z"; WIN_LEFT=$((WIN_LEFT+1)); say "    the locked copy could not be checked, so the original was left in place"; return; fi
+  quiet "    locked in quarantine: Quarantine/offline-$STAMP/${z##*/} (password: infected)"
   if [ "$4" = ro ]; then say "    a locked copy is in Quarantine; the original was left (Windows was only opened to look)"; WIN_LEFT=$((WIN_LEFT+1)); return; fi
   case "$(lower "$rel")" in
     windows/temp/*) ;;
@@ -505,7 +549,8 @@ quarantine_win() {   # $1 file, $2 virus name, $3 Windows root, $4 rw|ro. Lock a
       say "    (removing it from outside could stop Windows starting: scan again with Microsoft Defender in Windows)"
       WIN_LEFT=$((WIN_LEFT+1)); return;;
   esac
-  if rm -f "$f"; then say "    removed (a locked copy is in Quarantine)"; WIN_REMOVED=$((WIN_REMOVED+1)); fi
+  if rm -f "$f" && [ ! -e "$f" ]; then say "    removed (a locked copy is in Quarantine)"; WIN_REMOVED=$((WIN_REMOVED+1))
+  else say "    WARNING the original could not be removed (a locked copy is in Quarantine)"; WIN_LEFT=$((WIN_LEFT+1)); fi
 }
 repair_windows() {   # $1 dev
   local dev=$1 W rw=rw found=0 line f sig d rc tmp errs
@@ -514,10 +559,6 @@ repair_windows() {   # $1 dev
   WIN_REMOVED=0; WIN_LEFT=0
   case "$HIBERNATED$NTFS_RO" in *" $dev "*) rw=ro;; esac
   { [ "$MODE" = scan ] || disk_failing "$dev"; } && rw=ro
-  # the task's ntfsfix step: clears the "damaged" mark so Windows runs its own full check (chkdsk) at next start
-  if [ $rw = rw ]; then case "$NTFS_FIXED" in *" $dev "*) ;; *)
-    logrun ntfsfix "$dev" && { NTFS_FIXED="$NTFS_FIXED$dev "; say "Windows on $dev: disk flagged for Windows' own check at next start (let it finish)"; };;
-  esac; fi
   if ! ntfs-3g -o "$rw" "$dev" "$W"; then
     rw=ro; ntfs-3g -o ro "$dev" "$W" || { say "Windows on $dev could not be opened. Repair it in Hiren's (chkdsk X: /f)."; done_ "Windows on $dev: could not be opened"; return; }
   fi
@@ -566,6 +607,9 @@ repair_windows() {   # $1 dev
       say "  The scanner also flagged files whose names Unbrick can't handle safely; they were left in place."
       say "  Scan again with Microsoft Defender in Windows."
       done_ "Windows on $dev: $found virus(es) handled, others left in place (scan with Microsoft Defender in Windows)"
+    elif [ $found = 0 ] && [ $rc -gt 1 ]; then
+      say "  The virus scan did not finish or couldn't read some files. Nothing was found in what it could read."
+      done_ "Windows on $dev: the virus check was not complete"
     elif [ $found = 0 ]; then say "  No viruses found."
     else done_ "Windows on $dev: $found virus(es) found, $WIN_REMOVED removed, $WIN_LEFT left in place (locked copies in Quarantine)"; fi
   fi
@@ -634,9 +678,11 @@ bootnext() {
   return 1
 }
 if [ "${HANDSFREE:-0}" = 1 ]; then echo "$(date +%s) $(machine_tag)" > "$MARK"; sync; fi
-if [ "${NOREBOOT:-0}" = 1 ]; then echo; echo "  Finished. SystemRescue stays open."; exit 0; fi
+# started by hand on a normal, running computer: never restart that (people have work open)
+[ "${HANDSFREE:-0}" = 1 ] || [ -d /run/archiso ] || [ -d /run/live ] || NOREBOOT=1
+if [ "${NOREBOOT:-0}" = 1 ]; then echo; echo "  Finished. The computer was not restarted."; exit 0; fi
 cleanup
-if [ -n "$LINUX$WINDOWS" ] && bootnext; then echo "  Next start: this computer's own disk, even if the stick is still in."
+if [ "$MODE" = auto ] && [ -n "$LINUX$WINDOWS" ] && bootnext; then echo "  Next start: this computer's own disk, even if the stick is still in."
 else echo "  Take the stick out so the computer starts from its own disk."; fi
 for s in $(seq 30 -1 1); do
   printf '\r  Restarting in %2d s. Press any key to stay in SystemRescue. ' "$s"

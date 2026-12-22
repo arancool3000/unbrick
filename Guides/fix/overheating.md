@@ -2,7 +2,7 @@
 
 keywords: overheating hot fan loud fan noise thermal shuts down by itself burning
 os: Both
-tool: lifesupport (Life support), hardware
+tool: hwdetective, lifesupport
 
 ## Symptoms
 - Hot to the touch
@@ -21,7 +21,8 @@ tool: lifesupport (Life support), hardware
 5. Old laptops: thermal paste replacement (a pro job).
 
 ## Unbrick tool
-Run: lifesupport (Life support), hardware
+- More tools > Hardware detective
+- More tools > Life support
 
 ## When to stop and get a pro
 - It shuts down from heat even when idle.

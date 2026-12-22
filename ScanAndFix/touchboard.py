@@ -24,6 +24,7 @@ def mac():
     say("[1/4] Touch connection (USB)")
     how("the panel's touch is a separate USB cable from the picture (HDMI). We look for a touch device on USB (system_profiler SPUSBDataType).")
     usb = run(["system_profiler", "SPUSBDataType"], 60)
+    if "Vendor ID" not in usb: usb = run(["system_profiler", "SPUSBHostDataType"], 60) or usb   # the name newer macOS uses
     found = []; cur = None
     for line in usb.splitlines():
         m = re.match(r"^\s{8,}(\S.*):$", line)
@@ -37,7 +38,8 @@ def mac():
     names = [n.strip() for n in re.findall(r"^\s{8}(\S.*):$", disp, re.M)]
     big = [n for n in names if re.search(r"smart|promethean|activ|benq|viewsonic|clevertouch|newline|boxlight|hitachi|ifp|ipd|board|panel|tv", n, re.I)]
     if not found:
-        if big: problem(f"the panel's picture is connected ({', '.join(big)}) but its touch is not", "plug the panel's USB touch cable (USB-B / 'Touch' port, matching the HDMI input you use) into the Mac. Long runs need an active USB extender.")
+        if not usb.strip(): problem("touch was not checked: the Mac didn't list its USB devices", "try again in a minute.")
+        elif big: problem(f"the panel's picture is connected ({', '.join(big)}) but its touch is not", "plug the panel's USB touch cable (USB-B / 'Touch' port, matching the HDMI input you use) into the Mac. Long runs need an active USB extender.")
         else: problem("no touch board found on USB", "connect the USB touch cable from the panel's 'Touch' port to the Mac and check the panel's input is the same one as the HDMI cable.")
     say("[2/4] Screens")
     say(f"  Screens: {', '.join(names) if names else 'unknown'}")
@@ -56,7 +58,10 @@ def mac():
     if wants_fix():
         say(""); say("Fixing (you pressed Fix):")
         for n in ("SMART Board Tools", "ActivManager"):
-            if n.lower() in procs.lower(): run(["killall", n]); run(["open", "-a", n]); fixed(f"restarted {n}")
+            if n.lower() in procs.lower():
+                run(["killall", n]); time.sleep(2); run(["open", "-a", n]); time.sleep(3)
+                if n.lower() in run(["ps", "-axo", "comm"]).lower(): fixed(f"restarted {n}")
+                else: say(f"  {n} was closed but didn't start again. Open it from the Applications folder.")
         run(["open", "x-apple.systempreferences:com.apple.Displays-Settings.extension"]); fixed("opened Displays settings so you can arrange/mirror the board's screen")
 
 def windows():
@@ -64,13 +69,14 @@ def windows():
     how("we ask Windows for touch screens and HID digitizers (Get-PnpDevice) and whether they work.")
     devs = ps_json("Get-PnpDevice -PresentOnly | Where-Object { $_.Class -in 'HIDClass','Mouse','Monitor','USB' -or $_.FriendlyName -match 'touch' } | "
                    "Select-Object FriendlyName,Status,Class,InstanceId", 60)
-    touch = [d for d in devs if re.search(r"touch|digitizer|pen", d.get("FriendlyName") or "", re.I) or any(f"VID_{v.upper()}" in (d.get("InstanceId") or "").upper() for v in VENDORS)]
+    touch = [d for d in devs if re.search(r"touch(?!\s*-?pad)|digitizer|\bpen\b", d.get("FriendlyName") or "", re.I) or any(f"VID_{v.upper()}" in (d.get("InstanceId") or "").upper() for v in VENDORS)]
     for d in touch:
         vid = re.search(r"VID_([0-9A-F]{4})", d.get("InstanceId") or "", re.I); who = VENDORS.get(vid.group(1).lower(), "") if vid else ""
         if d.get("Status") == "OK": ok(f"{d.get('FriendlyName')} {('(' + who + ')') if who else ''}")
         else: problem(f"{d.get('FriendlyName')} is in trouble (status {d.get('Status')})", "Fix restarts the touch services; if it stays, unplug and replug the USB touch cable, or reinstall the maker's driver.")
     mons = [d for d in devs if d.get("Class") == "Monitor"]
-    if not touch:
+    if not devs: problem("touch was not checked: Windows didn't list its devices", "try again, or run Unbrick as administrator.")
+    elif not touch:
         problem("no touch screen or digitizer found", "connect the panel's USB 'Touch' cable (the one beside the HDMI input you use) to this PC. "
                 + ("The board's picture IS connected, so only the USB cable is missing." if len(mons) > 1 else ""))
     say("[2/4] Screens and touch mapping")
@@ -82,7 +88,8 @@ def windows():
     svcs = ps_json("Get-Service -Name " + ",".join(f"'{s}'" for s in SERVICES_WIN) + " -ErrorAction SilentlyContinue | Select-Object Name,DisplayName,Status,StartType", 40)
     for s in svcs:
         if str(s.get("Status")) in ("4", "Running"): ok(f"service running: {s.get('DisplayName')}")
-        elif str(s.get("StartType")) not in ("4", "Disabled"): problem(f"the service '{s.get('DisplayName')}' is stopped", "Fix starts it.")
+        elif str(s.get("StartType")) in ("2", "Automatic"): problem(   # "manual" ones start when they are needed: stopped is normal
+            f"the service '{s.get('DisplayName')}' is stopped", "Fix starts it.")
     sw = ps_json("Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*,HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -EA SilentlyContinue | "
                  "Where-Object { $_.DisplayName -match 'SMART|Promethean|Activ|BenQ|EZWrite|EasyWrite|myViewBoard|Clevertouch|Lynx|Newline|Boxlight|MimioStudio' } | Select-Object DisplayName,DisplayVersion", 40)
     for s in sw: ok(f"installed: {s.get('DisplayName')} {s.get('DisplayVersion') or ''}")
@@ -93,12 +100,17 @@ def windows():
     if wants_fix():
         say(""); say("Fixing (you pressed Fix):")
         for s in svcs:
-            if str(s.get("StartType")) in ("4", "Disabled"): continue
-            ps(f"Restart-Service -Name '{s.get('Name')}' -Force -ErrorAction SilentlyContinue", 60); fixed(f"restarted {s.get('DisplayName')}")
-        if len(mons) > 1:
-            subprocess.Popen(["MultiDigiMon.exe", "-touch"]); fixed("opened touch-to-screen setup: touch the board when its screen turns white, press Enter on the others")
-        else:
-            subprocess.Popen(["tabcal.exe"]); fixed("opened touch calibration (Undo: Tablet PC Settings > Reset)")
+            if str(s.get("Status")) not in ("4", "Running") and str(s.get("StartType")) not in ("2", "Automatic"): continue
+            now = ps(f"try {{ Restart-Service -Name '{s.get('Name')}' -Force -ErrorAction Stop; (Get-Service -Name '{s.get('Name')}').Status }} catch {{ 'failed' }}", 60)
+            if "Running" in now: fixed(f"restarted {s.get('DisplayName')}")
+            else: say(f"  {s.get('DisplayName')} could not be restarted (run Unbrick as administrator, or restart the PC).")
+        if not touch: return
+        try:
+            if len(mons) > 1:
+                subprocess.Popen(["MultiDigiMon.exe", "-touch"]); say("  Opened touch-to-screen setup: touch the board when its screen turns white, press Enter on the others.")
+            else:
+                subprocess.Popen(["tabcal.exe"]); say("  Opened touch calibration (Undo: Tablet PC Settings > Reset).")
+        except OSError: say("  The touch setup screen isn't on this PC. Search the Start menu for 'Tablet PC Settings'.")
 
 def linux():
     say("[1/2] Touch connection")
@@ -123,6 +135,9 @@ def android(args):
     if not devs:
         problem("no Android panel answers over ADB", "on the panel: Settings > About > tap Build number 7 times, then Developer options > USB debugging (and 'ADB over network' for Wi-Fi). "
                 "Many panels hide this behind an admin password; see the maker's manual. Connect the panel's USB service port, or type its IP."); return
+    if SERIAL and SERIAL not in devs: problem(f"the panel at {SERIAL} doesn't answer", "check the IP address, and allow this computer on the panel's screen if it asks."); return
+    if not SERIAL and len(devs) > 1:   # never restart somebody's phone instead of the panel
+        problem("more than one Android device is connected", "unplug the others (phones too), or type the panel's IP address."); return
     SERIAL = SERIAL or devs[0]
     say(f"  Panel: {adb('shell', 'getprop', 'ro.product.manufacturer').strip()} {adb('shell', 'getprop', 'ro.product.model').strip()}, Android {adb('shell', 'getprop', 'ro.build.version.release').strip()}")
     say("  Storage:")

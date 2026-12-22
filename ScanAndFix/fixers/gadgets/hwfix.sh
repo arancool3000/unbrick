@@ -99,7 +99,7 @@ regen_boot() {
   if have update-grub; then update-grub >/dev/null 2>&1
   elif have grub2-mkconfig && [ -d /boot/grub2 ]; then grub2-mkconfig -o /boot/grub2/grub.cfg >/dev/null 2>&1
   elif have grub-mkconfig && [ -d /boot/grub ]; then grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
-  else return 0; fi; }
+  else return 1; fi; }   # no GRUB here: the option would never be used
 
 kernel_has() {   # kernel_has key=value
   local k="${1%%=*}"
@@ -112,6 +112,8 @@ kernel_add() {   # kernel_add "param" "why" [keep]   keep: leave other values of
   if kernel_has "$p"; then note "start-up option $p is already set"; return 0; fi
   session || return 1
   if [ -z "$ROOT" ] && [ -z "$PICMD" ] && have grubby && [ -d /boot/loader/entries ]; then
+    # a memmap option that loses its $ on the way through grubby would leave Linux 1 MB of memory: it could not start
+    case "$p" in *\$*) warn "fencing off memory isn't safe to do automatically on this Linux (Fedora family); replace the memory module instead. Nothing was changed"; return 1;; esac
     log_undo grubby "ALL" "$p"
     grubby --update-kernel=ALL --args="$p" >/dev/null 2>&1 || { warn "the start-up option could not be added"; return 1; }
     fixed "added start-up option $p ($2); it takes effect after a restart"; return 0
@@ -190,6 +192,9 @@ display_check() {
     return
   fi
   local L; L=$(klog)
+  [ -n "$L" ] || { note "the kernel log can't be read without administrator rights, so graphics errors were not checked"; return; }
+  # normal start-up lines ("Loading DMUB firmware") and the start-up options themselves (i915.enable_psr=0) are not errors
+  L=$(echo "$L" | grep -v -i -E "command line:|dangerous option|loading dmub|dmub hardware initialized|(psr|recovery).*(enabled|disabled|support)")
   local i915h psr amd amdflip nouv xid hang
   i915h=$(echo "$L" | cnt "i915.*(gpu hang|hang on|resetting)")
   psr=$(echo "$L" | cnt "i915.*(psr|fifo underrun|pipe [a-d] underrun|flip_done timed out|atomic update failure)")
@@ -264,6 +269,7 @@ ram_check() {
 
 ram_fence() {
   [ "$OSN" = Linux ] || { warn "fencing off bad memory works on Linux (Windows: hwfix.ps1); on a Mac, replace or repair the memory"; return 1; }
+  case "$(uname -m)" in x86_64|i?86) ;; *) [ -n "$ROOT" ] || { warn "fencing off bad memory only works on Intel and AMD computers; here the memory has to be replaced"; return 1; };; esac
   [ $# -gt 0 ] || { say "  Use: ram-fence 0xADDRESS [0xADDRESS ...]   (addresses from MemTest86+)"; return 1; }
   local a pages="" n=0
   for a in "$@"; do
@@ -271,6 +277,7 @@ ram_fence() {
     case "$a" in 0x[0-9a-f]*) ;; *) warn "'$a' is not a memory address (use 0x... as MemTest86+ shows it)"; return 1;; esac
     [ ${#a} -le 18 ] || { warn "'$a' is too long to be a memory address"; return 1; }
     local d; d=$(printf '%d' "$a" 2>/dev/null) || { warn "'$a' is not a memory address"; return 1; }
+    [ "$d" -ge 1048576 ] || { warn "'$a' is in the first 1 MB, which the computer needs to start, so it can't be fenced off: replace the memory module"; return 1; }
     local pg; pg=$(printf '0x%x' $(( d / 1048576 * 1048576 )))   # fence the whole 1 MB around it
     case " $pages " in *" $pg "*) ;; *) pages="$pages $pg"; n=$((n+1));; esac
   done
@@ -299,11 +306,14 @@ disk_check() {
   local io; io=$(echo "$L" | grep -i -E "i/o error, dev|buffer i/o error|medium error|unrecovered read error|failed command: read|uncorrectable error|blk_update_request: (critical medium|i/o)" | grep -v -E "dev (loop|sr|fd)[0-9]" | sed -n 's/.*dev \([a-z0-9]*\).*/\1/p' | sort | uniq -c | sort -rn | head -5)
   if [ -n "$io" ]; then
     echo "$io" | while read -r c d; do found "disk $d had $c read/write error(s): copy it first (gadgets hw clone /dev/${d%%[0-9]*} <image file on another disk>), then repair the copy"; done
+  elif [ -z "$L" ]; then note "the kernel log can't be read without administrator rights, so disk errors were not checked"
   else note "no disk read errors in the kernel log"; fi
   if have smartctl; then
-    for d in $(lsblk -dn -o NAME -e7,11 2>/dev/null); do
+    isroot || note "detailed disk health (SMART) needs administrator rights, so it was not checked"
+    for d in $(isroot && lsblk -dn -o NAME -e7,11 2>/dev/null); do
       local a; a=$(smartctl -H -A "/dev/$d" 2>/dev/null)
-      echo "$a" | grep -q -i "FAILED" && found "/dev/$d says it is failing (SMART): copy it now"
+      # only the disk's own verdict: every report has a "WHEN_FAILED" column, and "open failed: Permission denied" isn't a bad disk
+      echo "$a" | grep -q -E "overall-health.*FAILED|FAILING_NOW|SMART Health Status:.*FAIL" && found "/dev/$d says it is failing (SMART): copy it now"
       local re; re=$(echo "$a" | awk '$2 ~ /Reallocated_Sector_Ct|Current_Pending_Sector|Offline_Uncorrectable/ && $10+0 > 0 {print $2"="$10}' | tr '\n' ' ')
       [ -n "$re" ] && found "/dev/$d has damaged areas ($re): copy it first"
       local pu; pu=$(echo "$a" | awk -F: '/Percentage Used/{gsub(/[ %]/,"",$2);print $2}')
@@ -406,8 +416,9 @@ battery_info() {   # sets ONAC (1/0/""), PCT, HEALTH, CYC
     return
   fi
   local s
-  for s in /sys/class/power_supply/*; do
+  for s in "$ROOT"/sys/class/power_supply/*; do
     [ -r "$s/type" ] || continue
+    [ "$(cat "$s/scope" 2>/dev/null)" = Device ] && continue      # the battery of a wireless mouse or keyboard
     case "$(cat "$s/type")" in
       Mains|USB|USB_C|USB_PD) [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && ONAC=1; [ -z "$ONAC" ] && ONAC=0;;
       Battery)
@@ -489,10 +500,12 @@ heat() {
     [ "$c" -gt 100 ] && { thr=1; found "the processor slowed itself down $c times to cool off (thermal throttling)"; }
     if have vcgencmd; then local th; th=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
       case "$th" in 0x0|"") ;; *) [ $(( th & 0x40004 )) -ne 0 ] && found "the Raspberry Pi has slowed down from heat (add a heatsink or fan)";; esac; fi
+    local fans=0 spin=0   # an empty fan socket also reads 0, so it only counts when no fan at all turns
     for f in /sys/class/hwmon/hwmon*/fan*_input; do
       [ -r "$f" ] || continue
-      [ "$(cat "$f")" = 0 ] && [ "$max" -ge 70 ] && found "a fan reports 0 rpm while the computer is hot: it is stuck or broken"
+      fans=$((fans+1)); [ "$(cat "$f" 2>/dev/null)" = 0 ] || spin=1
     done
+    [ $fans -gt 0 ] && [ $spin = 0 ] && [ "$max" -ge 80 ] && found "no fan is turning while the computer is hot: check that the fan isn't stuck or unplugged"
   fi
   note "busiest programs right now:"
   if [ "$OSN" = Darwin ]; then ps -Arc -o %cpu=,comm= 2>/dev/null | head -5 | sed 's/^/    /'

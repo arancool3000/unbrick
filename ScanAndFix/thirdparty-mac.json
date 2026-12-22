@@ -381,6 +381,23 @@
    "manual": true,
    "run": "VLC.app",
    "needs": "macOS 10.13+"
+  },
+  {
+   "id": "eqmac",
+   "name": "eqMac",
+   "cat": "Documents & media",
+   "what": "Sound driver and equaliser that can push a Mac's volume past 100%. The boost is free; other features cost money.",
+   "how": [
+    "Open the disk image and drag eqMac into Applications, then open it.",
+    "Let it install its sound driver (your Mac asks for your password).",
+    "Turn the boost up slowly to about 125%. Turn it off before you use headphones.",
+    "To remove it, quit eqMac and delete the app."
+   ],
+   "url": "https://github.com/bitgapp/eqMac/releases/download/v1.9.2/eqMac.dmg",
+   "save": "eqMac.dmg",
+   "sha256": "b70af007a66efb5e25d368ae51f8510a23e1fc0e016a0891f3d1692caed226c2",
+   "run": "eqMac.app",
+   "needs": "macOS 10.13+"
   }
  ]
 }

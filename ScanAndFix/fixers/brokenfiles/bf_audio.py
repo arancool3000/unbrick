@@ -99,8 +99,15 @@ def analyse_mp3(h):
     tail_tag = None
     if end >= 128 and h[end - 128:end - 125] == b"TAG":
         tail_tag = (end - 128, end); end -= 128
+    if h[end - 9:end] == b"LYRICS200" and h[end - 15:end - 9].isdigit():      # song words stored after the sound
+        end = max(first, end - 15 - int(h[end - 15:end - 9]))
     ape = h.rfind(b"APETAGEX", max(0, end - 65536), end)
     if ape > 0:
+        if ape + 32 <= end:           # the end block says how long the tag in front of it is
+            size, _, fl = struct.unpack("<III", h[ape + 12:ape + 24])
+            if not fl & 0x20000000 and 32 <= size <= ape + 32 - first:
+                ape = ape + 32 - size
+                if h[ape - 32:ape - 24] == b"APETAGEX": ape -= 32
         end = ape
     frames = []; skipped = []; i = first; cut = False
     while i < end:
@@ -217,6 +224,12 @@ def repair_mp3(path, name_for, note=None):
 
 # ================================================================ WAV
 
+def _align(ch, bits, align):
+    """Bytes per sample frame: the file's own number when it is possible (24-bit sound is often stored in 32)."""
+    least = (bits + 7) // 8
+    return align if align % ch == 0 and least <= align // ch <= 8 else ch * least
+
+
 def _chunks(h, start=12):
     out = []; i = start; n = len(h)
     while i + 8 <= n:
@@ -294,7 +307,7 @@ def analyse_wav(h, size):
             problems.append("the file is shorter than its header says (it was cut off)")
     if f:
         tag, ch, rate, brate, align, bits = f
-        if align != ch * ((bits + 7) // 8) and tag == 1 or (tag == 1 and brate != rate * align):
+        if tag == 1 and (align != _align(ch, bits, align) or brate != rate * align):
             problems.append("the sound format numbers don't add up")
     return {"riff": riff, "fmt": fmt, "fmtv": f, "data": data, "chunks": chunks}, problems
 
@@ -322,7 +335,7 @@ def repair_wav(path, name_for, ref=None, note=None):
                              "sounds wrong, run again with --ref and a good recording from the same device")
         tag, ch, rate, brate, align, bits = _fmt_ok(fmt_body)
         if tag == 1 or tag == 0xFFFE:
-            align = ch * ((bits + 7) // 8); brate = rate * align
+            align = _align(ch, bits, align); brate = rate * align
             fmt_body = struct.pack("<HHIIHH", tag, ch, rate, brate, align, bits) + fmt_body[16:]
         if a["data"]:
             ds, claimed = a["data"]

@@ -22,7 +22,7 @@ verify exit codes: 0 all good, 1 something outside the repair scripts differs (w
 (no fingerprint list on a developer copy), 3 the repair scripts were altered (repairs are refused).
 Uses only the Python 3 standard library.
 """
-import hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile
+import errno, hashlib, http.client, json, os, platform, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile, zlib
 
 API = "https://api.github.com/repos/arancool3000/unbrick/releases/latest"
 MANIFEST = "MANIFEST.sha256"
@@ -31,9 +31,13 @@ UPDATE_PUBLIC_KEYS = ["ecb26bb0cf2e11ca9c5b7161da8623c108b38d6ba72eb84ad6a131a87
 SCOPE_DIRS = ("ScanAndFix", "Tools", "brand", "Unbrick.app")
 ROOT_FILES = ("Unbrick.exe", "Unbrick.desktop", "Unbrick-Mac.zip")   # the phone edition ships the Mac app zipped
 SKIP_DIRS = {"Tools/clamav-db"}                       # virus definitions change every day
+# What the person's own tools download onto the stick (tool shop, driver packs, AI models...): never "added", never moved aside
+OWN_DIRS = tuple("Tools/" + d + "/" for d in ("3rdparty", "netdrivers", "community-db", "AI", "ChromeOS", "MCU", "Drivers"))
 JUNK_DIRS = {"__pycache__", ".Spotlight-V100", ".fseventsd", ".Trashes", "System Volume Information"}
 JUNK_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 STAGING = ".unbrick-update"
+READY = "ready.json"                                  # in STAGING: everything is downloaded and checked, the swap has begun
+DISK_ERRORS = {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS, errno.ENOENT, errno.ENODEV, errno.ENXIO, errno.EACCES, errno.EPERM, errno.EINVAL, errno.EBADF}
 UA = "Unbrick-selfcheck"
 EXIT_OK, EXIT_WARN, EXIT_CANT, EXIT_TAMPERED = 0, 1, 2, 3
 
@@ -127,7 +131,17 @@ def manifest_text(entries):
 def write_atomic(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f: f.write(data)
+    durable(tmp)
     os.replace(tmp, path)
+
+
+def durable(path):
+    """Wait until a file has really reached the stick: one pulled out too soon otherwise keeps empty files."""
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+        try: os.fsync(fd)
+        finally: os.close(fd)
+    except OSError: pass
 
 
 def cmd_manifest(stick, args):
@@ -205,7 +219,7 @@ def safe_extra(rel):
 
 def compare(stick, expected, only=None):
     """-> (altered, gone, unexpected, unreadable), each a sorted list of paths."""
-    def wanted(r): return not only or r.split("/")[0] in only
+    def wanted(r): return (not only or r.split("/")[0] in only) and not r.startswith(OWN_DIRS)
     exp = {r: h for r, h in expected.items() if wanted(r)}
     have = set(walk(stick, only))
     altered, gone, unreadable = [], [], []
@@ -215,7 +229,7 @@ def compare(stick, expected, only=None):
         try:
             if sha256(p) != h: altered.append(r)
         except OSError: unreadable.append(r)
-    extra = [r for r in have - set(exp)]
+    extra = [r for r in have - set(exp) if wanted(r)]
     owned = extras_owned(stick) if extra else {}
     unexpected = sorted(r for r in extra if not owned.get(r))
     return altered, gone, unexpected, unreadable
@@ -250,6 +264,10 @@ def check(stick, only=None, force=False, quiet=False):
     if gone: say(f"  {len(gone)} file(s) are missing:"); listing("gone", gone)
     if unexpected: say(f"  {len(unexpected)} file(s) were added that the stick never had:"); listing("added", unexpected)
     if unreadable: say(f"  {len(unreadable)} file(s) couldn't be read (the stick may be failing):"); listing("unreadable", unreadable)
+    if core and os.path.isdir(os.path.join(stick, STAGING)) and not force:   # the updater's folder: only there while it runs, or if it was cut short
+        say("  An update of this stick was cut short (it may have been unplugged), so its repair scripts are a mix of old and new.")
+        say("  Repairs are blocked until it's finished. Plug the stick in, connect to the internet and run the update again.")
+        return EXIT_TAMPERED
     if core:
         say("  ALERT: the repair scripts on this stick have been changed. That is a security problem: a changed "
             "script runs with admin rights and could harm this computer.")
@@ -293,25 +311,43 @@ def repairs_allowed(stick=None, force=False):
 def fetch(url, dest=None, limit=None, accept=None):
     """Download url (https, or file/plain path for tests). Returns bytes, or writes to dest and returns its size."""
     if "://" not in url: url = "file://" + urllib.request.pathname2url(os.path.abspath(url))
-    req = urllib.request.Request(url, headers={"User-Agent": UA, **({"Accept": accept} if accept else {})})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        if dest is None:
-            data = r.read((limit or 10 << 20) + 1)
-            if len(data) > (limit or 10 << 20): raise Stop("the release information is unexpectedly large, so it wasn't trusted")
-            return data
-        n = 0
-        with open(dest, "wb") as f:
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                f.write(chunk); n += len(chunk)
-        return n
+    n = tries = 0; last = time.time()
+    while True:
+        head = {"User-Agent": UA, **({"Accept": accept} if accept else {}), **({"Range": f"bytes={n}-"} if n else {})}
+        start = n
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=head), timeout=60) as r:
+                size = int(r.headers.get("Content-Length") or 0)
+                if dest is None:
+                    data = r.read((limit or 10 << 20) + 1)
+                    if len(data) > (limit or 10 << 20): raise Stop("the release information is unexpectedly large, so it wasn't trusted")
+                    if len(data) < size: raise ConnectionError("cut off")
+                    return data
+                if n and getattr(r, "status", None) != 206: n = start = 0   # this server can't carry on part-way
+                total = n + size
+                with open(dest, "ab" if n else "wb") as f:
+                    for chunk in iter(lambda: r.read(1 << 20), b""):
+                        f.write(chunk); n += len(chunk)
+                        if time.time() - last > 15: last = time.time(); say(f"    {n >> 20} of {max(total, n) >> 20} MB")
+            if n < total: raise ConnectionError("cut off")
+            return n
+        except (OSError, http.client.HTTPException) as e:
+            if dest is None or isinstance(e, urllib.error.HTTPError) or getattr(e, "errno", None) in DISK_ERRORS: raise
+            tries = 1 if n > start > 0 else tries + 1                # as long as it moves forward it may carry on
+            if not n or tries > 4: raise
+            say(f"    The connection dropped. Carrying on from {n >> 20} MB..."); time.sleep(2 * tries)
 
+
+FULL = "the stick is full. Nothing was changed. Free some space (old folders in Backups on the stick can go) and try again"
 
 def net_reason(e):
     if isinstance(e, urllib.error.HTTPError):
         if e.code == 404: return "GitHub has no published release yet"
         if e.code in (403, 429): return "GitHub is limiting how often it can be asked. Try again in an hour"
         return f"GitHub answered with an error ({e.code}). Try again later"
-    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)) or "timed out" in str(e):
+    if getattr(e, "errno", None) in (errno.ENOSPC, errno.EDQUOT): return FULL
+    if getattr(e, "errno", None) in DISK_ERRORS: return "the stick couldn't be written to. Check it's still plugged in and not locked, then try again"
+    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)) or "timed out" in str(e):
         return "couldn't reach GitHub. Check the internet connection and try again"
     return "the download failed. Try again later"
 
@@ -352,11 +388,14 @@ def cmd_update(stick, args):
     say(f"[1/{steps}] Looking for a newer version")
     if not os.path.isdir(os.path.join(stick, "ScanAndFix")):
         raise Stop(f"there's no ScanAndFix folder in {stick}, so this doesn't look like an Unbrick stick")
+    resumed = not args.get("check") and os.environ.get("MODE") != "scan" and resume(stick)
     try:
         rel = json.loads(fetch(api, accept="application/vnd.github+json").decode("utf-8"))
     except Stop: raise
     except (ValueError, UnicodeDecodeError): raise Stop("the release information from GitHub couldn't be understood. Try again later")
-    except Exception as e: raise Stop(net_reason(e))
+    except Exception as e:
+        if resumed: say("  Couldn't look for anything newer: " + net_reason(e) + "."); return EXIT_OK
+        raise Stop(net_reason(e))
     if not isinstance(rel, dict) or not isinstance(rel.get("assets"), list):
         raise Stop("the release information from GitHub couldn't be understood. Try again later")
     tag = str(rel.get("tag_name") or "").strip()
@@ -382,12 +421,13 @@ def cmd_update(stick, args):
     say(f"[2/{steps}] Getting the release's fingerprint list")
     work = os.path.join(stick, STAGING)
     shutil.rmtree(work, ignore_errors=True)
-    try: os.makedirs(work)
+    try: os.makedirs(work, exist_ok=True)
     except OSError: raise Stop("couldn't write to the stick. Check it isn't full or locked (read-only switch)")
     try:
         return update_from(stick, args, steps, assets, work, tag, here)
+    except OSError as e: raise Stop(net_reason(e))
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not os.path.isfile(os.path.join(work, READY)): shutil.rmtree(work, ignore_errors=True)
 
 
 def update_from(stick, args, steps, assets, work, tag, here):
@@ -402,7 +442,7 @@ def update_from(stick, args, steps, assets, work, tag, here):
         mb = max(1, zip_asset["size"] >> 20)
         free = shutil.disk_usage(stick).free
         if zip_asset["size"] and free < zip_asset["size"] * 2 + (50 << 20):
-            raise Stop(f"the stick needs about {mb * 2 + 50} MB free for the update and has {free >> 20} MB. Free some space and try again")
+            raise Stop(f"the stick needs about {mb * 2 + 50} MB free for the update and has {free >> 20} MB. Free some space (old folders in Backups on the stick can go) and try again")
         say(f"  Downloading {zip_name} ({mb} MB)...")
         try: fetch(zip_asset["url"], dest=zpath)
         except Exception as e: raise Stop(net_reason(e))
@@ -423,14 +463,14 @@ def update_from(stick, args, steps, assets, work, tag, here):
     except UnicodeDecodeError: raise Stop("the release's fingerprint list is damaged, so nothing was changed")
     except Exception as e: raise Stop(net_reason(e))
     # the fingerprint list must be signed by Unbrick's update key: a hacked GitHub account can't push a fake update
-    sig = assets.get(norm_asset(MANIFEST + ".sig"))
+    sig = assets.get(norm_asset(MANIFEST + ".sig")); sigtext = ""
     if UPDATE_PUBLIC_KEYS:
         if not sig: raise Stop("this release isn't signed, so it can't be trusted and nothing was changed")
         try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import ed25519verify
-            sbytes = bytes.fromhex(fetch(sig["url"]).decode("ascii").strip())
-            ok = any(ed25519verify.verify(bytes.fromhex(k), text.encode("utf-8"), sbytes) for k in UPDATE_PUBLIC_KEYS)
+            sigtext = fetch(sig["url"]).decode("ascii").strip()
+            ok = signed(text, sigtext)
         except Stop: raise
+        except (OSError, http.client.HTTPException) as e: raise Stop(net_reason(e))
         except Exception: ok = False
         if not ok: raise Stop("this release's signature doesn't match Unbrick's key, so nothing was changed")
         say("  Signature checked: this update really comes from Unbrick.")
@@ -447,23 +487,24 @@ def update_from(stick, args, steps, assets, work, tag, here):
             if os.path.isfile(p) and sha256(p) == h: continue
         except OSError: pass
         need.append(r)
-    retired = [r for r in sorted(old) if r not in new and os.path.isfile(os.path.join(stick, r))]
+    retired = retired_files(stick, old, new)
     if not need and not retired:
         say("  Every file already matches the latest release.")
         if old != new or (tag and here != tag):
-            write_atomic(os.path.join(stick, MANIFEST), manifest_text(new))
-            if tag: write_atomic(os.path.join(stick, "VERSION"), tag + "\n")
+            if os.environ.get("MODE") != "scan":
+                write_atomic(os.path.join(stick, MANIFEST), manifest_text(new))
+                if tag: write_atomic(os.path.join(stick, "VERSION"), tag + "\n")
         return finish_definitions(stick, args, steps)
-    say(f"  {len(need)} file(s) to download" + (f", {len(retired)} old file(s) no longer used" if retired else "") + ":")
+    say(f"  {len(need)} file(s) to download" + (f", {len(retired)} file(s) to move aside" if retired else "") + ":")
     listing("new or changed", need, 10)
-    listing("no longer used", retired, 10)
+    listing("not part of this version", retired, 10)
     if not confirm(f"Update {len(need) + len(retired)} file(s)? The current ones are kept in a backup."):
         return EXIT_OK
 
     say(f"[4/{steps}] Downloading and checking the new files")
     names = [r.rsplit("/", 1)[-1] for r in new]
     unique = {b for b in names if names.count(b) == 1}
-    staged, modes = {}, {}
+    modes = {}
     for r in need:
         dst = os.path.join(work, "files", *r.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -471,7 +512,9 @@ def update_from(stick, args, steps, assets, work, tag, here):
         ok = False
         if a:
             try: fetch(a["url"], dest=dst); ok = sha256(dst) == new[r]
-            except Exception: ok = False
+            except Exception as e:
+                if getattr(e, "errno", None) in DISK_ERRORS and not isinstance(e, urllib.error.URLError): raise Stop(net_reason(e))
+                ok = False
         if not ok:
             z = open_zip()
             if not z or (prefix + r) not in znames:
@@ -480,7 +523,8 @@ def update_from(stick, args, steps, assets, work, tag, here):
                 raise Stop(f"the release doesn't contain {r}, so nothing was changed. Try again later")
             try:
                 with z.open(prefix + r) as src, open(dst, "wb") as out: shutil.copyfileobj(src, out, 1 << 20)
-            except (OSError, zipfile.BadZipFile, RuntimeError):
+            except (OSError, zipfile.BadZipFile, RuntimeError, EOFError, NotImplementedError, zlib.error) as e:
+                if getattr(e, "errno", None) in DISK_ERRORS: raise Stop(net_reason(e))
                 raise Stop(f"the downloaded {zip_name} is damaged, so nothing was changed. Try again later")
             modes[r] = z.getinfo(prefix + r)
         try: good = sha256(dst) == new[r]
@@ -488,63 +532,134 @@ def update_from(stick, args, steps, assets, work, tag, here):
         if not good:
             raise Stop(f"the downloaded copy of {r} doesn't match its fingerprint. Nothing was changed. "
                        "Try again later; if it keeps happening, the download is being tampered with")
-        staged[r] = dst
-    say(f"  All {len(staged)} downloaded file(s) match their fingerprints.")
+        durable(dst)
+    say(f"  All {len(need)} downloaded file(s) match their fingerprints.")
 
     say(f"[5/{steps}] Backing up and replacing")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    bdir = os.path.join(stick, "Backups", f"update-{stamp}")
-    moved, placed = [], []   # (target, backup) pairs and new targets, for putting things back on failure
-    try:
-        os.makedirs(bdir, exist_ok=True)
-        for r in sorted(set(need) | set(retired) | {MANIFEST, "VERSION"}):
-            t = os.path.join(stick, *r.split("/"))
-            if not os.path.isfile(t): continue
-            b = os.path.join(bdir, *r.split("/"))
-            os.makedirs(os.path.dirname(b), exist_ok=True)
-            if r in (MANIFEST, "VERSION"): shutil.copy2(t, b)
-            else: os.replace(t, b); moved.append((t, b))   # a move works even for a running app on Windows
-        for r in need:
-            t = os.path.join(stick, *r.split("/"))
-            os.makedirs(os.path.dirname(t), exist_ok=True)
-            b = os.path.join(bdir, *r.split("/"))
-            old_mode = os.stat(b).st_mode & 0o777 if os.path.isfile(b) else None
-            os.replace(staged[r], t); placed.append(t)
-            if os.name == "posix":
-                try: os.chmod(t, file_mode(r, modes.get(r), old_mode))
-                except OSError: pass   # exFAT/FAT sticks don't keep permissions
-        write_atomic(os.path.join(stick, MANIFEST), manifest_text(new))
-        if tag: write_atomic(os.path.join(stick, "VERSION"), tag + "\n")
-    except (OSError, KeyboardInterrupt):
-        for t in placed:
-            try: os.remove(t)   # our own new copy, not user data
-            except OSError: pass
-        for t, b in moved:
-            try: os.replace(b, t)
-            except OSError: pass
-        for f in (MANIFEST, "VERSION"):
-            b = os.path.join(bdir, f)
-            if os.path.isfile(b):
-                try: shutil.copy2(b, os.path.join(stick, f))
-                except OSError: pass
-        raise Stop("a file on the stick couldn't be replaced (it may be in use, or the stick is full or locked). "
-                   "Everything was put back as it was. Close the Unbrick app and try again")
-    rel_b = os.path.relpath(bdir, stick)
+    write_atomic(os.path.join(work, MANIFEST), text); write_atomic(os.path.join(work, MANIFEST + ".sig"), sigtext)
+    write_atomic(os.path.join(work, READY), json.dumps({"tag": tag, "modes": {r: file_mode(r, z) & 0o777 for r, z in modes.items()}}))
+    rel_b = swap(stick, work, new, need, retired, tag, {r: file_mode(r, z) for r, z in modes.items()})
+    shutil.rmtree(work, ignore_errors=True)
     say(f"  Updated {len(need)} file(s); {len(retired)} old file(s) moved aside. The previous files are kept in {rel_b}.")
     altered, gone, _, unreadable = compare(stick, {r: new[r] for r in need})
     if altered or gone or unreadable:
         say("  WARNING: some updated files don't read back correctly. The stick may be failing; copy it to a new one.")
+        finish_definitions(stick, args, steps); return EXIT_CANT   # never "done", and not "only the definitions"
     else:
         say(f"  Checked again: the updated files match. This stick is now {tag or 'the latest release'}.")
+        cmd_spare(stick, args)   # so heal can mend the new files without internet
     return finish_definitions(stick, args, steps)
+
+
+def signed(text, sigtext):
+    if not UPDATE_PUBLIC_KEYS: return True
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import ed25519verify
+        return any(ed25519verify.verify(bytes.fromhex(k), text.encode("utf-8"), bytes.fromhex(sigtext.strip())) for k in UPDATE_PUBLIC_KEYS)
+    except Exception: return False
+
+
+def retired_files(stick, old, new):
+    """What an update moves to Backups: files only the old version had, and anything in ScanAndFix that isn't part of
+    the new one (left by an update that was cut short, say: verify blocks repairs while it's there)."""
+    out = {r for r in old if r not in new and not r.startswith(OWN_DIRS) and os.path.isfile(os.path.join(stick, r))}
+    if any(r.startswith("Tools/") or "/" not in r for r in out): out -= set(extras_owned(stick))   # downloaded by the stick itself
+    out |= {r for r in walk(stick, ("ScanAndFix",)) if r not in new}
+    low = {r.lower(): r for r in new}
+    def same(r):   # only the capitals changed, and FAT/exFAT/Mac sticks see one file
+        try: return r.lower() in low and os.path.samefile(os.path.join(stick, r), os.path.join(stick, low[r.lower()]))
+        except OSError: return False
+    return sorted(r for r in out if not same(r))
+
+
+def swap(stick, work, new, need, retired, tag, modes, undo=True):
+    """Put the downloaded, checked files in place, one at a time. A file is always either the old one or the new one, so
+    a stick pulled out half-way still starts; READY stays until the end, so the next run finishes the job (resume)."""
+    bdir = os.path.join(stick, "Backups", "update-" + time.strftime("%Y%m%d-%H%M%S"))
+    moved, placed = [], []   # (target, backup) pairs and brand-new files, for putting things back on failure
+    try:
+        os.makedirs(bdir, exist_ok=True)
+        for r in (MANIFEST, "VERSION"):
+            if os.path.isfile(os.path.join(stick, r)): shutil.copy2(os.path.join(stick, r), os.path.join(bdir, r))
+        for r in need:
+            t, b, src = os.path.join(stick, *r.split("/")), os.path.join(bdir, *r.split("/")), os.path.join(work, "files", *r.split("/"))
+            os.makedirs(os.path.dirname(t), exist_ok=True); os.makedirs(os.path.dirname(b), exist_ok=True)
+            old_mode, done = None, False
+            if os.path.isfile(t):
+                old_mode = os.stat(t).st_mode & 0o777
+                try:
+                    if os.path.getsize(t) <= SPARE_MAX: shutil.copy2(t, b); os.replace(src, t); done = True
+                except OSError: pass   # no room for a copy, or a program that's running (Windows): move it instead
+                if not done: os.replace(t, b)
+                moved.append((t, b))
+            if not done:
+                if old_mode is None: placed.append(t)
+                os.replace(src, t)
+            if os.name == "posix":
+                try: os.chmod(t, modes.get(r) or file_mode(r, None, old_mode))
+                except OSError: pass   # exFAT/FAT sticks don't keep permissions
+        for r in retired:
+            t, b = os.path.join(stick, *r.split("/")), os.path.join(bdir, *r.split("/"))
+            os.makedirs(os.path.dirname(b), exist_ok=True); os.replace(t, b); moved.append((t, b))
+        write_atomic(os.path.join(stick, MANIFEST), manifest_text(new))
+        if tag: write_atomic(os.path.join(stick, "VERSION"), tag + "\n")
+        if hasattr(os, "sync"): os.sync()   # everything on the stick before the spare downloads go
+        return os.path.relpath(bdir, stick)
+    except (OSError, KeyboardInterrupt):
+        if not undo: raise Stop("the update couldn't be finished (the stick may be full, locked or unplugged, or a file is in use). Close the Unbrick app and run the update again: it carries on")
+        stuck = 0
+        for t in placed:
+            try: os.remove(t)   # our own new copy, not user data
+            except FileNotFoundError: pass
+            except OSError: stuck += 1
+        for t, b in moved:
+            try: os.replace(b, t)
+            except OSError: stuck += 1
+        for f in (MANIFEST, "VERSION"):
+            b = os.path.join(bdir, f)
+            if os.path.isfile(b):
+                try: shutil.copy2(b, os.path.join(stick, f))
+                except OSError: stuck += 1
+        if stuck or not os.path.isdir(os.path.join(stick, "ScanAndFix")):
+            raise Stop("the stick stopped answering part-way (was it unplugged?). Plug it back in and run the update again: it finishes the job")
+        shutil.rmtree(work, ignore_errors=True)
+        raise Stop("a file on the stick couldn't be replaced (it may be in use, or the stick is full or locked). "
+                   "Everything was put back as it was. Close the Unbrick app and try again")
+
+
+def resume(stick):
+    """Finish an update that was cut short while files were being swapped (stick unplugged, power cut). No internet needed:
+    the new files are still on the stick, and they are checked again first. -> True if the update is now complete."""
+    work = os.path.join(stick, STAGING)
+    if not os.path.isfile(os.path.join(work, READY)): return False
+    try:
+        info = json.load(open(os.path.join(work, READY), encoding="utf-8")); tag = str(info.get("tag") or "")
+        with open(os.path.join(work, MANIFEST), encoding="utf-8", newline="") as f: text = f.read()
+        if not signed(text, open(os.path.join(work, MANIFEST + ".sig"), encoding="ascii").read()): return False
+        new = parse_manifest(text)
+        try: here = open(os.path.join(stick, "VERSION"), encoding="utf-8").read()
+        except OSError: here = ""
+        if vtuple(tag) and vtuple(here) and vtuple(tag) < vtuple(here): return False   # a newer version was copied on since
+        def matches(p, h):
+            try: return os.path.isfile(p) and sha256(p) == h
+            except OSError: return False
+        need = [r for r, h in sorted(new.items()) if not matches(os.path.join(stick, r), h)]
+        if not all(matches(os.path.join(work, "files", *r.split("/")), new[r]) for r in need): return False
+        try: old = read_manifest(stick) or {}
+        except Stop: old = {}
+        modes = {r: m for r, m in (info.get("modes") or {}).items() if isinstance(m, int)}
+    except (OSError, ValueError, AttributeError, Stop): return False
+    say("  The last update was cut short. Finishing it now with the files already on the stick...")
+    rel_b = swap(stick, work, new, need, retired_files(stick, old, new), tag, modes, undo=False)   # half of it is in place already: only forwards from here
+    shutil.rmtree(work, ignore_errors=True)
+    say(f"  Finished: this stick is now {tag or 'up to date'}. The previous files are kept in {rel_b}.")
+    return True
 
 
 def confirm(question):
     if os.environ.get("MODE") == "auto" or ARGS.get("yes"): return True
     if os.environ.get("MODE") == "scan": return False
-    if not sys.stdin or not sys.stdin.isatty():
-        say("  Nothing was changed: run again with --yes to update.")
-        return False
+    if not sys.stdin or not sys.stdin.isatty(): return True   # the app's Update button: pressing it was the answer
     try: yes = input(f"  {question} [y/N] ").strip().lower().startswith("y")
     except EOFError: yes = False
     if not yes: say("  Nothing was changed.")
@@ -653,7 +768,15 @@ def cmd_spare(stick, args):
             if sha256(src) != h: continue          # never keep a spare of a file that's already damaged
             os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst + ".tmp"); os.replace(dst + ".tmp", dst); n += 1
         except OSError: pass
-    say(f"  Spare copies ready ({n} new).")
+        try: os.remove(dst + ".tmp")
+        except OSError: pass
+    keep = set(expected.values())
+    for d, _, fs in os.walk(os.path.join(stick, SPARE)):   # spares of older versions only take up room
+        for f in fs:
+            if f not in keep:
+                try: os.remove(os.path.join(d, f))
+                except OSError: pass
+    if n or args.get("cmd") == "spare": say(f"  Spare copies ready ({n} new).")
     return EXIT_OK
 
 def other_drives(stick):
@@ -679,35 +802,43 @@ def cmd_heal(stick, args):
     """Find damaged or missing files and put back good copies: from the spare store, then any other Unbrick drive
     plugged in, then (if online) the latest signed release. Every copy is checked against its fingerprint first."""
     quiet = args.get("quiet")
+    resume(stick)
     expected = read_manifest(stick)
     if not expected:
         if not quiet: say(f"  Not checked: there's no {MANIFEST} here.")
         return EXIT_CANT
-    altered, gone, _unexpected, unreadable = compare(stick, expected)
+    altered, gone, unexpected, unreadable = compare(stick, expected)
     bad = altered + gone + unreadable
     if not bad:
+        cmd_spare(stick, args)
+        extra = [r for r in unexpected if r.startswith("ScanAndFix/")]
+        if extra:
+            say(f"  {len(extra)} file(s) in ScanAndFix aren't part of Unbrick. Run the update to move them aside (they are kept in Backups):"); listing("added", extra, 10)
+            return EXIT_WARN
         if not quiet: say(f"  All {len(expected)} files are healthy.")
-        cmd_spare(stick, args) if not os.path.isdir(os.path.join(stick, SPARE)) else None
         return EXIT_OK
     say(f"  {len(bad)} file(s) need mending.")
-    others = other_drives(stick); fixed, left = [], []
+    others = other_drives(stick); fixed, left = [], []; tmp = os.path.join(stick, SPARE, "heal.tmp")
     for rel in bad:
         h = expected[rel]; dst = os.path.join(stick, rel)
         cands = [spare_path(stick, h)] + [os.path.join(o, rel) for o in others] + [spare_path(o, h) for o in others]
         for c in cands:
             try:
                 if os.path.isfile(c) and sha256(c) == h:
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copyfile(c, dst + ".heal"); os.replace(dst + ".heal", dst)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True); os.makedirs(os.path.dirname(tmp), exist_ok=True)
+                    shutil.copyfile(c, tmp); durable(tmp); os.replace(tmp, dst)
                     if sha256(dst) == h: fixed.append(rel); break
             except OSError: continue
         else: left.append(rel)
-    for r in fixed: say(f"    FIXED: {r}")
+    listing("FIXED", fixed, 10)
     if left:
         say(f"  {len(left)} file(s) had no good copy nearby.")
         if args.get("yes"):
             say("  Fetching genuine copies from the latest signed release...")
-            try: return cmd_update(stick, args)
+            try:
+                rc = cmd_update(stick, args); now = read_manifest(stick) or {}; bad = compare(stick, now)
+                left = bad[0] + bad[1] + bad[3]                 # an update that had nothing newer to give leaves them damaged
+                if not left: return rc
             except Stop as e: say(f"  Couldn't download them: {e}.")
         else:
             say("  Connect to the internet and run: selfcheck.py heal --yes  (or plug in another Unbrick drive).")
@@ -748,6 +879,8 @@ def main(argv):
         ARGS = parse(argv)
         if ARGS["cmd"] == "help": say(__doc__.strip()); return EXIT_OK
         if not ARGS["cmd"]: raise Stop(f"no task was given. {USAGE}")
+        try: sys.stdout.reconfigure(errors="replace")   # a stick or folder name this screen can't show must not stop the check
+        except (AttributeError, ValueError): pass
         stick = os.path.abspath(os.path.expanduser(ARGS["stick"] or default_stick()))
         if not os.path.isdir(stick): raise Stop(f"the folder {stick} doesn't exist. Check the stick is plugged in")
         return COMMANDS[ARGS["cmd"]](stick, ARGS)

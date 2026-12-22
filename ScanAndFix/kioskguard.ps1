@@ -104,7 +104,7 @@ $Label = New-Object System.Windows.Forms.Label
 $Label.Dock = 'Fill'; $Label.TextAlign = 'MiddleCenter'; $Label.ForeColor = [System.Drawing.Color]::White
 $Label.Font = New-Object System.Drawing.Font('Segoe UI', 36)
 $Cover.Controls.Add($Label)
-$Cover.add_FormClosing({ param($s, $e) if (-not $script:Quitting) { $e.Cancel = $true } })   # Alt+F4 does nothing
+$Cover.add_FormClosing({ param($s, $e) if (-not $script:Quitting -and $e.CloseReason -ne [System.Windows.Forms.CloseReason]::WindowsShutDown) { $e.Cancel = $true } })   # Alt+F4 does nothing
 $script:Quitting = $false
 function ShowCover([string]$msg) {
   $Label.Text = $msg
@@ -185,7 +185,7 @@ function Restarted {
 # ---- main loop ----
 Note "guardian started (user $env:USERNAME, app $($Cfg.app))"
 $hungSince = $null; $notFrontSince = $null; $lastSlow = [datetime]::MinValue; $lastHealth = [datetime]::MinValue
-$outOfOrderSince = $null; $rebootAt = $null; $startedAt = [datetime]::MinValue
+$outOfOrderSince = $null; $rebootAt = $null; $noWindowSince = $null; $startedAt = [datetime]::MinValue
 if ((AppProcs).Count -eq 0) { ShowCover ([string]$Cfg.message); StartApp; $startedAt = Get-Date }
 while ($true) {
   try {
@@ -225,7 +225,20 @@ while ($true) {
       else { $script:Mode = 'reboot' }
       continue
     }
-    if ($h -eq [IntPtr]::Zero) { if (-not $starting) { ShowCover ([string]$Cfg.message) }; continue }
+    if ($h -eq [IntPtr]::Zero) {   # running but nothing on screen (Edge often idles in the background like this): don't sit on the cover forever
+      if ($starting) { continue }
+      ShowCover ([string]$Cfg.message)
+      if (-not $noWindowSince) { $noWindowSince = $now }
+      elseif (($now - $noWindowSince).TotalSeconds -ge [double]$Cfg.hungSeconds) {
+        Tell 'app is running but shows no window: restarting it'
+        $noWindowSince = $null; $r = Restarted
+        if ($r -eq 'retry') { StartApp; $startedAt = Get-Date }
+        elseif ($r -eq 'outoforder') { $script:Mode = 'outoforder'; $outOfOrderSince = $now; KillApp }
+        else { $script:Mode = 'reboot' }
+      }
+      continue
+    }
+    $noWindowSince = $null
 
     # hung? ("Not Responding")
     if ([UnbrickKG.Win]::IsHungAppWindow($h)) {

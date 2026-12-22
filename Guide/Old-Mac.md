@@ -23,7 +23,8 @@ These Macs have no T2 chip and no Secure Boot, so there is nothing to switch off
 
 1. Plug the stick into one of the Mac's USB ports directly, not through a hub. It appears on the desktop as
    **Unbrick**. Catalina and Big Sur can read and write it.
-2. Open **Unbrick (Intel Mac).app** at the top of the stick. (The plain **Unbrick.app** is for Apple silicon Macs and
+2. Open **Unbrick (Intel Mac).app** at the top of the stick (on a phone-made stick, open **Unbrick-mac-intel.zip** first and
+   run the app it unpacks). (The plain **Unbrick.app** is for Apple silicon Macs and
    won't open on Intel.) The app isn't signed by Apple yet, so the first time, **right-click it and choose Open**, then
    Open again.
 3. Type the Mac's password when asked. The 10-second countdown starts. Click **Let me choose** and pick

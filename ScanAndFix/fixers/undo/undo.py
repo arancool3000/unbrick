@@ -21,6 +21,7 @@ Plain-English lines only. Exit codes: 0 fine, 1 something still wrong, 2 could n
 Every change is backed up on the stick first and logged in Undo/last-change/<computer id>/log.jsonl.
 Nothing is deleted: removed things go to Quarantine/ with a restore line.
 """
+import atexit
 import gzip
 import hashlib
 import io
@@ -43,7 +44,8 @@ APT_MARK = "Unbrick::Undo=1"          # put on every apt command we run, so our 
 KERNEL_PKG = re.compile(r"^(linux-(image|modules|headers|kbuild|tools)-|raspberrypi-kernel|raspberrypi-bootloader|linux-image$)")
 SECRET = re.compile(r"^etc/(g?shadow|security/opasswd)|^etc/ssh/.*_key$|^etc/ssl/private/|^etc/NetworkManager/system-connections/"
                     r"|^etc/wpa_supplicant/|\.key$|\.pem$|^etc/sudoers|^etc/krb5\.keytab|^etc/.*(secret|token|credentials)"
-                    r"|^etc/netplan/|^etc/wireguard/|^etc/openvpn/|^etc/ppp/|^etc/iwd/|^etc/letsencrypt/|\.(keytab|p12|pfx|psk)$")
+                    r"|^etc/netplan/|^etc/wireguard/|^etc/openvpn/|^etc/ppp/|^etc/iwd/|^etc/letsencrypt/|\.(keytab|p12|pfx|psk|jks|kdbx)$"
+                    r"|^etc/mysql/debian\.cnf$|^etc/postfix/sasl|^etc/cloud/|^etc/smbcredentials|^etc/davfs2/|^etc/pki/.*private")
 # generated or per-machine files that must never be "put back"
 NOISE = re.compile(r"^etc/(machine-id|adjtime|resolv\.conf|mtab|ld\.so\.cache|\.pwd\.lock|fake-hwclock\.data|hostname|hosts|"
                    r"passwd|group|subuid|subgid|.*-$|.*\.(dpkg|ucf)-(old|new|dist|bak)$|\.git/|\.etckeeper|"
@@ -98,6 +100,7 @@ class Ctx(object):
         self.days = days
         self.yes = yes
         self.now = time.time()
+        self.run = None                                    # changes made by one press of Fix are undone together
         self.id = self.computer_id()
         self.logdir = os.path.join(self.stick, "Undo", "last-change", self.id)
         self.mirror = self.p("/var/lib/unbrick/undo-log.jsonl")
@@ -124,21 +127,26 @@ class Ctx(object):
 # ------------------------------------------------------------------ the undo log
 
 def log_read(ctx):
-    rows = []
+    rows = {}
     for path in (os.path.join(ctx.logdir, "log.jsonl"), ctx.mirror):
+        mine = {}
         try:
             with open(path) as f:
                 for line in f:
                     try:
-                        rows.append(json.loads(line))
-                    except ValueError:
+                        r = json.loads(line)
+                        mine.setdefault(r.get("id"), []).append(r)
+                    except (ValueError, AttributeError):
                         pass
-            break
         except OSError:
             continue
+        for i, rs in mine.items():       # one copy may have missed lines (stick full or away): the longer one is complete
+            if len(rs) > len(rows.get(i, [])):
+                rows[i] = rs
     last = {}
-    for r in rows:                       # later lines update earlier ones with the same id
-        last.setdefault(r.get("id"), {}).update(r)
+    for rs in rows.values():
+        for r in rs:                     # later lines update earlier ones with the same id
+            last.setdefault(r.get("id"), {}).update(r)
     return sorted(last.values(), key=lambda r: r.get("time", 0))
 
 
@@ -148,8 +156,12 @@ def log_write(ctx, entry):
     for path in (os.path.join(ctx.logdir, "log.jsonl"), ctx.mirror):
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "a") as f:
-                f.write(line)
+            with open(path, "ab+") as f:
+                if f.tell():                               # after a line cut short by a full stick, start a new one
+                    f.seek(-1, 2)
+                    if f.read(1) != b"\n":
+                        f.write(b"\n")
+                f.write(line.encode())
                 f.flush()
                 os.fsync(f.fileno())
             ok = True
@@ -170,8 +182,86 @@ def new_entry(ctx, kind, what):
         os.makedirs(bdir)
     except OSError:
         raise Plain("Can't write to the stick (full or read-only), so nothing was changed: every change is backed up there first.")
-    return {"id": os.path.basename(bdir), "time": time.time(), "kind": kind, "what": what, "state": "started",
-            "backup": os.path.relpath(bdir, ctx.stick), "undo": {}}
+    e = {"id": os.path.basename(bdir), "time": time.time(), "kind": kind, "what": what, "state": "started",
+         "backup": os.path.relpath(bdir, ctx.stick), "undo": {}}
+    if ctx.run:
+        e["run"] = ctx.run
+    return e
+
+
+def keep(ctx, entry, full, rel):
+    """Back up one file on the stick. Sticks (FAT, exFAT) can't store owners, permissions or links, so those go in the log."""
+    dst = os.path.join(ctx.stick, entry["backup"], rel)
+    st = os.lstat(full)
+    meta = {"mode": stat_.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid, "mtime": st.st_mtime_ns}
+    if stat_.S_ISLNK(st.st_mode):
+        meta["link"] = os.readlink(full)
+    elif not stat_.S_ISREG(st.st_mode):
+        raise OSError("not an ordinary file")
+    else:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(full, dst)
+        if not same_file(full, dst):
+            raise OSError("the backup copy differs")
+    entry["undo"].setdefault("meta", {})[rel] = meta
+
+
+def set_meta(path, meta):
+    """Owner first: changing it clears some permission bits. A FAT start-up partition refuses these, which is fine."""
+    for f in (lambda: os.chown(path, meta["uid"], meta["gid"]), lambda: os.chmod(path, meta["mode"]),
+              lambda: os.utime(path, ns=(meta["mtime"], meta["mtime"])) if "mtime" in meta else None):
+        try:
+            f()
+        except OSError:
+            pass
+
+
+def sha(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def wrote(entry, full, path):
+    """Remember what we put there, so undo can tell when the person has edited it since."""
+    if not os.path.islink(full):
+        entry["undo"].setdefault("wrote", {})[path] = sha(full)
+
+
+def put_back(ctx, entry, rel, path):
+    """Undo one replaced file from its backup. A version edited since then is kept on the stick first."""
+    u = entry["undo"]
+    src, full, meta = os.path.join(ctx.stick, entry["backup"], rel), ctx.p(path), u.get("meta", {}).get(rel)
+    link = (meta or {}).get("link")
+    if link is None and not os.path.lexists(src):
+        return False
+    ours_ = u.get("wrote", {}).get(path)
+    if ours_ and os.path.isfile(full) and not os.path.islink(full) and sha(full) != ours_ and not (link is None and same_file(src, full)):
+        aside = os.path.join(ctx.stick, entry["backup"], "changed-since", path.lstrip("/"))
+        os.makedirs(os.path.dirname(aside), exist_ok=True)
+        shutil.copyfile(full, aside)
+        if not same_file(full, aside):
+            return False
+        say("  %s was edited after Unbrick changed it; that edited version is kept on the stick in %s."
+            % (path, os.path.relpath(aside, ctx.stick)))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    tmp = full + ".unbrick-tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)                                     # our own leftover from an interrupted run
+    if link is not None:
+        os.symlink(link, tmp)
+    elif meta:
+        shutil.copyfile(src, tmp)
+        set_meta(tmp, meta)
+    else:
+        shutil.copy2(src, tmp, follow_symlinks=False)
+    if link is None and not same_file(src, tmp):
+        os.remove(tmp)
+        return False
+    os.rename(tmp, full)
+    return True
 
 
 def need_space(ctx, mb):
@@ -440,7 +530,7 @@ PATTERNS = [
     (re.compile(r"Process \d+ \(([^)]+)\) of user \d+ dumped core"), lambda m: ("core:" + m.group(1), "the program %s started crashing" % m.group(1))),
     (re.compile(r"\b([\w.+-]+)\[\d+\]: segfault at"), lambda m: ("core:" + m.group(1), "the program %s started crashing" % m.group(1))),
     (re.compile(r"Out of memory: Killed process \d+ \(([^)]+)\)"), lambda m: ("oom:" + m.group(1), "the computer started running out of memory (%s was stopped)" % m.group(1))),
-    (re.compile(r"(Kernel panic|Oops:|BUG: |general protection fault|kernel BUG at)"),
+    (re.compile(r"\bkernel: .*(Kernel panic|Oops:|BUG: |general protection fault|kernel BUG at)"),
      lambda m: ("kernel", "the system core (kernel) started reporting crashes")),
     (re.compile(r"Failed to start ([^.]{3,80})\.?$"), lambda m: ("start:" + m.group(1), "\"%s\" stopped starting" % m.group(1))),
 ]
@@ -1030,6 +1120,7 @@ def rollback_set(ctx, s, include_new=False):
     entry = new_entry(ctx, "packages", "put %s back to the versions from before %s" % (names(sorted(want) or new), when_l(s["when"])))
     bdir = os.path.join(ctx.stick, entry["backup"])
     tmp = tempfile.mkdtemp(prefix="unbrick-undo-")
+    atexit.register(shutil.rmtree, tmp, True)               # our own downloads
     net = None
     debs, missing = [], []
     for pkg, (ver, arch) in sorted(want.items()):
@@ -1061,11 +1152,15 @@ def rollback_set(ctx, s, include_new=False):
             log_write(ctx, entry)
             return "failed"
         backups.append(os.path.relpath(b, ctx.stick))
-    entry["undo"] = {"reinstall": backups, "unhold": sorted(want), "pkgs": {k: v[0] for k, v in want.items()},
+    marks = lambda what: set(run(ctx.chroot(["apt-mark", what]), timeout=60)[1].split())
+    held, auto = marks("showhold"), sorted(marks("showauto") & (set(want) | set(new)))
+    entry["undo"] = {"reinstall": backups, "unhold": sorted(set(want) - held), "auto": auto, "pkgs": {k: v[0] for k, v in want.items()},
                      "removed": new if include_new else []}
     entry["change"] = s["id"]
     log_write(ctx, entry)                                   # logged before anything changes
     ok, why = apt_install_debs(ctx, debs, set(want))
+    if ok and any(installed_version(ctx, k) != v[0] for k, v in want.items()):
+        ok, why = False, "some packages did not change version"
     if ok and include_new and new:
         ok, why = apt_remove(ctx, new)
     entry["end"] = time.time()
@@ -1078,10 +1173,14 @@ def rollback_set(ctx, s, include_new=False):
             warn("could not roll back the packages (%s); %s" % (why, "everything was put back as it was." if back else
                  "some packages were changed, and putting them back did not fully work: run 'undo.py undo' with this stick."))
         else:
+            entry["state"] = "not-needed"                    # nothing to undo, so "undo" must not stop here
+            log_write(ctx, entry)
             warn("could not roll back the packages (%s); nothing was changed." % why)
         return "failed"
     if want:
         run(ctx.chroot(["apt-mark", "hold"] + sorted(want)), timeout=60)
+        if set(auto) & set(want):                          # apt marks hand-installed files as "chosen by you"
+            run(ctx.chroot(["apt-mark", "auto"] + sorted(set(auto) & set(want))), timeout=60)
     entry["state"] = "done"
     log_write(ctx, entry)
     if want:
@@ -1160,10 +1259,9 @@ def set_grub_default(ctx, value, entry):
     path = ctx.p("/etc/default/grub")
     with open(path) as f:
         text = f.read()
-    bdir = os.path.join(ctx.stick, entry["backup"])
-    shutil.copy2(path, os.path.join(bdir, "etc-default-grub"))
-    shutil.copy2(ctx.p("/boot/grub/grub.cfg"), os.path.join(bdir, "grub.cfg"))
     entry["undo"] = {"restore": [["etc-default-grub", "/etc/default/grub"], ["grub.cfg", "/boot/grub/grub.cfg"]], "then": "update-grub"}
+    keep(ctx, entry, path, "etc-default-grub")
+    keep(ctx, entry, ctx.p("/boot/grub/grub.cfg"), "grub.cfg")
     log_write(ctx, entry)
     line = 'GRUB_DEFAULT="%s"' % value
     if re.search(r"^GRUB_DEFAULT=.*$", text, re.M):
@@ -1171,7 +1269,15 @@ def set_grub_default(ctx, value, entry):
     else:
         text += "\n" + line + "\n"
     write_atomic(path, text)
-    return update_grub(ctx)
+    wrote(entry, path, "/etc/default/grub")
+    log_write(ctx, entry)
+    if not update_grub(ctx):
+        return False
+    try:                                                   # a file in grub.d can override the choice: check it took
+        with open(ctx.p("/boot/grub/grub.cfg"), errors="replace") as f:
+            return 'default="%s"' % value in f.read()
+    except OSError:
+        return False
 
 
 def update_grub(ctx):
@@ -1266,6 +1372,7 @@ def pi_keep(ctx, quiet=False):
     entry["undo"] = {"quarantine": ["/" + os.path.relpath(dst, ctx.root)]}
     log_write(ctx, entry)
     tmp = dst + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)                  # our own half-made copy from an interrupted run
     os.makedirs(tmp, exist_ok=True)
     for n in files:
         shutil.copy2(os.path.join(boot, n), os.path.join(tmp, n))
@@ -1330,16 +1437,16 @@ def pi_previous(ctx):
     ver, src = sorted(older, key=lambda c: natural(c[0]))[-1]
     need_space(ctx, 5)
     entry = new_entry(ctx, "kernel", "start the earlier Raspberry Pi kernel %s" % ver)
-    bdir = os.path.join(ctx.stick, entry["backup"])
-    shutil.copy2(cfg, os.path.join(bdir, "config.txt"))
     rel_cfg = "/" + os.path.relpath(cfg, ctx.root)
     entry["undo"] = {"restore": [["config.txt", rel_cfg]], "quarantine": []}
+    keep(ctx, entry, cfg, "config.txt")
     log_write(ctx, entry)
     folder = PI_KEEP + ver
     dst = os.path.join(boot, folder)
     if src == "installed" and not os.path.isdir(dst):
         kimg = [n for n in safe_listdir(boot) if re.match(r"^kernel.*\.img$", n)]
         # the firmware picks the file name it normally would (kernel8.img, kernel_2712.img ...): copy the old kernel under each
+        shutil.rmtree(dst + ".tmp", ignore_errors=True)     # our own half-made copy from an interrupted run
         os.makedirs(dst + ".tmp", exist_ok=True)
         for n in kimg:
             shutil.copy2(ctx.p("/boot/vmlinuz-" + ver), os.path.join(dst + ".tmp", n))
@@ -1370,6 +1477,7 @@ def pi_previous(ctx):
         return False
     text = text.rstrip("\n") + "\n\n[all]\n# Unbrick: start the earlier kernel. Undo: remove these two lines.\nos_prefix=%s/\n" % folder
     write_atomic(cfg, text)
+    wrote(entry, cfg, rel_cfg)
     entry.update(state="done", end=time.time())
     log_write(ctx, entry)
     fixed("from the next restart the Raspberry Pi starts the earlier kernel %s (undo: undo.py undo)" % ver)
@@ -1424,15 +1532,15 @@ def etc_changes(ctx, since):
         rc, base, _ = run(["git", "-C", etc, "rev-list", "-1", "--before=@%d" % int(since), "HEAD"], timeout=30)
         base = base.strip()
         if base:
-            rc, o, _ = run(["git", "-C", etc, "diff", "--name-status", base], timeout=60)
-            for line in o.splitlines():
-                st, _, path = line.partition("\t")
+            rc, o, _ = run(["git", "-C", etc, "diff", "--name-status", "--no-renames", "-z", base], timeout=60)
+            f = o.split("\0")
+            for st, path in zip(f[::2], f[1::2]):
                 if path and not skip_etc("etc/" + path):
                     out.append({"path": "/etc/" + path, "how": "etckeeper", "base": base, "new": st.startswith("A")})
-            rc, o, _ = run(["git", "-C", etc, "ls-files", "--others", "--exclude-standard"], timeout=60)
-            for path in o.splitlines():
+            rc, o, _ = run(["git", "-C", etc, "ls-files", "--others", "--exclude-standard", "-z"], timeout=60)
+            for path in o.split("\0"):
                 p_ = os.path.join(etc, path)
-                if path and not skip_etc("etc/" + path) and os.path.getmtime(p_) >= since:
+                if path and not skip_etc("etc/" + path) and os.path.lexists(p_) and os.lstat(p_).st_mtime >= since:
                     out.append({"path": "/etc/" + path, "how": "etckeeper", "base": base, "new": True})
             return out
     snap = etc_snapshot_before(ctx, since)
@@ -1448,17 +1556,16 @@ def etc_changes(ctx, since):
                     if skip_etc(rel):
                         continue
                     try:
-                        if os.lstat(full).st_mtime < since:
-                            continue
+                        st = os.lstat(full)
                     except OSError:
+                        continue
+                    if st.st_mtime < since or not (stat_.S_ISREG(st.st_mode) or stat_.S_ISLNK(st.st_mode)):
                         continue
                     m = names_.get(rel)
                     if m is None:
                         out.append({"path": "/" + rel, "how": "snapshot", "base": snap, "new": True})
                     elif m.isfile():
-                        f = t.extractfile(m)
-                        with open(full, "rb") as h:
-                            if f.read() != h.read():
+                        if stat_.S_ISLNK(st.st_mode) or sha(full) != hashlib.sha256(t.extractfile(m).read()).hexdigest():
                                 out.append({"path": "/" + rel, "how": "snapshot", "base": snap, "new": False})
     except (OSError, tarfile.TarError):
         return None
@@ -1486,48 +1593,86 @@ def etc_snapshot_before(ctx, since):
 def etc_restore(ctx, items):
     need_space(ctx, 50)
     entry = new_entry(ctx, "etc", "put back %d settings files" % len(items))
-    bdir = os.path.join(ctx.stick, entry["backup"])
     entry["undo"] = {"restore": [], "quarantine": [], "moved_back": []}
     log_write(ctx, entry)
-    done = 0
+    done, failed = 0, []
     for it in items:
-        full = ctx.p(it["path"])
-        if it["new"]:
-            if os.path.lexists(full):
-                q = quarantine(ctx, full, "settings file added after the problems began")
-                entry["undo"]["moved_back"].append(["/" + os.path.relpath(q, ctx.root), it["path"]])
-                done += 1
-            continue
-        if os.path.lexists(full):
-            keep = os.path.join(bdir, "files", it["path"].lstrip("/"))
-            os.makedirs(os.path.dirname(keep), exist_ok=True)
-            shutil.copy2(full, keep, follow_symlinks=False)
-            entry["undo"]["restore"].append([os.path.join("files", it["path"].lstrip("/")), it["path"]])
+        try:
+            ok = etc_restore_one(ctx, entry, it)
+        except (OSError, KeyError, tarfile.TarError):      # one awkward file (or name the stick can't store) mustn't stop the rest
+            ok = False
+        if ok:
+            done += 1
         else:
-            entry["undo"]["quarantine"].append(it["path"])
-        log_write(ctx, entry)
-        if it["how"] == "etckeeper":
-            rc, data, _ = run_bytes(["git", "-C", ctx.p("/etc"), "show", "%s:%s" % (it["base"], it["path"][5:])])
-            if rc != 0:
-                continue
-        else:
-            with tarfile.open(it["base"]) as t:
-                f = t.extractfile(it["path"].lstrip("/"))
-                data = f.read() if f else None
-            if data is None:
-                continue
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        st = os.stat(full) if os.path.exists(full) else None
-        with open(full + ".unbrick-tmp", "wb") as f:
-            f.write(data)
-        if st:
-            os.chmod(full + ".unbrick-tmp", st.st_mode & 0o7777)
-            os.chown(full + ".unbrick-tmp", st.st_uid, st.st_gid)
-        os.rename(full + ".unbrick-tmp", full)
-        done += 1
-    entry.update(state="done", end=time.time())
+            failed.append(it["path"])
+    entry.update(state="done" if done else "not-needed", end=time.time())
     log_write(ctx, entry)
-    fixed("put back %d settings files from before the problems began (undo: undo.py undo)" % done)
+    if done:
+        fixed("put back %d settings files from before the problems began (undo: undo.py undo)" % done)
+    if failed:
+        warn("%d settings files could not be put back and were left as they are: %s%s" % (
+            len(failed), ", ".join(failed[:10]), " and %d more" % (len(failed) - 10) if len(failed) > 10 else ""))
+    return not failed
+
+
+def etc_restore_one(ctx, entry, it):
+    full, rel = ctx.p(it["path"]), os.path.join("files", it["path"].lstrip("/"))
+    if it["new"]:
+        if not os.path.lexists(full):
+            return True
+        q = quarantine(ctx, full, "settings file added after the problems began")
+        entry["undo"]["moved_back"].append(["/" + os.path.relpath(q, ctx.root), it["path"]])
+        log_write(ctx, entry)
+        return True
+    # read the earlier copy first, so nothing is touched when it can't be read
+    link, meta = None, {"mode": 0o644, "uid": 0, "gid": 0}
+    if it["how"] == "etckeeper":
+        git = ["git", "-C", ctx.p("/etc")]
+        rc, data, _ = run_bytes(git + ["show", "%s:%s" % (it["base"], it["path"][5:])])
+        rc2, tree, _ = run_bytes(git + ["ls-tree", it["base"], "--", it["path"][5:]])
+        if rc != 0 or rc2 != 0 or not tree:
+            return False
+        if tree.startswith(b"120000"):
+            link = os.fsdecode(data)
+        elif tree.startswith(b"100755"):
+            meta["mode"] = 0o755
+        rc, saved, _ = run_bytes(git + ["show", "%s:.etckeeper" % it["base"]])      # etckeeper's own list of permissions
+        m = re.search(r"^maybe chmod 0?([0-7]{3,4}) '?(?:\./)?%s'?$" % re.escape(it["path"][5:]), saved.decode("utf-8", "replace"), re.M)
+        if m:
+            meta["mode"] = int(m.group(1), 8)
+    else:
+        with tarfile.open(it["base"]) as t:
+            ti = t.getmember(it["path"].lstrip("/"))
+            data = t.extractfile(ti).read()
+            meta = {"mode": ti.mode, "uid": ti.uid, "gid": ti.gid}
+    if os.path.lexists(full):
+        st = os.lstat(full)
+        if stat_.S_ISREG(st.st_mode):
+            meta = {"mode": stat_.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid}
+        keep(ctx, entry, full, rel)
+        entry["undo"]["restore"].append([rel, it["path"]])
+    else:
+        entry["undo"]["quarantine"].append(it["path"])
+    log_write(ctx, entry)                                  # logged before anything changes
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    tmp = full + ".unbrick-tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)                                     # our own leftover from an interrupted run
+    try:
+        if link is not None:
+            os.symlink(link, tmp)
+        else:
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                f.write(data)
+            set_meta(tmp, meta)
+            wrote(entry, tmp, it["path"])
+            log_write(ctx, entry)
+        os.rename(tmp, full)
+    except OSError:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+    return True
 
 
 def run_bytes(cmd):
@@ -1613,7 +1758,8 @@ def undo_entry(ctx, entry, quiet=False):
         if missing:
             say("  The backup copies are not on this stick; plug in the stick that made the change.")
             return False
-        run(ctx.chroot(["apt-mark", "unhold"] + u.get("unhold", [])), timeout=60)
+        if u.get("unhold"):
+            run(ctx.chroot(["apt-mark", "unhold"] + u["unhold"]), timeout=60)
         good, why = apt_install_debs(ctx, debs, set(u.get("pkgs", {})) | set(u.get("removed", [])))
         if not good:
             mounts = bind_mounts(ctx)
@@ -1625,23 +1771,38 @@ def undo_entry(ctx, entry, quiet=False):
             ok = rc == 0
             if not ok:
                 say("  Couldn't put the newer packages back: %s." % why)
+        if u.get("auto"):
+            run(ctx.chroot(["apt-mark", "auto"] + u["auto"]), timeout=60)
     for src, dst in u.get("restore", []):
-        s = os.path.join(ctx.stick, entry["backup"], src)
-        if os.path.lexists(s):
-            d = ctx.p(dst)
-            os.makedirs(os.path.dirname(d), exist_ok=True)
-            shutil.copy2(s, d + ".unbrick-tmp", follow_symlinks=False)
-            os.rename(d + ".unbrick-tmp", d)
-        else:
+        try:
+            good = put_back(ctx, entry, src, dst)
+        except OSError:
+            good = False
+        if not good:
+            say("  Couldn't put %s back." % dst)
             ok = False
     for path in u.get("quarantine", []):
         full = ctx.p(path)
         if os.path.lexists(full):
-            quarantine(ctx, full, "added by Unbrick, taken away again by undo")
+            try:
+                quarantine(ctx, full, "added by Unbrick, taken away again by undo")
+            except OSError:
+                say("  Couldn't take %s away again." % path)
+                ok = False
     for src, dst in u.get("moved_back", []):
-        s = ctx.p(src)
-        if os.path.lexists(s) and not os.path.lexists(ctx.p(dst)):
-            shutil.move(s, ctx.p(dst))
+        s, d = ctx.p(src), ctx.p(dst)
+        if os.path.lexists(s) and os.path.lexists(d):
+            say("  Something new is already at %s, so the old one was left in %s." % (dst, src))
+        elif os.path.lexists(s):
+            try:
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                shutil.move(s, d)
+            except OSError:
+                say("  Couldn't put %s back; it is safe in %s." % (dst, src))
+                ok = False
+        elif not os.path.lexists(d):
+            say("  %s can't be put back: it is no longer in %s." % (dst, src))
+            ok = False
     if u.get("then") == "update-grub":
         ok = update_grub(ctx) and ok
     if u.get("timeshift"):
@@ -1661,13 +1822,17 @@ def undo_entry(ctx, entry, quiet=False):
 
 
 def cmd_undo(ctx):
-    log = [r for r in log_read(ctx) if r.get("state") in ("done", "failed", "started")]
+    log = [r for r in log_read(ctx) if r.get("state") in ("done", "failed", "started", "undo-failed")]
     if not log:
         say("  Nothing to undo: Unbrick hasn't changed anything on this computer.")
         return 0
-    e = log[-1]
-    say("  Undoing: %s (%s)" % (e.get("what"), when_l(e.get("time", 0))))
-    return 0 if undo_entry(ctx, e) else 1
+    group = [r for r in log if r.get("run") and r["run"] == log[-1].get("run")] or [log[-1]]
+    group = [r for r in group if r.get("kind") != "pi-keep"] or group      # a spare copy is not what the person wants undone
+    for e in reversed(group):                              # everything one press of Fix did, newest first
+        say("  Undoing: %s (%s)" % (e.get("what"), when_l(e.get("time", 0))))
+        if not undo_entry(ctx, e):
+            return 1
+    return 0
 
 
 def cmd_history(ctx):
@@ -1717,9 +1882,19 @@ def cmd_list(ctx, as_json=False):
     say("[Undo the last change] What changed in the last %d days" % ctx.days)
     if not changes:
         say("  nothing was installed, updated or removed")
-    for i, c in enumerate(sorted(changes, key=lambda c: -c["when"])):
-        tag = (" [%d]" % (sets.index(c) + 1)) if c in sets else ""
+    order = sorted(sets, key=lambda s: -s["when"])         # numbered as "rollback N" counts them: 1 is the newest
+    shown = {True: 0, False: 0}
+    for c in sorted(changes, key=lambda c: -c["when"]):
+        tag = (" [%d]" % (order.index(c) + 1)) if c in sets else ""
+        shown[bool(tag)] += 1
+        if shown[bool(tag)] > (20 if tag else 10):
+            continue
         say("  %s%s: %s" % (when(c["when"], ctx.now), tag, c["text"]))
+    hidden = max(0, shown[True] - 20) + max(0, shown[False] - 10)
+    if hidden:
+        say("  and %d more" % hidden)
+    if ctx.live and os.geteuid() != 0:
+        say("  Not run as administrator, so some crash logs may be missing here.")
     recent = [p for p in probs.values() if p["last"] >= ctx.now - ctx.days * DAY]
     say("  Problems in the same period: %s" % ("none found" if not recent else
         "; ".join("%s (%d times, first %s)" % (p["text"].replace(" started ", " kept "), p["count"], when_l(p["first"], ctx.now))
@@ -1730,6 +1905,7 @@ def cmd_list(ctx, as_json=False):
 
 
 def cmd_auto(ctx):
+    ctx.run = "%d-%d" % (int(ctx.now), os.getpid())
     rc, sets, blamed = cmd_list(ctx)
     log = log_read(ctx)
     done_ids = {r.get("change") for r in log if r.get("state") == "done"}
@@ -1774,6 +1950,8 @@ def cmd_auto(ctx):
 
 def strong_link(ctx, c, p):
     """Is this problem clearly tied to this change? (Then it is undone automatically; otherwise it is only reported.)"""
+    if p["sig"] == "stop" and p["count"] < 2:
+        return False                             # one power cut or flat battery is no reason to undo updates
     if p["sig"] in ("kernel", "stop"):
         return True                              # the whole system began crashing after the change
     if c.get("kind") != "packages" or ":" not in p["sig"]:
@@ -1852,6 +2030,7 @@ def cmd_rollback(ctx, which, include_new):
     except (ValueError, IndexError):
         raise Plain("There is no change number %s; run 'undo.py list' to see the numbers." % which)
     say("  Rolling back: %s %s" % (when_l(s["when"]), s["text"]))
+    ctx.run = "%d-%d" % (int(ctx.now), os.getpid())
     res = rollback_set(ctx, s, include_new)
     if res != "failed" and kernels_in(s):
         kernel_previous(ctx)
@@ -1877,11 +2056,12 @@ def cmd_etc(ctx, apply_):
     say("  Settings files changed since %s:" % when_l(since))
     for it in items[:40]:
         say("    %s%s" % (it["path"], " (new)" if it["new"] else ""))
+    if len(items) > 40:
+        say("    and %d more" % (len(items) - 40))
     if not apply_:
         say("  To put them back (backed up first): sudo python3 undo.py etc --apply")
         return 0
-    etc_restore(ctx, items)
-    return 0
+    return 0 if etc_restore(ctx, items) else 1
 
 
 def cmd_snapshots(ctx, apply_id):

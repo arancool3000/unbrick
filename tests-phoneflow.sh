@@ -239,11 +239,13 @@ for i, (phone, unzip, wrap, how, boots) in enumerate(cases):
     if how == "folder+move-efi":
         efi = [os.path.join(d, "EFI") for d, ds, fs in os.walk(vol) if "EFI" in ds][0]
         shutil.move(efi, os.path.join(vol, "EFI"))
+        boots = False       # the start menu needs unbrick/ at the top too (rescue/grub.cfg), so EFI alone is not enough
     sub = find_payload(vol)
     payload = os.path.join(vol, sub) if sub is not None else None
     ok(sub is not None, f"{label}: the boot menu finds the files ({'top' if sub == '' else sub})")
     if payload is None: continue
-    ok(efi_top(vol) == boots, f"{label}: EFI at the top of the stick = {boots}")
+    top = boots or how == "folder+move-efi"
+    ok(efi_top(vol) == top, f"{label}: EFI at the top of the stick = {top}")
     ok(finds_stick(payload), f"{label}: Unbrick.exe finds its ScanAndFix folder")
     ok(selfcheck_ok(payload), f"{label}: selfcheck.py says every file matches")
     if fat_ok:
@@ -253,10 +255,10 @@ for i, (phone, unzip, wrap, how, boots) in enumerate(cases):
         if not HAS_BOOT:
             ok(res.get("efi") == "" and not res.get("fixable"), f"{label}: stickcheck says the start-up files aren't there")
         elif not boots:
-            ok(res.get("fixable") is True, f"{label}: stickcheck offers to move EFI to the top")
+            ok(res.get("fixable") is True, f"{label}: stickcheck offers to move the files to the top")
             res = stickcheck(payload, "fix", "--yes")
             ok(res.get("ready") is True and efi_top(vol), f"{label}: after 'stickcheck fix' the stick can start a PC")
-            ok(find_payload(vol) == sub, f"{label}: the boot menu still finds the files after the fix")
+            ok(find_payload(vol) == "", f"{label}: the files are at the top after the fix")
 
 # ---- 4. a stick that already had an EFI folder (an old Windows installer, another rescue tool)
 def copy_tree_existing(src, dst, mode):

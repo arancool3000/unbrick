@@ -29,7 +29,7 @@ case "$OS" in
   Darwin)
     BASE="/Library/Application Support/Unbrick-AutoStart"; CONF="$BASE"; BIN="$BASE/unbrick-autostart"; VAR="$BASE/work"   # VAR is root-only; CONF stays readable for status
     LOG=/Library/Logs/Unbrick-AutoStart.log; JOB=com.unbrick.autostart; PLIST=/Library/LaunchDaemons/$JOB.plist
-    SCAN="ScanAndFix/Mac - Scan and Fix.command"; SCOPE="ScanAndFix Tools/Mac/clamav";;
+    SCAN="ScanAndFix/Mac - Scan and Fix.command"; SCOPE="ScanAndFix Tools/Mac/clamav Tools/Mac/clamav-legacy";;   # every program the repair can start
   Linux)
     CONF=/etc/unbrick-autostart; BIN=/usr/local/lib/unbrick-autostart/unbrick-autostart; VAR=/var/lib/unbrick-autostart
     LOG=/var/log/unbrick-autostart.log
@@ -69,10 +69,11 @@ safe_rel() {
 }
 is_scope_root() { local s; for s in $SCOPE; do [ "$1" = "$s" ] && return 0; done; return 1; }
 is_scope_parent() { local s; for s in $SCOPE; do case "$s/" in "$1"/*) return 0;; esac; done; return 1; }   # e.g. Tools, Tools/Linux
+mount_of() { df -P "$1" 2>/dev/null | sed -n '2s/^.*% *//p'; }   # the stick itself, when Unbrick is in its "System files" folder
 fs_ok() {   # FAT32 and exFAT only: they can't hold links, so nothing on the stick can point the repair at system folders
   local t
-  if [ "$OS" = Darwin ]; then t=$(diskutil info "$1" 2>/dev/null | sed -n 's/^ *Type (Bundle): *//p' | head -1)
-  else t=$(findmnt -n -o FSTYPE -M "$1" 2>/dev/null | head -1); fi
+  if [ "$OS" = Darwin ]; then t=$(diskutil info "$(mount_of "$1")" 2>/dev/null | sed -n 's/^ *Type (Bundle): *//p' | head -1)
+  else t=$(findmnt -n -o FSTYPE -M "$(mount_of "$1")" 2>/dev/null | head -1); fi
   case "$t" in vfat|exfat|msdos) return 0;; esac
   return 1
 }
@@ -221,7 +222,7 @@ process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the comman
     return 0; fi
   if [ "$OS" = Darwin ]; then   # scan the person at the screen, not root's empty home folder
     local u; u=$(stat -f %Su /dev/console 2>/dev/null)
-    case "$u" in ""|root|loginwindow) ;; *) home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}');; esac
+    case "$u" in ""|root|loginwindow) ;; *) home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | sed -e 's/^NFSHomeDirectory://' -e 's/^ *//' | grep . | head -1);; esac
   fi
   notify "Unbrick is checking and repairing this computer. Leave the stick plugged in; you'll get a message when it's done."
   log "repair started"
@@ -288,7 +289,7 @@ run_mac() {
     for v in /Volumes/*; do
       [ -f "$v/System files/MANIFEST.sha256" ] && v="$v/System files"
       [ -d "$v" ] && [ ! -L "$v" ] && [ -f "$v/MANIFEST.sha256" ] || continue
-      info=$(diskutil info "$v" 2>/dev/null) || continue
+      info=$(diskutil info "$(mount_of "$v")" 2>/dev/null) || continue
       name=$(printf '%s\n' "$info" | sed -n 's/^ *Volume Name: *//p' | head -1)
       [ "$(lower "$name")" = "$LABEL" ] || continue
       dev=$(printf '%s\n' "$info" | sed -n 's/^ *Device Node: *//p' | head -1)
@@ -317,16 +318,16 @@ need_root() {
   exec sudo bash "$SELF" "$@"
 }
 stick_label() {
-  if [ "$OS" = Darwin ]; then diskutil info "$1" 2>/dev/null | sed -n 's/^ *Volume Name: *//p' | head -1
+  if [ "$OS" = Darwin ]; then diskutil info "$(mount_of "$1")" 2>/dev/null | sed -n 's/^ *Volume Name: *//p' | head -1
   else local s; s=$(findmnt -n -o SOURCE -T "$1" 2>/dev/null | head -1); [ -b "$s" ] && blkid -o value -s LABEL "$s" 2>/dev/null; fi
 }
 repair_running() {
-  if [ "$OS" = Darwin ]; then ls -d "$VAR"/stage.* >/dev/null 2>&1
+  if [ "$OS" = Darwin ]; then ls -d "$VAR"/stage.* >/dev/null 2>&1 && launchctl print "system/$JOB" 2>/dev/null | grep -q "state = running"   # a folder alone may be left from a power cut
   else systemctl list-units --no-legend --state=activating 'unbrick-autostart@*' 2>/dev/null | grep -q .; fi
 }
 
 do_install() {
-  local yes="$1" stick tmp n=0 bad=0 rel h m a
+  local yes="$1" differ="" stick tmp n=0 bad=0 rel h m a
   stick=$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd -P)
   if [ -z "$stick" ] || [ ! -f "$stick/MANIFEST.sha256" ] || [ ! -f "$stick/$SCAN" ]; then
     say "Run this from the Unbrick stick (its ScanAndFix folder), and make sure the stick has MANIFEST.sha256 at its top."; exit 1; fi
@@ -334,15 +335,17 @@ do_install() {
     { [ -d /run/systemd/system ] && command -v udevadm >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; } ||
       { say "Auto-start needs systemd and udev, which this computer doesn't use. Start Unbrick by hand instead."; exit 1; }
   fi
-  say "Auto-start: whenever this Unbrick stick is plugged into this computer, it checks the computer and"
-  say "applies the safe repairs by itself, with no clicks. Anything risky is still left for a person."
+  if [ "$yes" != 1 ]; then
+    say "Auto-start: whenever this Unbrick stick is plugged into this computer, it checks the computer and"
+    say "applies the safe repairs by itself, with no clicks. Anything risky is still left for a person."
+  fi
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || { say "Add --yes to turn auto-start on without the question."; exit 1; }
     printf 'Turn on auto-start? [y/N] '; read -r a
     case "$a" in [yY]*) ;; *) say "Nothing changed."; exit 0;; esac
   fi
-  [ "$(lower "$(stick_label "$stick")")" = "$LABEL" ] ||
-    say "Note: this stick isn't named Unbrick. Auto-start only reacts to sticks named Unbrick, so rename it."
+  if [ "$(lower "$(stick_label "$stick")")" != "$LABEL" ]; then   # it could never start, so don't pretend to set it up
+    say "Auto-start wasn't turned on. This stick has to be named Unbrick first: rename it (on a Mac, click its name in Finder and press Return), then try again."; exit 1; fi
   fs_ok "$stick" ||
     say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh."
   tmp=$(mktemp -d) || { say "Couldn't make a temporary folder. Free some disk space and try again."; exit 1; }
@@ -354,11 +357,11 @@ do_install() {
     h=$(sha_of "$stick/$rel")
     [ ${#h} = 64 ] || { bad=$((bad+1)); continue; }
     m=$(manifest_hash "$tmp/manifest" "$rel")
-    [ -n "$m" ] && [ "$m" != "$h" ] && bad=$((bad+1))
+    [ -n "$m" ] && [ "$m" != "$h" ] && { bad=$((bad+1)); [ $bad -le 3 ] && differ="$differ${differ:+, }${rel##*/}"; }
     printf '%s  %s\n' "$h" "$rel" >> "$tmp/trusted"; n=$((n+1))
   done < "$tmp/files"
   if [ $bad -gt 0 ]; then rm -rf "$tmp"
-    say "This stick's files don't match its own fingerprint list (MANIFEST.sha256), so auto-start was not turned on. Re-copy or rebuild the stick, then try again."; exit 1; fi
+    say "Auto-start wasn't turned on. $bad of this stick's files aren't the ones it was built with${differ:+ ($differ)}, usually from an update that didn't finish. In Unbrick, open Settings > Check the stick > Update, then try again."; exit 1; fi
   if ! grep -q "  $SCAN\$" "$tmp/trusted"; then rm -rf "$tmp"; say "The repair script is missing from this stick. Re-copy the stick, then try again."; exit 1; fi
 
   mkdir -p "$CONF" "$VAR" "$(dirname "$BIN")" || { rm -rf "$tmp"; say "Couldn't write to the system folders. Check the disk isn't full, then try again."; exit 1; }

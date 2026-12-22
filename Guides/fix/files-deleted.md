@@ -1,8 +1,8 @@
 # Deleted or lost files
 
-keywords: deleted files lost files recover recycle bin trash emptied accidentally deleted missing documents photos gone
+keywords: deleted files lost files disappeared vanished recover recycle bin trash emptied accidentally deleted missing documents photos gone
 os: Both
-tool: deeprecover (Deep recover), brokenfiles
+tool: deeprecover, brokenfiles
 
 ## Symptoms
 - Files gone
@@ -15,10 +15,11 @@ tool: deeprecover (Deep recover), brokenfiles
 1. Restore from the Recycle Bin / Bin.
 2. Windows: Restore previous versions / File History.
 3. Mac: Time Machine.
-4. Use Unbrick's recovery tools and save recovered files to a different drive.
+4. Use Unbrick's Recover files page (Mac and Linux) or Deep Recovery, and save to a different drive. On most SSDs, files emptied from the bin are usually gone for good, so try backups first.
 
 ## Unbrick tool
-Run: deeprecover (Deep recover), brokenfiles
+- More tools > Deep Recovery
+- More tools > Repair broken files
 
 ## When to stop and get a pro
 - Very important files on a failing drive: If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.

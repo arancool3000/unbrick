@@ -57,6 +57,7 @@ MODES = {
     "sideload": "sideload: recovery is waiting for an update file from this computer",
     "rescue": "rescue: Pixel rescue mode, waiting for Google's official repair tool",
     "unauthorized": "normal, but the phone has not yet allowed this computer",
+    "no permissions": "connected, but this Linux user may not talk to it",
     "offline": "connected but not answering (often a cable or a stuck USB setting)",
     "fastboot": "fastboot (bootloader): the start-up screen below Android, used to load official images",
     "fastbootd": "fastbootd: the newer fastboot built into recovery",
@@ -90,8 +91,8 @@ def find_phones():
     phones = []
     if ADB:
         for ln in run([ADB, "devices", "-l"], 15)[1].splitlines()[1:]:
-            m = re.match(r"(\S+)\s+(\S+)(.*)", ln.strip())
-            if m: phones.append({"serial": m.group(1), "mode": m.group(2), "info": dict(re.findall(r"(\w+):(\S+)", m.group(3)))})
+            m = re.match(r"(\S+)\s+(no permissions|\S+)(.*)", ln.strip())
+            if m and not ln.startswith("*"): phones.append({"serial": m.group(1), "mode": m.group(2), "info": dict(re.findall(r"(\w+):(\S+)", m.group(3)))})
     if FASTBOOT:
         for ln in run([FASTBOOT, "devices"], 15)[1].splitlines():
             m = re.match(r"(\S+)\s+(fastbootd?)", ln.strip())
@@ -113,7 +114,8 @@ def connection():
     for f in factory:
         say(f"  !! A phone is in {f}. That is a factory flashing mode that needs the maker's signed service files;")
         say("     Unbrick does not use it. Hold the power button for 30 seconds to leave it, then start recovery with the buttons for your brand.")
-    if not phones and not iphone and not factory:
+    if not ADB and not iphone and not factory: say("  Without it Unbrick can't tell whether an Android phone is connected, so none was checked.")
+    elif not phones and not iphone and not factory:
         say("  No phone found. Try: a cable that carries data (many only charge), another USB port, unlock the phone,")
         say("  and on Android pull down the notification and set USB to 'File transfer'.")
     return phones, iphone, bool(factory)
@@ -172,9 +174,11 @@ def evidence(serial, p):
     else: say("  The last kernel log is locked on this phone (normal for retail phones).")
     apps = crashing_apps(serial)
     sysapps = {"system_server", "com.android.systemui", "com.android.phone", "android"}
+    third = set(re.findall(r"package:([\w.]+)", sh(serial, "pm list packages -3")))   # only apps the owner downloaded
     for name, n in apps[:3]: say(f"  !! {name} crashed {n} time(s)" + (" - that is part of Android itself." if name in sysapps else "."))
     if not apps: say("  OK No app crashes in the crash log.")
-    return [a for a, _ in apps if a not in sysapps and "." in a]
+    # one crash happens to every app, and turning off part of Android (home screen, Play services) breaks a working phone
+    return [a for a, n in apps if n >= 2 and a in third and a not in sysapps]
 
 def recent_updates(serial):
     third = set(re.findall(r"package:([\w.]+)", sh(serial, "pm list packages -3")))
@@ -282,6 +286,7 @@ def uninstall_recent(serial, confirm):
 def undo(serial):
     s = load_state()
     if not s: say("Nothing to undo."); return
+    if not ADB: raise Nope("adb is not on this stick or computer, so nothing was put back. Run finish-stick to add Google's platform-tools.")
     last = s[-1]
     if serial and last["serial"] != serial: raise Nope(f"The last change was on phone {last['serial']}; connect that phone.")
     if last["action"] == "disable":
@@ -316,17 +321,19 @@ def sideload(path, confirm):
     path = os.path.abspath(os.path.expanduser(path or ""))
     if not os.path.isfile(path): raise Nope("Give the path of the update zip you downloaded from the maker.")
     meta = check_ota(path)
-    dev = meta.get("pre-device", "").split(",")
+    dev = [d.strip() for d in re.split(r"[|,]", meta.get("pre-device", ""))]   # Android's own tools join several models with |
     say(f"  Update is a full OTA for {', '.join(dev) or 'an unknown model'} (build {meta.get('post-build', '?')}).")
     phones = [p for p in find_phones() if p["mode"] in ("sideload", "recovery")]
     if not phones: raise Nope("Put the phone in recovery and pick 'Apply update from ADB' first.")
+    if len(phones) > 1: raise Nope("More than one phone is waiting. Unplug the others so the update can't go to the wrong one.")
     ph = phones[0]; model = ph["info"].get("device", "")
     if model and dev[0] and model not in dev: raise Nope(f"This update is for {', '.join(dev)} but the phone is a {model}. Download the one for your model.")
     if ph["mode"] != "sideload": raise Nope("The phone is in recovery: pick 'Apply update from ADB' so it waits for the file.")
     if confirm != "SIDELOAD": raise Nope("This reinstalls Android. Type: sideload <zip> --confirm SIDELOAD")
+    if not (model and dev[0]): say("  !! Unbrick can't confirm the model from here: check yourself that this update is for exactly this phone.")
     say("  Sending the update; the phone checks it is signed by the maker and refuses it if not. Do not unplug.")
     rc, o = adb(ph["serial"], "sideload", path, t=3600)
-    if rc == 0: fixed("update sent. Pick 'Reboot system now' on the phone.")
+    if rc == 0: say("  Update sent. If the phone's screen says it installed, pick 'Reboot system now'. If it shows an error, it refused the update.")
     else: say("  !! The phone refused the update (wrong model, older than what's installed, or not signed by the maker).")
 
 # ---------- main ----------
@@ -342,11 +349,15 @@ def doctor():
             say("     use recovery instead (step a below)."); ladder(s, {}, ph, [], []); continue
         if m == "offline": say("  !! Unplug, replug, and try another cable or port."); continue
         if m in ("fastboot", "fastbootd"): say("  OK fastboot answers."); fastboot_help(ph); continue
+        if m == "no permissions":
+            say("  !! Linux doesn't let this user talk to the phone. Install the phone rules (Debian/Ubuntu: sudo apt install")
+            say("     android-sdk-platform-tools-common), unplug and replug the phone, or run Unbrick as administrator."); continue
         if m == "rescue": say("  Pixel rescue mode: open flash.android.com in Chrome to reinstall Android officially."); continue
         if m in ("recovery", "sideload"):
             say("  OK the phone is in recovery. Pick 'Wipe cache partition' first, then 'Reboot system now'.")
             say("  If it still won't start, the full official update (step e) reinstalls Android and keeps your data on most phones.")
             ladder(s, {}, ph, [], []); continue
+        if m != "device": say(f"  !! The phone isn't ready ({m}). Unplug it, plug it back in and try again."); continue
         say("  OK USB debugging allowed.")
         p = props(s); say(f"  {p.get('ro.product.manufacturer', '?')} {p.get('ro.product.model', '?')}, Android {p.get('ro.build.version.release', '?')}")
         crashers = evidence(s, p)

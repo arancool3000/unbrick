@@ -56,9 +56,9 @@ top of the stick.
 
 **Samsung My Files:** tick **All**, **Copy**, open USB storage, **Copy here**.
 
-**Check:** open the stick. A folder called **EFI** must be at the top. If you copied the whole Unbrick-USB folder
-instead, that's fine: open it on the stick and **move only the EFI folder** to the top of the stick. Unbrick finds
-the rest of its files inside the folder.
+**Check:** open the stick. The folders **EFI**, **unbrick** and **ScanAndFix** must be at the top, next to each other.
+If you copied the whole Unbrick-USB folder instead, open it on the stick, select everything inside, and **move it all**
+to the top of the stick. Moving only EFI isn't enough.
 
 **Other things you might see:**
 - `Unbrick-USB.zip` on the stick: that's the zipped file. Go back to step 2, then copy what's inside the folder.
@@ -92,7 +92,7 @@ for anything bigger**, with no choice. So on Android, use a stick of 32 GB or le
 
 Neither phone shows the current format clearly. If the stick is 32 GB or smaller and new, it's FAT32. If you're not
 sure, erasing settles it. Once the stick is in a running computer, Unbrick's "Can this stick start a computer?" check
-(`ScanAndFix/stickcheck.py`) tells you the format and moves the EFI folder to the top if needed.
+(`python3 ScanAndFix/stickcheck.py check`) tells you the format and whether the EFI folder is in the right place.
 
 ### 5. Start the broken computer from the stick
 
@@ -117,14 +117,16 @@ Firmware Settings**, and choose the stick in the boot list.
 **It ignores the stick:** check the EFI folder is at the top and the stick is FAT32, and try another USB port (directly
 on the computer, not a hub).
 
-**"Secure Boot", "security violation", "did not authenticate"** (or it just starts as usual): Secure Boot is refusing
-the stick. Press the settings key (usually F2, Del or F10; HP: Esc then F10), set **Secure Boot** to Disabled, save,
+**"Secure Boot", "security violation", "did not authenticate"** (or it just starts as usual): the stick is made to work
+with Secure Boot on, but this computer is refusing it. First find your **BitLocker recovery key** at
+aka.ms/myrecoverykey (on the phone). If the settings have **Allow Microsoft 3rd party UEFI CA**, turn that on and try
+again. If not: press the settings key (usually F2, Del or F10; HP: Esc then F10), set **Secure Boot** to Disabled, save,
 start from the stick and do the repair. **Switch Secure Boot back on before Windows starts again.** If Windows starts
-while it's off, it may ask for a **BitLocker recovery key**; switching Secure Boot back on usually stops that, and
-otherwise the key is in the Microsoft account at aka.ms/myrecoverykey (open it on the phone).
+while it's off, it may ask for that recovery key; switching Secure Boot back on usually stops that.
 
 **Intel Macs from 2018 to 2020 (T2 chip)** refuse USB sticks until allowed once: hold Cmd+R at start-up, Utilities >
-Startup Security Utility, enter the Mac's password, choose **No Security** and **Allow booting from external media**.
+Startup Security Utility, enter the Mac's password, choose **No Security** and **Allow booting from external media**. Set it back to Full Security afterwards. The
+stick can check a Mac's disk but can't repair macOS: use macOS Recovery (Cmd+R) for that.
 
 Macs with Apple silicon (M1 and later) and Chromebooks can't start from a USB stick at all (see
 [Chromebook.md](Chromebook.md)).
@@ -149,11 +151,12 @@ Honest notes:
 
 ```
 Unbrick-USB/
-  EFI/BOOT/BOOTX64.EFI     what a PC starts (must end up at the TOP of the stick)
-  UNBRICK-USB.txt          says what the stick is; the boot menu and the checks find the files by it
+  EFI/                     what a PC starts (must end up at the TOP of the stick)
+  unbrick/                 the rescue system it starts (also at the TOP); unbrick-stick.txt is how it finds the stick
+  UNBRICK-USB.txt          says what the stick is; the checks find the files by it
   Unbrick.exe              the app for Windows
-  Unbrick-Mac.zip          the app for Macs, still zipped (see below)
-  ScanAndFix/  Tools/  Guide/  brand/  Reports/  Quarantine/  Learned/
+  Unbrick-Mac.zip          the app for Macs, still zipped (see below); Unbrick-mac-intel.zip for older Intel Macs
+  ScanAndFix/  Tools/  Guide/  Guides/  brand/  Reports/  Quarantine/  Learned/
   README.md  LICENSE  VERSION  MANIFEST.sha256
 ```
 
@@ -168,19 +171,16 @@ Why one folder: what each phone does with a zip (researched December 2026; not y
 
 So the only thing every phone agrees on is "you get a folder". With one folder inside the zip, people find exactly one
 **Unbrick-USB** folder (sometimes inside another Unbrick-USB folder) instead of a dozen files spilled into
-Downloads among everything else. The steps then say "copy what's inside", and both mistakes still work:
+Downloads among everything else. The steps then say "copy what's inside". If someone copies the folder itself:
 
 | What ends up on the stick | Running computer | Starting a dead computer |
 |---|---|---|
 | Files at the top (the steps) | works | works |
-| `Unbrick-USB/...` folder, EFI moved to the top | works | works: the boot menu finds `UNBRICK-USB.txt` one folder down |
-| `Unbrick-USB/Unbrick-USB/...`, EFI moved to the top | works | works: two folders down is searched too |
-| `Unbrick-USB/...` with EFI still inside | works | **no**: the PC only looks at the top. `stickcheck.py fix` moves it, from any running computer |
+| `Unbrick-USB/...` folder, only EFI moved to the top | works | **no**: the start menu opens but can't find `unbrick/`, and says so. Move everything to the top |
+| `Unbrick-USB/...` with EFI still inside | works | **no**: the PC only looks at the top. Move everything to the top |
 
 How each part copes with a folder:
-- **Boot menu:** `.github/scripts/grub-find-unbrick.cfg` looks for `UNBRICK-USB.txt` at the top, in `Unbrick-USB/`,
-  `Unbrick-USB/Unbrick-USB/`, then any folder one or two down (e.g. "Unbrick-USB 2"), and sets `$ub` to that folder.
-  The boot entries load their files from `${ub}`.
+- **Start menu:** `rescue/grub.cfg` looks for `unbrick/unbrick-stick.txt` at the top of the stick, and nowhere else.
 - **Start Here, Unbrick.exe, the Mac app:** they find `ScanAndFix/` relative to where they are, so a folder doesn't
   matter.
 - **selfcheck.py** finds the files relative to itself; the updater already accepts a zip with a top folder.
@@ -201,28 +201,21 @@ Other packaging rules (enforced by `.github/scripts/usbzip.py`):
 
 ## Size
 
-The download is the stick's files plus the boot files. Today, without the start-up system, that's about 570 MB zipped
-(the release's `Unbrick-Stick.zip`), most of it virus definitions (about 110 MB) and the virus scanners for each
-system. The start-up system adds its own size on top. The website reads the real size from the release, so it's never
-out of date. A phone needs roughly twice the download free; both copies can be deleted once the stick is made.
+The download is about 1.3 GB (December 2026): the start-up system is about 900 MB unpacked, the rest is mostly the virus
+scanners. The website reads the real size from the release, so it's never out of date. Virus definitions may not be
+included: press **Settings > Check the stick > Update** on a computer with internet. A phone needs roughly twice the
+download free; both copies can be deleted once the stick is made.
 
 ## Limits
 
 - The phone behaviour above comes from Apple's and Google's help pages and guides, and the zip is tested with
-  extractors that behave the same way (`tests-phoneflow.sh`), but not yet on a real iPhone and Android phone. Do that
-  before the release is announced.
-- The boot menu's folder search (`grub-find-unbrick.cfg`) hasn't run in a real GRUB yet; `tests-phoneflow.sh`
-  checks the same search order in Python.
+  extractors that behave the same way (`tests-phoneflow.sh`), but not yet on a real iPhone and Android phone.
 - Android can't make a stick over 32 GB FAT32. iPhones can, from iOS 18.
 - Lightning iPhones need Apple's powered adapter, and some sticks draw too much power even then.
-- **No start-up files are built yet.** CI's `Unbrick-USB.zip` has no `EFI/BOOT/BOOTX64.EFI` until the boot part
-  (rescue system) lands, so today it only works inside a running computer; `tests-phoneflow.sh` says so in a NOTE.
-  Don't publish the website before the zip can start a computer: its steps promise that.
-- **Secure Boot.** Most PCs ship with it on, and it refuses anything not signed for it. The boot part should start
-  through a Microsoft-signed shim (as Ubuntu and Debian do) with a current SBAT level, so most PCs start it without
-  changing settings; the 2011 Microsoft certificates expired in 2026, so test on PCs with only the 2011 and only the
-  2023 certificate. Some PCs (Secured-core) don't trust third-party loaders at all; for those the Secure Boot steps
-  above are the only way.
+- **Starting a computer** has been tested in an emulator with Secure Boot on (`rescue/test-boot.sh`), not on a range of
+  real PCs. Very old PCs (before about 2012) can't start from it; they need the full edition.
+- **Secure Boot.** The start-up files are Debian's, signed by Microsoft with both the 2011 and the 2023 certificate. Some
+  PCs (Secured-core) don't trust third-party loaders at all; for those the Secure Boot steps above are the only way.
 - Windows on ARM laptops (Snapdragon) need `BOOTAA64.EFI`, which isn't included; they use the stick only while running.
 - Phones can't check that the download is genuine. Only link to the GitHub release (the website does); a copy of the
   site elsewhere could hand out something else.

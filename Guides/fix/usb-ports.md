@@ -16,7 +16,8 @@ tool: peripherals, usbguard
 3. Mac: shut down for 30 seconds and start again.
 
 ## Unbrick tool
-Run: peripherals, usbguard
+- More tools > Peripheral doctor
+- More tools > USB guard
 
 ## When to stop and get a pro
 - Port physically loose or a burnt smell.

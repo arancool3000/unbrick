@@ -2,7 +2,7 @@
 
 keywords: boot loop bootloop android phone keeps restarting stuck on logo samsung pixel oneplus xiaomi motorola won't start
 os: Android (from Windows, Mac or Linux)
-tool: bootloop (Phone boot-loop rescue), phonereviver (Phone reviver), outbreak (Outbreak fixes)
+tool: bootloop, phonereviver, outbreak
 
 ## Symptoms
 - The maker's logo shows, then the phone restarts, over and over
@@ -19,10 +19,16 @@ tool: bootloop (Phone boot-loop rescue), phonereviver (Phone reviver), outbreak 
 4. **Back up** what is reachable. If the phone shows up to adb even briefly: `bootloop.py backup` copies DCIM, Pictures, Download, Documents, Movies and Recordings to the stick.
 5. **Official reinstall.**
    - Pixel, keeps data: recovery > 'Apply update from ADB', then `adb sideload` Google's full OTA for your model (developers.google.com/android/ota). Unbrick: `phonereviver.py sideload <zip> --confirm SIDELOAD`.
-   - Pixel, full: Android Flash Tool (flash.android.com) or the factory image's `flash-all`. flash-all **erases** the phone because of `-w`; removing `-w` keeps data. Factory images need an unlocked bootloader, and unlocking erases the phone.
+   - Pixel, full: Android Flash Tool (flash.android.com) or the factory image's `flash-all`. flash-all **erases** the phone. Factory images need an unlocked bootloader, and unlocking erases the phone.
    - Samsung: Smart Switch > More > Emergency software recovery, with the phone in Download mode (off, hold Volume Up + Volume Down and plug in the cable; older: Volume Down + Home + Power). Or a Samsung service centre. (Repair shops use Odin; it is not Samsung's consumer tool.)
    - Motorola: Rescue and Smart Assistant. OnePlus / Xiaomi: official full package from the maker, or a service centre.
 6. **Factory reset, last.** Recovery > Wipe data/factory reset erases everything. Afterwards the phone asks for the Google account that was on it (Factory Reset Protection). Have the password ready, or recover it first at accounts.google.com/signin/recovery.
+
+## Unbrick tool
+- More tools > Phone boot-loop rescue
+- More tools > Phone reviver
+- More tools > Outbreak fixes
+- They can only talk to a phone that still answers over USB. Copying photos off needs USB debugging to have been switched on before it broke.
 
 ## What Unbrick never does
 Unlock a bootloader, get around Factory Reset Protection or a Google/Samsung account lock, or use factory flashing modes (EDL and similar).

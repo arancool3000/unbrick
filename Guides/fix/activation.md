@@ -2,7 +2,7 @@
 
 keywords: activate windows not activated watermark product key license licence activation error
 os: Windows
-tool: reinstall (saves the product key)
+tool: reinstall
 
 ## Symptoms
 - 'Activate Windows' watermark
@@ -17,7 +17,7 @@ tool: reinstall (saves the product key)
 4. Unbrick never cracks or bypasses activation.
 
 ## Unbrick tool
-Run: reinstall (saves the product key)
+- More tools > Reinstall (keeping your files)
 
 ## When to stop and get a pro
 - The licence was never genuine: buy one.

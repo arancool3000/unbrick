@@ -124,11 +124,11 @@ EOF
 
 # ---------------------------------------------------------------- proxy
 
-port_open() { tmo 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1; }
+port_open() { tmo 4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" >/dev/null 2>&1; }   # as arguments, so a setting can never run as a command
 
 check_proxy() {
   want proxy || return 0
-  local f line val hp h p dead="" alive="" u mode gh gp NL='
+  local f line val hp h p dead="" alive="" away="" u mode gh gp NL='
 '
   # file names can hold spaces: loop over the globs directly and keep lists one item per line
   for f in /etc/environment /etc/profile.d/*.sh /etc/apt/apt.conf.d/*; do
@@ -139,7 +139,7 @@ check_proxy() {
       val=$(echo "$line" | grep -oiE '(https?|all|ftp)_proxy=["'\'']?[a-z]+://[^"'\'' ;]+|Acquire::https?::Proxy +"[^"]+"' | grep -oE '[a-z]+://[^"'\'' ;]+' | head -1)
       [ -n "$val" ] || continue
       hp=${val#*://}; hp=${hp#*@}; hp=${hp%%/*}; h=${hp%:*}; p=${hp##*:}; [ "$p" = "$hp" ] && p=80
-      if port_open "$h" "$p"; then alive="$alive $h:$p"; else dead="$dead$NL$f"; fi
+      if port_open "$h" "$p"; then alive="$alive $h:$p"; elif is_local "$h" || forced proxy; then dead="$dead$NL$f"; else away="$away $h:$p"; fi
     done <"$f"
   done
   for u in $DESKTOP_UIDS; do
@@ -148,7 +148,7 @@ check_proxy() {
     if [ "$mode" = manual ]; then
       gh=$(as_user "$u" gsettings get org.gnome.system.proxy.http host | tr -d "'"); gp=$(as_user "$u" gsettings get org.gnome.system.proxy.http port)
       [ -z "$gh" ] && { gh=$(as_user "$u" gsettings get org.gnome.system.proxy.https host | tr -d "'"); gp=$(as_user "$u" gsettings get org.gnome.system.proxy.https port); }
-      if [ -n "$gh" ] && ! port_open "$gh" "${gp:-80}"; then dead="$dead${NL}gsettings:$u"; elif [ -n "$gh" ]; then alive="$alive $gh:$gp"; fi
+      if [ -n "$gh" ] && ! port_open "$gh" "${gp:-80}"; then if is_local "$gh" || forced proxy; then dead="$dead${NL}gsettings:$u"; else away="$away $gh:$gp"; fi; elif [ -n "$gh" ]; then alive="$alive $gh:$gp"; fi
     elif [ "$mode" = auto ] && forced proxy; then dead="$dead${NL}gsettings:$u"
     fi
   done
@@ -157,7 +157,9 @@ check_proxy() {
       [ -f "$f" ] && grep -qiE '_proxy=|Acquire::https?::Proxy' "$f" 2>/dev/null && dead="$dead$NL$f"
     done
   fi
+  [ -n "$away" ] && warn proxy "a proxy is set that can't be reached from here ($(echo $away | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')). It was left alone, because work and school proxies only answer on their own network or VPN. If it isn't yours, remove it in Settings > Network > Proxy."
   if [ -z "$(echo "$dead" | grep .)" ]; then
+    [ -n "$away" ] && return 0
     if [ -n "$alive" ]; then ok proxy "a proxy is set ($(echo $alive | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')) and it answers. If you didn't set one, run again with --force proxy."
     else ok proxy "no proxy set; connections go straight out"; fi
     return 0
@@ -173,7 +175,10 @@ check_proxy() {
                    record GSET "$u" org.gnome.system.proxy mode "$(as_user "$u" gsettings get org.gnome.system.proxy mode </dev/null)" || break
                    as_user "$u" gsettings set org.gnome.system.proxy mode none </dev/null && n=$((n+1)) ;;
       *) qedit_backup "$f" || continue
-         sed -i -E '/^[[:space:]]*#/!{/(https?|all|ftp|HTTPS?|ALL|FTP)_(proxy|PROXY)=|Acquire::https?::Proxy/s/^/# switched off by Unbrick: /}' "$f" 2>>"$DLOG" && n=$((n+1)) ;;
+         sed -i -E '/^[[:space:]]*#/!{/(https?|all|ftp|HTTPS?|ALL|FTP)_(proxy|PROXY)=|Acquire::https?::Proxy/s/^/# switched off by Unbrick: /}' "$f" 2>>"$DLOG" || continue
+         # a line inside an "if ... fi" can't just be taken out: put the file back if it no longer makes sense
+         case "$f" in *.sh) if ! bash -n "$f" 2>/dev/null; then cat "$RUN_DIR/$QREL" >"$f"; warn proxy "$f sets the broken proxy inside a script; remove it there by hand."; continue; fi ;; esac
+         n=$((n+1)) ;;
     esac
   done 3<<EOF3
 $(echo "$dead" | grep . | sort -u)
@@ -310,6 +315,7 @@ check_wifi() {
     [ "$conn" = portal ] && { warn wifi "connected, but the network wants you to sign in: open a web browser and follow its page."; return 0; }
     ok wifi "Wi-Fi connected and online"; return 0
   fi
+  if [ "$conn" = full ] && ! forced wifi; then ok wifi "Wi-Fi isn't connected, but this computer is online another way"; return 0; fi
   # disconnected (or connected without internet): rejoin a saved network that is in range, never forgetting it
   saved=$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | awk -F: '$2=="802-11-wireless"{print $1}')
   if [ -z "$saved" ]; then ok wifi "Wi-Fi is on but no network is saved yet; pick one in the network menu"; return 0; fi
@@ -487,7 +493,9 @@ check_clock() {
   if [ -n "$net" ] && [ "$(abs $((now-net)))" -ge 120 ]; then
     record NOTE "clock set from internet time" && { q date -u -s "@$net" >/dev/null; q hwclock --systohc; }; now=$(date -u +%s)
   fi
-  if [ -z "$net" ] || [ "$(abs $((now-net)))" -lt 120 ]; then
+  if [ -z "$net" ]; then
+    warn clock "automatic time is $( [ "$(timedatectl show -p NTP --value 2>/dev/null)" = yes ] && echo on || echo "still off"), but the clock couldn't be compared because this computer is offline. Check it once you're online."
+  elif [ "$(abs $((now-net)))" -lt 120 ]; then
     fixed clock "automatic time on, clock correct (time zone ${tz:-unknown}; if the hour is still off, choose your zone in Settings > Date & Time)"
   else warn clock "the clock could not be corrected. If it keeps resetting after power-off, the small battery on the main board may be flat."; fi
 }

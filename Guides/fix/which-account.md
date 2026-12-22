@@ -2,7 +2,7 @@
 
 keywords: which account forgot email apple id apple account microsoft account which login username forgot account name sign in
 os: Both
-tool: explain
+tool: passwords
 
 ## Symptoms
 - Don't know which email the computer or app store uses
@@ -18,7 +18,7 @@ tool: explain
 4. Only the owner should recover an account; Unbrick never bypasses passwords.
 
 ## Unbrick tool
-Run: explain
+- More tools > Forgot a password
 
 ## When to stop and get a pro
 - You are not the account owner: the owner must recover it themselves.

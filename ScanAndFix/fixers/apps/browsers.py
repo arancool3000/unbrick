@@ -5,13 +5,14 @@
     python3 browsers.py fix  --run-dir DIR [--force] [--managed yes|no|auto] [--home DIR ...]
 
 What counts as a problem (detected first, fixed only if present, checked again after):
-  * a search engine, home page or start-up page that points at an unknown or hijacker site,
-    set in the profile or by an extension that takes over those settings
-  * policy files forcing extensions, a home page, a search engine or a proxy on a computer that
-    nobody manages (no company, school or MDM); the operating-system script handles the Windows
-    registry and Mac configuration profiles, this file handles policy *files*
-  * Firefox's own proxy pointing at a proxy that doesn't answer or a remote PAC script
+  * a search engine, home page or start-up page that points at a known hijacker site or carries a
+    hijacker's tracking code, set in the profile or by an extension that takes over those settings
+  * policy files doing the same on a computer that nobody manages (no company, school or MDM); the
+    operating-system script handles the Windows registry and Mac configuration profiles, this file
+    handles policy *files*
   * a damaged settings file (the browser won't start, or keeps throwing its settings away)
+Only pointed out, never changed, because people, schools, parental controls and companies set these on
+purpose: a site this file doesn't know, extensions or a proxy set by a policy, Firefox's own proxy.
 
 The fix keeps bookmarks, saved passwords, history and cookies where they are:
   1. the profile (without caches) is copied to the stick first;
@@ -84,7 +85,12 @@ _KNOWN_SEARCH = re.compile(
     r")$")
 _HIJACK_QUERY = re.compile(r"(hspart=|[?&]fr=yhs|/yhs/|[?&]ptag=|[?&]affid=|searchsid=|[?&]trackid=sp-|"
                            r"[?&]chnl=|[?&]sxt=|[?&]sp_ids=)", re.I)
-_SEARCHY_HOST = re.compile(r"(search|srch|query|qry|find|seek|results|lookup|navigat)", re.I)
+_SEARCHY_HOST = re.compile(r"((?<!re)search|srch|query|qry|find|seek|results|lookup|navigat)", re.I)
+# names of well-known search hijackers: only these (or a tracking code) are proof enough to reset a profile
+_HIJACKER = re.compile(r"searchmine|search-?baron|searchmarquis|mysearchdial|mysearch\d|yessearch|websearches|nationzoom|qvo6|"
+                       r"delta-search|delta-homes|babylon\.com|conduit\.com|snap\.do|chromesearch|weknow\.ac|sweet-page|omiga-plus|"
+                       r"istartsurf|trovi\.com|trovigo|mystartsearch|(?:^|\.)v9\.com|awesomehp|hohosearch|oursurfing|safefinder|searchpulse", re.I)
+SURE = re.compile(r"known hijacker|tracking code")
 _LOCAL_HOST = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)$", re.I)
 _BLANK = ("", "about:blank", "about:home", "about:newtab", "chrome://newtab/", "chrome://newtab",
           "edge://newtab/", "edge://newtab", "about:welcome", "chrome://welcome/", "favorites://", "topsites://")
@@ -106,6 +112,13 @@ def host_of(url):
     return m.group(1).lower() if m else ""
 
 
+def _own_network(h):
+    """A site on this computer or the home, school or work network."""
+    if _LOCAL_HOST.match(h) or "." not in h or h.endswith((".local", ".lan", ".home", ".internal", ".intranet", ".corp")):
+        return True
+    return bool(re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$", h))
+
+
 def is_known_search(url):
     return bool(_KNOWN_SEARCH.search(host_of(url)))
 
@@ -120,9 +133,11 @@ def search_problem(url):
         return None
     if not h:
         return None
-    if _KNOWN_SEARCH.search(h):
-        if _HIJACK_QUERY.search(url):
-            return "%s with a hijacker's tracking code" % h
+    if _HIJACKER.search(h):
+        return "a known hijacker (%s)" % h
+    if _HIJACK_QUERY.search(url):
+        return "%s with a hijacker's tracking code" % h
+    if _KNOWN_SEARCH.search(h) or _own_network(h):
         return None
     return "an unknown site (%s)" % h
 
@@ -135,9 +150,13 @@ def page_problem(url):
     h = host_of(u)
     if not h:
         return None
-    if _KNOWN_SEARCH.search(h):
-        return ("%s with a hijacker's tracking code" % h) if _HIJACK_QUERY.search(u) else None
-    if _SEARCHY_HOST.search(h) or _HIJACK_QUERY.search(u):
+    if _HIJACKER.search(h):
+        return "a known hijacker (%s)" % h
+    if _HIJACK_QUERY.search(u):
+        return "%s with a hijacker's tracking code" % h
+    if _KNOWN_SEARCH.search(h) or _own_network(h):
+        return None
+    if _SEARCHY_HOST.search(h):
         return "a search-redirect site (%s)" % h
     return None
 
@@ -520,13 +539,15 @@ def running_processes():
             if line:
                 names.add(line.lower())
                 names.add(os.path.basename(line).lower())
-    return names
+    return names or None          # None: the list could not be read, so nobody may assume a browser is closed
 
 
 def is_running(procs, needles):
+    if procs is None:
+        return True
     for n in needles:
         n = n.lower()
-        if n in procs or (n + ".exe") in procs:
+        if n in procs or (n + ".exe") in procs or (len(n) > 15 and n[:15] in procs):   # Linux cuts names at 15 letters
             return True
     return False
 
@@ -587,8 +608,13 @@ def chromium_extension_hijacks(profile):
     return out
 
 
+def sure(why):
+    """hijack: proven, may be reset. note: the person, a school or a company may have chosen it, so only point it out."""
+    return "hijack" if SURE.search(why) else "note"
+
+
 def check_chromium_profile(browser, profile):
-    """List of (reason, kind). kind: hijack | damaged."""
+    """List of (reason, kind). kind: hijack | damaged | unreadable | note | tell (needs the person)."""
     issues = []
     label = os.path.basename(profile)
     prefs, st = read_json(os.path.join(profile, "Preferences"))
@@ -604,19 +630,19 @@ def check_chromium_profile(browser, profile):
             dig(prefs, "default_search_provider", "search_url")
         why = search_problem(url)
         if why:
-            issues.append(("search engine changed to " + why, "hijack"))
+            issues.append(("search engine changed to " + why, sure(why)))
         if not prefs.get("homepage_is_newtabpage", True) or prefs.get("homepage"):
             why = page_problem(prefs.get("homepage", ""))
             if why:
-                issues.append(("home page changed to " + why, "hijack"))
+                issues.append(("home page changed to " + why, sure(why)))
         if dig(prefs, "session", "restore_on_startup") == 4:
             for u in dig(prefs, "session", "startup_urls") or []:
                 why = page_problem(u)
                 if why:
-                    issues.append(("opens " + why + " at start-up", "hijack"))
+                    issues.append(("opens " + why + " at start-up", sure(why)))
                     break
     for name, why in chromium_extension_hijacks(profile):
-        issues.append(("extension \"%s\": %s" % (name, why), "hijack"))
+        issues.append(("extension \"%s\": %s" % (name, why), sure(why)))
     return issues
 
 
@@ -634,7 +660,7 @@ def chromium_profiles(user_data):
 
 # ------------------------------------------------------------------ Firefox checks
 
-_PREF = re.compile(r'^\s*user_pref\(\s*"((?:[^"\\]|\\.)+)"\s*,\s*(.+?)\s*\)\s*;\s*$')
+_PREF = re.compile(r'^\s*user_pref\(\s*"((?:[^"\\]|\\.)+)"\s*,\s*(.+?)\s*\)\s*;\s*(?://.*|/\*.*\*/\s*)?$')
 
 
 def parse_prefs(path):
@@ -649,7 +675,8 @@ def parse_prefs(path):
     if b"\x00" in raw:
         return {}, "damaged", 1
     prefs, bad = {}, 0
-    for line in raw.decode("utf-8", "replace").splitlines():
+    # people's own user.js files (and ready-made ones) have long comments; those are not damage
+    for line in re.sub(r"(?ms)^\s*/\*.*?\*/", "", raw.decode("utf-8", "replace")).splitlines():
         s = line.strip()
         if not s or s.startswith(("//", "#", "/*", "*")):
             continue
@@ -745,30 +772,31 @@ def check_firefox_profile(profile, managed):
         bad_ones = [k for k in user if k.startswith(hijack_keys)]
         for k in bad_ones:
             v = str(user[k])
-            if ("homepage" in k and page_problem(v.split("|")[0])) or ("keyword.URL" in k and search_problem(v)) \
-                    or ("proxy" in k and k.endswith(("autoconfig_url", ".http", ".ssl"))):
+            if ("homepage" in k and SURE.search(page_problem(v.split("|")[0]) or "")) or \
+                    ("keyword.URL" in k and SURE.search(search_problem(v) or "")):
                 issues.append(("a user.js file forces its settings back at every start (%s)" % k, "hijack"))
                 break
     for u in str(merged.get("browser.startup.homepage", "")).split("|"):
         why = page_problem(u)
         if why:
-            issues.append(("home page changed to " + why, "hijack"))
+            issues.append(("home page changed to " + why, sure(why)))
             break
     why = search_problem(str(merged.get("keyword.URL", "")))
     if why:
-        issues.append(("address-bar search changed to " + why, "hijack"))
+        issues.append(("address-bar search changed to " + why, sure(why)))
     # proxy inside Firefox
     ptype = merged.get("network.proxy.type")
     if ptype == 1:
         h, p = merged.get("network.proxy.http") or merged.get("network.proxy.ssl"), \
             merged.get("network.proxy.http_port") or merged.get("network.proxy.ssl_port") or 0
         if h and p and not proxy_alive(str(h), p):
-            issues.append(("its own proxy (%s:%s) doesn't answer, so pages won't load" % (safe_name(h), p), "hijack"))
+            issues.append(("its own proxy (%s:%s) doesn't answer, so pages won't load. If it belongs to work, school or a VPN, "
+                           "connect to that first; if not, choose No proxy in Firefox > Settings > Network Settings" % (safe_name(h), p), "tell"))
     elif ptype == 2 and not managed:
         pac = str(merged.get("network.proxy.autoconfig_url", ""))
         hh = host_of(pac)
         if pac and not _LOCAL_HOST.match(hh or "x") and not pac.startswith("file:"):
-            issues.append(("its traffic is sent through a proxy script from %s" % (hh or "an unknown place"), "hijack"))
+            issues.append(("its traffic is sent through a proxy script from %s" % (hh or "an unknown place"), "note"))
     # search engine
     sj = os.path.join(profile, "search.json.mozlz4")
     data, sst = read_mozlz4(sj)
@@ -790,13 +818,13 @@ def check_firefox_profile(profile, managed):
                         break
                 why = search_problem(tmpl)
                 if why:
-                    issues.append(("search engine changed to " + why, "hijack"))
+                    issues.append(("search engine changed to " + why, sure(why)))
                 break
     ext, est = read_json(os.path.join(profile, "extensions.json"))
     if est == "damaged":
         issues.append(("its add-on list is damaged", "damaged"))
     for name, why in firefox_extension_hijacks(profile):
-        issues.append(("add-on \"%s\": %s" % (name, why), "hijack"))
+        issues.append(("add-on \"%s\": %s" % (name, why), sure(why)))
     return issues
 
 
@@ -826,7 +854,7 @@ def check_safari(home):
     issues = []
     why = page_problem(d.get("HomePage", ""))
     if why:
-        issues.append(("home page changed to " + why, "hijack"))
+        issues.append(("home page changed to " + why, sure(why)))
     return p, issues
 
 
@@ -1141,7 +1169,7 @@ def main(argv):
                     issues = check_firefox_profile(prof, managed)
                     if a.force and not issues:
                         issues = [("reset asked for", "forced")]
-                    _handle(run_, fix, procs, ("firefox", "firefox.exe", "firefox-bin", "Firefox"), "Firefox", label, prof,
+                    _handle(run_, fix, procs, ("firefox", "firefox.exe", "firefox-bin", "firefox-esr", "GeckoMain"), "Firefox", label, prof,
                             issues, FIREFOX_RESET, "Firefox-" + safe_name(pname))
                 except Exception:
                     _odd(label, fix)
@@ -1152,6 +1180,9 @@ def main(argv):
                 for why, kind in issues:
                     if kind == "unreadable":
                         skipped("Safari: " + why)
+                        continue
+                    if kind == "note":
+                        ok("Safari: %s. %s" % (why, CHOSEN))
                         continue
                     found("Safari: " + why)
                     if not fix:
@@ -1173,6 +1204,10 @@ def main(argv):
             continue
         if package_owned(path):
             ok("%s (shipped by the system's own package, left alone)" % what)
+            continue
+        if not any(SURE.search(i) for i in issues):
+            ok("%s. Normal for work, school, parental controls or your own set-up, so it was left alone. If it is none of "
+               "those, someone added it: %s" % (what, path))
             continue
         found(what)
         if not fix:
@@ -1211,11 +1246,23 @@ def _odd(label, fix):
         skipped("%s could not be checked completely (its settings are in an unexpected form)" % label)
 
 
+CHOSEN = "Fine if you, your school or your work chose it, so it was left alone. If not, change it in the browser's settings."
+
+
 def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, backup_label):
     if not issues:
         return
     if any(k == "unreadable" for _, k in issues):
         skipped("%s: %s" % (label, issues[0][0]))
+        return
+    asides = [i for i in issues if i[1] in ("note", "tell")]
+    issues = [i for i in issues if i[1] not in ("note", "tell")]
+    for why, kind in asides:
+        if kind == "tell" and not (issues and fix):     # a reset clears it anyway
+            warn("%s: %s." % (label, why))
+        elif kind == "note":
+            ok("%s: %s. %s" % (label, why, CHOSEN))
+    if not issues:
         return
     for why, kind in issues:
         if kind != "forced":
@@ -1228,6 +1275,9 @@ def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, ba
     rel, note = backup_profile(run_, prof, backup_label)
     if not rel:
         warn("%s was not reset because %s. Nothing was changed." % (label, note))
+        return
+    if is_running(running_processes(), pnames):     # the copy can take minutes: it may have been opened meanwhile
+        warn("%s was opened while its backup was being made, so it was not reset. Close %s and run this again." % (label, name))
         return
     moved, failed = reset_profile(run_, prof, reset_names)
     if failed:
@@ -1243,7 +1293,7 @@ def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, ba
         return
     extra = (" Backup: %s." % note) if note else ""
     fixed("%s reset to fresh settings; bookmarks, saved passwords, history and cookies kept; whole profile backed up "
-          "to the stick first.%s Extensions are switched off: add back the ones you want. Sign in to the browser again "
+          "to the stick first.%s Extensions are switched off: add back the ones you want. Tabs that were open are in the browser's History menu. Sign in to the browser again "
           "if you used sync." % (label, extra))
 
 

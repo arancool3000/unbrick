@@ -8,7 +8,7 @@
   python3 reinstall.py mac-get VER  download that installer from Apple (softwareupdate --fetch-full-installer)
   python3 reinstall.py mac-stick VER /Volumes/STICK   make a bootable macOS installer on a separate stick (erases it)
 """
-import glob, json, os, platform, re, subprocess, sys, time
+import glob, json, os, platform, plistlib, re, subprocess, sys, time
 
 OS = platform.system(); MODE = (os.environ.get("MODE") or "scan").lower()
 HERE = os.path.dirname(os.path.abspath(__file__)); STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
@@ -24,11 +24,17 @@ def win_check():
     say("  (How it works: PCs sold with Windows carry their key inside the firmware; Unbrick reads it and saves a copy.)")
     key = ps("(Get-CimInstance SoftwareLicensingService).OA3xOriginalProductKey")
     edition = ps("(Get-CimInstance Win32_OperatingSystem).Caption"); ver = ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').DisplayVersion")
-    d = os.path.join(STICK, "Prepared", platform.node() or "PC"); os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "windows-key.txt"), "w") as f:
-        f.write(f"{edition} {ver}\nFirmware product key: {key or '(none: this PC uses a digital licence linked to its hardware or Microsoft account)'}\n")
-    say(f"  {edition} {ver}. " + ("Firmware key saved on the stick (Prepared/…/windows-key.txt)." if key else
-        "No key in the firmware: Windows will reactivate by itself (digital licence)."))
+    d = os.path.join(STICK, "Prepared", platform.node() or "PC"); saved = True
+    if not edition: say("  WARNING: Windows didn't answer, so the product key couldn't be checked. Note it down yourself before reinstalling.")
+    else:
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "windows-key.txt"), "w", encoding="utf-8") as f:
+                f.write(f"{edition} {ver}\nFirmware product key: {key or '(none found in the firmware)'}\n")
+        except OSError: saved = False
+        say(f"  {edition} {ver}. " + ("No key in the firmware: most such PCs reactivate by themselves (check Settings > System > Activation says so first)." if not key else
+            "Firmware key saved on the stick (Prepared/.../windows-key.txt)." if saved else
+            "WARNING: the key couldn't be saved on the stick (full or locked?). It stays in the PC's firmware."))
     say("[2/3] Official Windows image")
     isos = sorted(glob.glob(os.path.join(os.path.expanduser("~"), "Downloads", "Win*.iso")), key=os.path.getmtime)
     if isos: say(f"  Found {os.path.basename(isos[-1])} in Downloads: 'repair' can use it.")
@@ -44,10 +50,12 @@ def win_repair():
     win_check()
     if MODE != "auto": say("  (Check only: choose Fix to start the repair install.)"); return 0
     iso = isos[-1]; say(f"  Starting the repair install from {os.path.basename(iso)}. The PC restarts a few times; your files and apps stay.")
-    drive = ps(f"(Mount-DiskImage -ImagePath '{iso}' -PassThru | Get-Volume).DriveLetter")
+    drive = ps(f"(Mount-DiskImage -ImagePath '{iso.replace(chr(39), chr(39) * 2)}' -PassThru | Get-Volume).DriveLetter")
     if not drive: say("  Couldn't open the ISO. Is it a complete download?"); return 1
     setup = f"{drive}:\\setup.exe"
-    run(["cmd", "/c", "start", "", setup, "/auto", "upgrade", "/dynamicupdate", "disable", "/eula", "accept"], 30)
+    if not os.path.isfile(setup): say(f"  {os.path.basename(iso)} has no Windows setup inside, so nothing was started. Download the official Windows image."); return 1
+    r = run(["cmd", "/c", "start", "", setup, "/auto", "upgrade", "/dynamicupdate", "disable", "/eula", "accept"], 30)
+    if r.returncode: say("  Windows setup couldn't be started. Open the image in Downloads and double-click setup.exe."); return 1
     fixed("Windows setup started in repair mode (keep files and apps). Follow its screens."); return 0
 
 def mac_list():
@@ -67,8 +75,14 @@ def mac_get(ver):
 def mac_stick(ver, vol):
     apps = glob.glob("/Applications/Install macOS*.app")
     if not apps: say("  Get the installer first (mac-get)."); return 1
-    if not vol.startswith("/Volumes/") or os.path.basename(vol).lower() == "unbrick": say("  Pick a separate stick under /Volumes (not the Unbrick stick)."); return 1
-    tool = os.path.join(sorted(apps)[-1], "Contents/Resources/createinstallmedia")
+    if not vol.startswith("/Volumes/") or not os.path.isdir(vol) or any(os.path.exists(os.path.join(vol, f)) for f in ("ScanAndFix", "System files/ScanAndFix", "Unbrick-USB", "unbrick/unbrick-stick.txt")) or os.path.realpath(STICK + "/").startswith(os.path.realpath(vol) + "/"): say("  Pick a separate stick under /Volumes (not the Unbrick stick)."); return 1
+    def version(a):
+        try:
+            with open(os.path.join(a, "Contents/Info.plist"), "rb") as f: return str(plistlib.load(f).get("DTPlatformVersion") or "")
+        except Exception: return ""
+    mine = [a for a in apps if version(a).split(".")[0] == ver.split(".")[0]]
+    if not mine: say(f"  There's no macOS {ver} installer in Applications. Get it first (mac-get {ver})."); return 1
+    tool = os.path.join(sorted(mine)[-1], "Contents/Resources/createinstallmedia")
     say(f"  This ERASES {vol} and makes it a macOS installer. In Terminal run:\n    sudo '{tool}' --volume '{vol}'")
     return 0
 

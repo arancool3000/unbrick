@@ -24,7 +24,9 @@ def mac():
         screens.append(m.group(1)); say(f"  {m.group(1)}: {res.group(1) if res else '?'}{' (' + conn.group(1) + ')' if conn else ''}{' main' if main else ''}{' mirrored' if mirror else ''}")
         if res and re.search(r"(\d{4}) x (\d{4})", res.group(1)) and int(re.search(r"(\d{4})", res.group(1)).group(1)) >= 3840 and not main:
             say("    Note: 4K sent to an older projector can give 'No signal' or 'Out of range': pick 1920 x 1080 or 'Default for display'.")
-    if len(screens) < 2:
+    outside = [b for b in blocks if re.match(r"\s{8}\S.*:", b) and "Resolution:" in b and not re.search(r"Connection Type: Internal|Built-?in|^\s{8}Color LCD:", b)]
+    if not d.strip(): problem("the screens were not checked: the Mac didn't answer", "try again in a minute.")
+    elif len(screens) < 2 and not outside:   # a Mac mini, or a closed laptop, has only the outside screen
         problem("the Mac sees only its own screen: the projector/TV is not detected", "check the cable and the adapter (USB-C adapters are the usual culprit; try another), "
                 "press the projector's Source/Input button until it shows the right HDMI, then Fix asks the Mac to look again.")
     say("[2/3] Mirror or extend")
@@ -52,23 +54,38 @@ def windows():
     vc = ps_json("Get-CimInstance Win32_VideoController | Select-Object Name,CurrentHorizontalResolution,CurrentVerticalResolution,Status", 40)
     for v in vc: say(f"  Graphics: {v.get('Name')} at {v.get('CurrentHorizontalResolution')} x {v.get('CurrentVerticalResolution')} ({v.get('Status')})")
     if any(str(v.get("Status")) not in ("OK", "None") for v in vc): problem("the graphics driver reports a problem", "update or reinstall the graphics driver (Unbrick > Missing drivers).")
-    if len(mons) < 2:
+    if not mons: problem("the screens were not checked: Windows didn't say which are connected", "press Win+P and pick Duplicate, or look in Settings > System > Display.")
+    elif len(mons) < 2:
         problem("Windows sees only one screen: the projector/TV is not detected", "check the cable/adapter, press Source/Input on the projector, then Fix switches to Duplicate (like Win+P) and looks again.")
     say("[2/3] Mirror or extend: press Win+P. 'Duplicate' = same picture on both (best for presenting); 'Second screen only' if the laptop screen should go dark.")
     say("  'Out of range' / 'Not supported' on the projector: Settings > System > Display > (projector) > resolution 1920 x 1080 (or 1280 x 800 for old projectors), refresh 60 Hz.")
     say("[3/3] Sound: Settings > System > Sound > Output: pick the projector/TV for sound through it, or the speakers to get it back. VGA never carries sound.")
     if wants_fix():
         say(""); say("Fixing (you pressed Fix):")
-        run(["DisplaySwitch.exe", "/clone"], 20); fixed("switched to Duplicate (Undo: Win+P and pick the old mode)")
-        ps("pnputil /scan-devices", 60); fixed("asked Windows to look for new screens")
+        # two working screens already: switching would only undo the layout this person chose
+        if len(mons) >= 2: say("  Both screens already work, so your screen layout was left alone. For the same picture on both, press Win+P and pick Duplicate.")
+        elif not mons: say("  Press Win+P and pick Duplicate to show the same picture on the projector.")
+        else:
+            if ps("pnputil /scan-devices | Out-Null; $LASTEXITCODE", 60).strip() == "0": say("  Asked Windows to look for new screens.")
+            run(["DisplaySwitch.exe", "/clone"], 20); time.sleep(4)
+            now = ps_json("Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorID -EA SilentlyContinue | Select-Object Active", 40)
+            if len(now) >= 2: fixed("switched to Duplicate: Windows sees the second screen now (Undo: Win+P and pick the old mode)")
+            else: say("  Tried Duplicate, but Windows still sees one screen. Check the cable, the adapter and the projector's Source button.")
 
 def linux():
     say("[1/1] Screens (xrandr)")
     x = run(["xrandr", "--query"], 20)
     for l in x.splitlines():
         if " connected" in l or " disconnected" in l: say("  " + l)
+    if not x.strip(): problem("the screens could not be checked (xrandr is missing, or this desktop doesn't use it)", "look in Settings > Displays."); return
     if x.count(" connected") < 2: problem("only one screen is connected", "check the cable, then run  xrandr --auto  (Fix does it).")
-    if wants_fix(): run(["xrandr", "--auto"]); fixed("ran xrandr --auto")
+    if wants_fix():
+        off = [l.split()[0] for l in x.splitlines() if " connected" in l and not re.search(r"\d+x\d+\+", l)]
+        if not off: say("  Every connected screen is already on, so your screen layout was left alone."); return
+        run(["xrandr", "--auto"]); y = run(["xrandr", "--query"], 20)
+        still = [l.split()[0] for l in y.splitlines() if " connected" in l and not re.search(r"\d+x\d+\+", l)]
+        if y.strip() and not still: fixed(f"switched on {', '.join(off)}")
+        else: say(f"  Tried to switch on {', '.join(off)}, but it didn't work. Use Settings > Displays.")
 
 def main():
     header("projector and No signal doctor")

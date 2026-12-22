@@ -77,6 +77,12 @@ def validate(r):
         if step["action"] == "set_registry" and str(step.get("hive", "")) not in ("SYSTEM", "SOFTWARE"): bad.append("bad hive")
     return bad
 
+def bundle_serial(doc):
+    """When a list that already passed verify_bundle was signed (0 if it doesn't say)."""
+    try: n = json.loads(base64.b64decode(doc["payload"])).get("serial", 0)
+    except (ValueError, KeyError, TypeError, AttributeError): return 0
+    return n if isinstance(n, int) else 0
+
 def verify_bundle(doc, keys=None):
     """A signed bundle {format, payload(b64), signature(b64)} -> list of recipes, or None. Never raises."""
     keys = keys if keys is not None else [k for k in OUTBREAK_PUBLIC_KEYS if re.fullmatch(r"[0-9a-f]{64}", k)]
@@ -111,7 +117,10 @@ def load(quiet=False):
 # ---------------------------------------------------------------- where is Windows?
 def find_windows_root(arg=None):
     """Return (root, offline). root is the folder that holds Windows\\ (e.g. 'D:\\' or a test dir)."""
-    if arg: return arg, True
+    if arg:
+        if OS == "Windows" and re.fullmatch(r"[A-Za-z]:", arg): arg += "\\"
+        if not os.path.isdir(mp(arg, "C:\\Windows")): raise Nope(f"There is no Windows folder in {arg}. Give the drive or folder that holds Windows.")
+        return arg, True
     env = os.environ.get("UNBRICK_WINDOWS_ROOT")
     if env: return env, True
     if OS != "Windows": return None, False
@@ -127,6 +136,15 @@ def mp(root, winpath):
     rel = re.sub(r"^[A-Za-z]:[\\/]", "", winpath).replace("\\", "/")
     if OS == "Windows": return os.path.join(root, rel.replace("/", "\\"))
     return os.path.join(root, *rel.split("/"))
+
+def find(root, winpath):
+    """Files matching a recipe path under root. The folder's own name is taken as it is ("[Disk]" is not a pattern),
+    and capitals don't matter, as in Windows, also when its disk is opened from Linux."""
+    pat = mp(glob.escape(root), winpath)
+    if OS != "Windows":
+        keep = len(glob.escape(root))
+        pat = pat[:keep] + re.sub(r"[A-Za-z]", lambda m: f"[{m.group(0).lower()}{m.group(0).upper()}]", pat[keep:])
+    return glob.glob(pat)
 
 # ---------------------------------------------------------------- detect (read-only)
 class Ctx:
@@ -147,20 +165,23 @@ class Ctx:
                         self._adb.append(dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]", o, re.M)))
         return self._adb
     def bugchecks(self):
+        """Blue screen codes seen, or None when Windows won't let us look (not an administrator)."""
         if self._dumps is None:
-            self._dumps = set()
-            if self.root:
-                for f in glob.glob(mp(self.root, r"C:\Windows\Minidump\*.dmp"))[:200]:
-                    c = read_bugcheck(f)
-                    if c is not None: self._dumps.add(c)
-        return self._dumps
+            self._dumps = set(); self._dumps_ok = True
+            for d in find(self.root, r"C:\Windows\Minidump") if self.root else []:
+                try: os.listdir(d)
+                except OSError: self._dumps_ok = False
+            for f in find(self.root, r"C:\Windows\Minidump\*.dmp")[-200:] if self.root else []:
+                c = read_bugcheck(f)
+                if c is not None: self._dumps.add(c)
+        return self._dumps if self._dumps_ok else None
 
 def read_bugcheck(path):
-    """BugCheckCode from a Windows minidump header (DUMP_HEADER64 at 0x38, DUMP_HEADER32 at 0x20)."""
+    """BugCheckCode from a Windows minidump header (DUMP_HEADER64 at 0x38, DUMP_HEADER32 at 0x28)."""
     try:
         with open(path, "rb") as f: h = f.read(0x40)
         if h[:8] == b"PAGEDU64": return struct.unpack_from("<I", h, 0x38)[0]
-        if h[:8] == b"PAGEDUMP": return struct.unpack_from("<I", h, 0x20)[0]
+        if h[:8] == b"PAGEDUMP": return struct.unpack_from("<I", h, 0x28)[0]
     except (OSError, struct.error): pass
     return None
 
@@ -182,7 +203,7 @@ def check(c, ctx):
         else: pat = c.get("path", "")
         if pat[:2].upper() == "C:":
             if not ctx.root: return False
-            files = glob.glob(mp(ctx.root, pat))
+            files = find(ctx.root, pat)
         else:
             if ctx.root and ctx.offline: return False
             files = glob.glob(pat)
@@ -193,7 +214,7 @@ def check(c, ctx):
     if t == "kb_installed":
         if not ctx.root: return False
         kb = c["kb"].upper()
-        if glob.glob(mp(ctx.root, rf"C:\Windows\servicing\Packages\*{kb}*.mum")): return True
+        if find(ctx.root, rf"C:\Windows\servicing\Packages\*{kb}*.mum"): return True
         if OS == "Windows" and not ctx.offline:
             rc, o = run(["powershell", "-NoProfile", "-Command", f"Get-HotFix -Id {kb} -ErrorAction SilentlyContinue"], 60)
             return kb in o.upper()
@@ -212,7 +233,8 @@ def check(c, ctx):
     if t == "bugcheck":
         if not ctx.root: return False
         codes = {int(x, 16) if isinstance(x, str) else x for x in c["codes"]}
-        return bool(codes & ctx.bugchecks())
+        have = ctx.bugchecks()
+        return None if have is None else bool(codes & have)
     if t == "android":
         for p in ctx.adb_props():
             model = p.get("ro.product.model", ""); fp = p.get("ro.build.fingerprint", "")
@@ -226,17 +248,19 @@ def check(c, ctx):
 
 # ---------------------------------------------------------------- scan
 def scan(recipes, ctx, quiet=False):
-    hits, maybe = [], []
+    hits, maybe, unsure = [], [], []
     if not quiet:
         say("Known outbreaks: is this one of the mass-bricking incidents with a published fix?")
         say(f"  Windows: {'found at ' + ctx.root + (' (from outside)' if ctx.offline else '') if ctx.root else 'not on this computer'}")
     for r in sorted(recipes.values(), key=lambda r: r["date"]):
         res = check(r["detect"], ctx)
         if res is True: hits.append(r)
-        elif res is None and r.get("ask_if_unknown"): maybe.append(r)
+        elif res is None: (maybe if r.get("ask_if_unknown") else unsure).append(r)
     for r in hits: say(f"  !! This {'phone' if 'android' in r['platforms'] else 'device' if 'windows' not in r['platforms'] else 'PC'} matches: {r['title']}")
     for r in hits: say(f"     Fix: outbreak.py fix {r['id']}   (details: outbreak.py show {r['id']})")
-    if not hits: say(f"  OK No known outbreak matches ({len(recipes)} checked).")
+    if not recipes: say("  !! The outbreak list is missing from the stick, so nothing was checked. Prepare the stick again.")
+    elif not hits: say(f"  OK No known outbreak matches ({len(recipes) - len(maybe) - len(unsure)} checked; phones only if one is plugged in and unlocked).")
+    for r in unsure: say(f"  !! Couldn't check for: {r['title']}. Run Unbrick as administrator and try again.")
     for r in maybe: say(f"  ?  Can't check from here: {r['title']}. If you own one: outbreak.py show {r['id']}")
     try:
         os.makedirs(HOME, exist_ok=True)
@@ -265,7 +289,10 @@ def describe(s):
 def load_state():
     try: return json.load(open(STATE))
     except (OSError, ValueError): return {}
-def save_state(s): os.makedirs(HOME, exist_ok=True); json.dump(s, open(STATE, "w"), indent=1)
+def save_state(s):
+    os.makedirs(HOME, exist_ok=True); tmp = STATE + ".tmp"
+    with open(tmp, "w") as f: json.dump(s, f, indent=1)
+    os.replace(tmp, STATE)
 
 def reg_hive(ctx, hive):
     """Registry path prefix for SYSTEM/SOFTWARE, loading the offline hive if needed. Returns (prefix, unload)."""
@@ -277,11 +304,13 @@ def reg_hive(ctx, hive):
     k = "HKLM\\UNBRICK_" + hive
     rc, o = run(["reg", "load", k, mp(ctx.root, rf"C:\Windows\System32\config\{hive}")])
     if rc != 0: raise Nope(f"Couldn't open the offline registry: {o.strip()[:200]}")
-    return k + ("\\ControlSet001" if hive == "SYSTEM" else ""), (lambda: run(["reg", "unload", k]))
+    cs = reg_get(k + "\\Select", "Default") if hive == "SYSTEM" else None      # the set Windows will start with; not always 001
+    cs = int(cs[1], 16) if cs and re.fullmatch(r"0x[0-9a-fA-F]{1,3}", cs[1]) else 1
+    return k + (f"\\ControlSet{cs:03d}" if hive == "SYSTEM" else ""), (lambda: run(["reg", "unload", k]))
 
 def reg_get(key, name):
     rc, o = run(["reg", "query", key, "/v", name])
-    m = re.search(rf"^\s*{re.escape(name)}\s+(REG_\w+)\s+(.*)$", o, re.M)
+    m = re.search(rf"^\s*{re.escape(name)}\s+(REG_\w+)[ \t]*(.*)$", o, re.M)
     return (m.group(1), m.group(2).strip()) if rc == 0 and m else None
 
 def reg_set(key, name, typ, val):
@@ -295,11 +324,12 @@ def do_step(s, ctx, done):
         return
     if not ctx.root: raise Nope("This step needs the Windows drive. Run from Windows, the Unbrick boot menu, or give --root.")
     if a == "rename_file":
-        files = [f for f in glob.glob(mp(ctx.root, s["glob"])) if not f.endswith(SUFFIX)]
+        files = [f for f in find(ctx.root, s["glob"]) if not f.endswith(SUFFIX)]
         rng = s.get("mtime_utc_range")   # only the bad version, if the recipe says which
         if rng: files = [f for f in files if _utc(rng[0]) <= os.path.getmtime(f) <= _utc(rng[1])]
         if not files: say(f"  OK nothing to set aside for {s['glob']}"); return
         for f in files:
+            if os.path.exists(f + SUFFIX): say(f"  !! {os.path.basename(f) + SUFFIX} is already there, so {f} was left alone"); continue
             os.rename(f, f + SUFFIX); done.append({"action": "rename_file", "from": f, "to": f + SUFFIX})
             say(f"  FIXED set aside {f} -> {os.path.basename(f) + SUFFIX}")
     elif a == "revert_pending":
@@ -307,19 +337,20 @@ def do_step(s, ctx, done):
               ["dism", "/Online", "/Cleanup-Image", "/RevertPendingActions"]
         if OS != "Windows": raise Nope("DISM needs Windows or the Unbrick Windows boot menu.")
         rc, o = run(cmd, 3600); say("  " + ("FIXED pending update actions reverted" if rc == 0 else f"!! DISM said: {o.strip()[-200:]}"))
-        done.append({"action": "revert_pending"})
+        if rc == 0: done.append({"action": "revert_pending"})
     elif a == "uninstall_kb":
         if OS != "Windows": raise Nope("Removing a Windows update needs Windows or the Unbrick Windows boot menu.")
         kb = s["kb"]
         if ctx.offline:
-            mums = glob.glob(mp(ctx.root, rf"C:\Windows\servicing\Packages\*{kb}*.mum"))
+            mums = find(ctx.root, rf"C:\Windows\servicing\Packages\*{kb}*.mum")
             if not mums: say(f"  OK {kb} isn't installed"); return
             names = sorted({os.path.basename(m)[:-4] for m in mums})
-            for n in names: rc, o = run(["dism", f"/Image:{ctx.root}", "/Remove-Package", f"/PackageName:{n}"], 3600)
+            rcs = [run(["dism", f"/Image:{ctx.root}", "/Remove-Package", f"/PackageName:{n}"], 3600)[0] for n in names]
+            rc = next((x for x in rcs if x not in (0, 3010)), 0)
         else:
             rc, o = run(["wusa", "/uninstall", f"/kb:{kb[2:]}", "/quiet", "/norestart"], 3600)
         say(f"  {'FIXED removed' if rc in (0, 3010) else '!! could not remove'} {kb}")
-        done.append({"action": "uninstall_kb", "kb": kb})
+        if rc in (0, 3010): done.append({"action": "uninstall_kb", "kb": kb})
     elif a in ("disable_service", "set_registry"):
         hive = "SYSTEM" if a == "disable_service" else s["hive"]
         pre, unload = reg_hive(ctx, hive)
@@ -350,6 +381,9 @@ def fix(recipes, rid, ctx, confirm):
                 if input("  Type FIX to go ahead: ").strip() != "FIX": raise Nope("Nothing changed.")
             else: raise Nope("Nothing changed. To run it: outbreak.py fix " + rid + " --confirm FIX")
     done = []; st = load_state()
+    if any(s["action"] != "guide" for s in r["fix"]):
+        try: save_state(st)
+        except OSError: raise Nope("Nothing changed: the way back couldn't be written down (the stick is full or read-only).")
     try:
         for s in r["fix"]: do_step(s, ctx, done)
     finally:
@@ -361,18 +395,22 @@ def fix(recipes, rid, ctx, confirm):
 def undo(recipes, rid, ctx):
     st = load_state(); runs = st.get(rid) or []
     if not runs: raise Nope(f"Nothing to undo for {rid}.")
-    last = runs.pop()
+    last = runs.pop(); left = []
     for d in reversed(last["done"]):
         a = d["action"]
         if a == "rename_file":
-            if os.path.exists(d["to"]) and not os.path.exists(d["from"]): os.rename(d["to"], d["from"]); say(f"  UNDONE put back {d['from']}")
-            else: say(f"  !! couldn't put back {d['from']} (moved or already there)")
+            try:
+                if os.path.exists(d["from"]) or not os.path.exists(d["to"]): raise OSError
+                os.rename(d["to"], d["from"]); say(f"  UNDONE put back {d['from']}")
+            except OSError: left.append(d); say(f"  !! couldn't put back {d['from']} (moved, already there, or its drive isn't open)")
         elif a == "set_registry":
             ctx2 = Ctx(last["root"], last["offline"]); pre, unload = reg_hive(ctx2, d["hive"])
             try:
                 key = pre + d["key"]
-                if d["old"]: reg_set(key, d["name"], d["old"][0], d["old"][1]); say(f"  UNDONE {d['name']} back to {d['old'][1]}")
-                else: run(["reg", "delete", key, "/v", d["name"], "/f"]); say(f"  UNDONE removed {d['name']}")
+                if d["old"]: good = reg_set(key, d["name"], d["old"][0], d["old"][1])
+                else: good = run(["reg", "delete", key, "/v", d["name"], "/f"])[0] == 0
+                if good: say(f"  UNDONE {d['name']} " + (f"back to {d['old'][1]}" if d["old"] else "removed"))
+                else: left.append(d); say(f"  !! couldn't put back {d['name']} in {d['key']}")
             finally:
                 if unload: unload()
         elif a == "uninstall_kb": say(f"  {d['kb']} was removed; Windows Update will offer it (or its fixed successor) again.")
@@ -380,6 +418,7 @@ def undo(recipes, rid, ctx):
     for s in (recipes.get(rid) or {}).get("undo", []):
         if s["action"] == "guide":
             for i, line in enumerate(s.get("steps", []), 1): say(f"     {i}. {line}")
+    if left: runs.append(dict(last, done=left[::-1])); say(f"  What is left can be tried again: outbreak.py undo {rid}")
     st[rid] = runs; save_state(st)
 
 # ---------------------------------------------------------------- update
@@ -393,10 +432,18 @@ def update(server):
     except Exception as e: raise Nope(f"Couldn't reach the Unbrick server ({type(e).__name__}). Nothing changed.")
     got = verify_bundle(doc)
     if got is None: raise Nope("The list's signature doesn't match Unbrick's key, so it was thrown away. Nothing changed.")
+    try: have = json.load(open(CACHE, encoding="utf-8"))
+    except (OSError, ValueError): have = None
+    if have is not None and verify_bundle(have) is not None and bundle_serial(doc) < bundle_serial(have):
+        raise Nope("The server sent an older list than the one on this stick, so the newer one was kept. Nothing changed.")
     ok = [r for r in got if not validate(r)]
     say(f"  Signature checked. {len(ok)} recipe(s) accepted" + (f", {len(got) - len(ok)} refused (not allowed actions)." if len(ok) < len(got) else "."))
-    os.makedirs(HOME, exist_ok=True)
-    tmp = CACHE + ".tmp"; json.dump(doc, open(tmp, "w")); os.replace(tmp, CACHE)
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        tmp = CACHE + ".tmp"
+        with open(tmp, "w") as f: json.dump(doc, f)
+        os.replace(tmp, CACHE)
+    except OSError: raise Nope("The new list couldn't be saved (the stick is full or read-only). The old one is still in use.")
     for r in ok: say(f"  - {r['date']}  {r['title']}")
 
 def main():
@@ -404,9 +451,10 @@ def main():
     for k in ("--root", "--confirm", "--server"):
         if k in a: i = a.index(k); opt[k] = a[i + 1] if i + 1 < len(a) else ""; del a[i:i + 2]
     cmd = a[0] if a else "scan"; arg = a[1] if len(a) > 1 else ""
-    root, offline = find_windows_root(opt.get("--root"))
-    ctx = Ctx(root, offline)
     try:
+        if "--root" in opt and not opt["--root"]: raise Nope("Say which folder after --root.")
+        root, offline = find_windows_root(opt.get("--root"))
+        ctx = Ctx(root, offline)
         if cmd == "update": update(opt.get("--server") or os.environ.get("UNBRICK_OUTBREAK_SERVER") or DEFAULT_SERVER); return 0
         recipes = load()
         if cmd == "scan": scan(recipes, ctx)
@@ -419,6 +467,7 @@ def main():
         elif cmd == "undo": undo(recipes, arg, ctx)
         else: raise Nope(__doc__)
     except Nope as e: say(f"  {e}"); return 2
+    except OSError as e: log(repr(e)); say(f"  !! Stopped: {e.strerror or 'a file could not be changed'} ({e.filename or 'unknown file'}). Steps already done can be undone."); return 1
     except KeyboardInterrupt: say("  Stopped."); return 130
     return 0
 

@@ -1,6 +1,6 @@
 # Forgot a password?
 
-Use **More → Forgot a password → Check** for the recovery instructions, or **Fix**
+Use **More tools → Forgot a password → Check** for the recovery instructions, or **Fix**
 to ask your normal signed-in desktop to open its Wi-Fi password interface.
 You can also run `python3 ScanAndFix/passwordhelp.py` for Check (the default).
 
@@ -41,11 +41,11 @@ No network settings are changed.
 
 | What you forgot | Official route and what to do |
 | --- | --- |
-| Microsoft account | [Reset password](https://account.live.com/password/reset) — provide your account, verify with Microsoft's code or recovery method and set a new password. [Help](https://support.microsoft.com/en-gb/accounts-billing/manage/reset-a-forgotten-microsoft-account-password). |
-| BitLocker key | [Your recovery keys](https://aka.ms/myrecoverykey) — match the first eight characters of the key ID shown on the PC, then enter the corresponding key on the recovery screen. Check printed/USB backups or ask work/school IT. [Help](https://support.microsoft.com/en-gb/windows/security/encryption/find-your-bitlocker-recovery-key). |
-| Apple ID (Apple Account) | [Apple recovery](https://iforgot.apple.com/) — preferably use a trusted device; complete Apple's identity checks. [Help](https://support.apple.com/en-gb/102656). |
+| Microsoft account | [Reset password](https://account.live.com/password/reset): provide your account, verify with Microsoft's code or recovery method and set a new password. [Help](https://support.microsoft.com/en-gb/accounts-billing/manage/reset-a-forgotten-microsoft-account-password). |
+| BitLocker key | [Your recovery keys](https://aka.ms/myrecoverykey): match the first eight characters of the key ID shown on the PC, then enter the corresponding key on the recovery screen. Check printed/USB backups or ask work/school IT. [Help](https://support.microsoft.com/en-gb/windows/security/encryption/find-your-bitlocker-recovery-key). |
+| Apple ID (Apple Account) | [Apple recovery](https://iforgot.apple.com/): preferably use a trusted device; complete Apple's identity checks. [Help](https://support.apple.com/en-gb/102656). |
 | Mac login | [Start macOS Recovery](https://support.apple.com/en-gb/102518): Apple silicon, hold power and choose Options → Continue; Intel, start with Command-R held. Choose Forgot all passwords if offered. Follow Apple's verification; if you reach Recovery without a reset option, Utilities → Terminal → `resetpassword` opens Apple's own assistant. [Help](https://support.apple.com/en-gb/102633). Stop if you lack a required FileVault key or other recovery credential. |
-| Google account | [Google recovery](https://accounts.google.com/signin/recovery) — use a familiar device, answer Google's verification questions, then select a new password. [Help](https://support.google.com/accounts/answer/7682439). |
+| Google account | [Google recovery](https://accounts.google.com/signin/recovery): use a familiar device, answer Google's verification questions, then select a new password. [Help](https://support.google.com/accounts/answer/7682439). |
 | Windows local account | At the sign-in screen choose password sign-in and Reset password. Answer the security questions or use a previously made password reset disk. [Help](https://support.microsoft.com/en-us/windows/security/change-or-reset-your-local-account-password-in-windows). Microsoft-account sign-ins use the online Microsoft route above instead. |
 
 For a work or school account, contact your organisation's IT administrator.

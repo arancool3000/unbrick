@@ -9,7 +9,7 @@ console reads it (a folder you copy to a stick by default), and shows the button
                    [--probe]   check the official link only, download nothing
 MODE=scan (Show steps) explains only. MODE=auto (Prepare) downloads and prepares the folder.
 """
-import os, re, sys
+import os, re, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rescuekit import *  # noqa
 
@@ -103,8 +103,13 @@ def prepare(dev, a):
         src = a.file or find_download(rf"^{dev}UPDATE( ?\(\d+\))?\.PUP$")
         if src:
             with open(src, "rb") as f:
-                if f.read(4) not in PUP_MAGIC: raise Stop(f"{src} doesn't start like a PlayStation update file (maybe a saved web page). Not used.")
+                head = f.read(16)
+                if head[:4] not in PUP_MAGIC: raise Stop(f"{src} doesn't start like a PlayStation update file (maybe a saved web page). Not used.")
             size = os.path.getsize(src)
+            # Sony's small update file has the same name and start; the reinstall file holds more parts (PS5 2 not 1, PS4 4 not 2)
+            if len(head) == 16 and struct.unpack("<I", head[12:16])[0] < {"ps5": 2, "ps4": 4}[dev]:
+                raise Stop(f"{src} is Sony's small UPDATE file, not the reinstall file, so option 7 on the console would refuse it. "
+                           "Move it out of Downloads and press Prepare to fetch the right one.")
             if size < d["min"]: raise Stop(f"{os.path.basename(src)} is only {hsize(size)}: that's the small update file or an unfinished download. "
                                            f"The reinstall file is over 1 GB. Delete it and press Prepare to fetch the right one.")
             say(f"  Using {src} ({hsize(size)})")
@@ -146,6 +151,9 @@ def main(argv):
         prepare(dev, a) if MODE == "auto" else steps(dev)
     except Stop as e:
         say(f"\nSTOPPED: {e}"); return 1
+    except Exception as e:   # no internet, a full disk, a broken zip
+        say(f"\nSTOPPED: this didn't finish ({getattr(e, 'strerror', None) or getattr(e, 'reason', None) or e.__class__.__name__}). "
+            "Check the internet connection and the free space, then try again. Nothing on the console was changed."); return 1
     return 0
 
 

@@ -45,7 +45,7 @@ class Rules(unittest.TestCase):
         self.assertIsNone(B.page_problem("https://www.bbc.co.uk/"))
         self.assertIsNone(B.page_problem("chrome://newtab/"))
         self.assertIsNone(B.page_problem("about:home"))
-        self.assertIsNotNone(B.page_problem("http://www.find-it-fast.test/"))
+        self.assertIsNotNone(B.page_problem("http://www.nationzoom.test/"))
         self.assertIsNotNone(B.page_problem("http://mysearchdial.test/"))
 
     def test_mozlz4_roundtrip_and_damage(self):
@@ -91,14 +91,14 @@ class Profiles(unittest.TestCase):
         rc, out, err = run("scan", "--home", self.home, "--managed", "no")
         self.assertEqual(err, "")
         self.assertEqual(rc, 2, out)
-        for s in ('Chrome (profile "Default"): search engine changed to an unknown site (search.hijack-sample.test)',
+        for s in ('Chrome (profile "Default"): search engine changed to a known hijacker (search.searchmarquis.test)',
                   'Chrome (profile "Default"): home page changed',
                   'Chrome (profile "Profile 1"): its settings file is damaged',
-                  'extension "Super Search Tab": it changes the search engine to an unknown site (feed.sample-hijack.test)',
+                  'extension "Super Search Tab": it changes the search engine to a known hijacker (feed.searchbaron.test)',
                   'Firefox (profile "default-release"): a user.js file forces',
                   'Firefox (profile "default-release"): home page changed',
                   "its own proxy (127.0.0.1:3999) doesn't answer",
-                  'Firefox (profile "default-release"): search engine changed to an unknown site (www.find-it-fast.test)',
+                  'Firefox (profile "default-release"): search engine changed to a known hijacker (www.nationzoom.test)',
                   'add-on "Fast Find"'):
             self.assertIn(s, out)
         self.assertNotIn("Edge", out)
@@ -141,7 +141,7 @@ class Profiles(unittest.TestCase):
             shutil.move(os.path.join(self.run_dir, l[2]), orig)
         rc, out, err = run("scan", "--home", self.home, "--managed", "no")
         self.assertEqual(rc, 2)
-        self.assertIn("search.hijack-sample.test", out)
+        self.assertIn("search.searchmarquis.test", out)
 
     def test_open_browser_is_left_alone(self):
         rc, out, _ = inproc("fix", "--run-dir", self.run_dir, "--home", self.home, "--managed", "no",

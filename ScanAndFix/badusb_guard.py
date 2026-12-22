@@ -8,6 +8,7 @@ A BadUSB device looks like a memory stick but also tells the computer it is a ke
 far faster than a person can. Linux / Raspberry Pi, while "watch" runs:
   - a new device that is storage (or a network adapter) AND a keyboard has its keyboard part switched off
   - a new keyboard from an unknown maker, or from a programmable board, has its keyboard part switched off
+    (from an unknown maker: only when another keyboard is there to type on, and never one that was in use before)
   - a new keyboard that types faster than a person (more than 30 keys in one second) or with machine-perfect
     timing is grabbed so its keys go nowhere, and its USB keyboard part is switched off
   --strict goes further: new devices' parts stay off until the guard has checked them, so a bad one can't
@@ -17,11 +18,11 @@ working, nothing on any disk is changed, and "allow" undoes every block. Mac: re
 warns (macOS doesn't let a script block a keyboard). Every message is one plain line; --json gives one JSON
 object per line for the app. Standard library only.
 """
-import os, sys, time, json, glob, re, struct, select, socket, signal, platform, subprocess, collections, statistics, hashlib, shutil
+import os, sys, time, json, glob, re, shlex, struct, select, socket, signal, platform, subprocess, collections, statistics, hashlib, shutil
 
 OS = platform.system()
 HERE = os.path.dirname(os.path.abspath(__file__))
-SELF = "sudo python3 " + os.path.join(HERE, "badusb_guard.py")
+SELF = "sudo python3 " + shlex.quote(os.path.join(HERE, "badusb_guard.py"))
 USB = "/sys/bus/usb/devices"
 STATE = os.environ.get("UNBRICK_BADUSB_STATE", "/run/unbrick-badusb")
 RATE_KEYS, RATE_WINDOW = 30, 1.0           # more than 30 key presses inside one second is not a person
@@ -36,6 +37,7 @@ KNOWN_VENDORS = {
     0x258a: "Sino Wealth", 0x3434: "Keychron", 0x0951: "HyperX", 0x2516: "Cooler Master", 0x24ae: "Rapoo",
     0x093a: "Pixart", 0x0b05: "ASUS", 0x1ea7: "SHARKOON", 0x04b4: "Cypress", 0x0e8f: "GreenAsia", 0x1c4f: "SiGma Micro",
     0x062a: "MosArt", 0x05af: "Jing-Mold", 0x0603: "Novatek", 0x0d62: "Darfon", 0x04e8: "Samsung", 0x054c: "Sony",
+    0x1050: "Yubico", 0x056a: "Wacom", 0x24f0: "Das Keyboard", 0x3297: "ZSA", 0x0853: "Topre", 0x31e3: "Wooting", 0x1e7d: "ROCCAT", 0x0c2e: "Honeywell", 0x05e0: "Zebra",
     0x0b38: "Gear Head", 0x18f8: "Maxxter", 0x1d57: "Xenta", 0x320f: "Evision", 0x3151: "YICHIP", 0x05e3: "Genesys",
 }
 # Programmable boards that are the usual base for keystroke-injection gadgets.
@@ -174,20 +176,23 @@ def usb_devices():
 
 def usb_key(dev): return "usb:%04x:%04x@%s" % (dev["vid"], dev["pid"], dev["port"])
 
+UNKNOWN_MAKER = "is a keyboard from an unknown maker"
+
 def judge(dev):
     """Return (reason, interfaces to switch off) for a newly attached device, or (None, [])."""
     hid = [i for i in dev["intfs"] if i["cls"] == CLASS_HID]
     if not hid or dev["fixed"]: return None, []
     classes = {i["cls"] for i in dev["intfs"]}
     kb = [i for i in hid if intf_is_keyboard(USB + "/" + i["name"])]
-    if CLASS_STORAGE in classes:
+    unread = any(i["authorized"] == "0" for i in hid)      # --strict: still off, so its description can't be read yet
+    if CLASS_STORAGE in classes and (kb or unread):
         return "is a storage stick that also says it is a keyboard", hid
     if kb and classes & NET_CLASSES:
         return "is a network adapter that also says it is a keyboard", hid
     if kb and dev["vid"] in MAKER_VENDORS:
         return "is a programmable board (%s) acting as a keyboard, a common BadUSB trick" % MAKER_VENDORS[dev["vid"]], hid
     if kb and dev["vid"] not in KNOWN_VENDORS:
-        return "is a keyboard from an unknown maker", hid
+        return UNKNOWN_MAKER, hid
     return None, []
 
 def input_devices():
@@ -266,7 +271,7 @@ def switch_on(intf):
     if not os.path.exists(path): return False
     wr(path + "/authorized", "1")
     if not os.path.exists(path + "/driver"): wr("/sys/bus/usb/drivers_probe", intf)
-    return True
+    return os.path.exists(path + "/driver") or rd(path + "/authorized") == "1"
 
 def record_block(key, device, reason, intfs, kind):
     blocked = load("blocked.json", [])
@@ -308,6 +313,7 @@ class Guard:
     def __init__(self, strict):
         self.strict = strict
         self.base_usb = {(d["port"], d["vid"], d["pid"]) for d in usb_devices().values()}
+        self.base_ids = {(d["vid"], d["pid"]) for d in usb_devices().values()}
         self.base_input = set(input_devices())
         self.seen = {}           # port#devnum -> first seen time (USB devices already judged or being judged)
         self.done = set()        # port#devnum judged for good
@@ -366,6 +372,11 @@ class Guard:
                     device=dev["product"], usb="%04x:%04x" % (dev["vid"], dev["pid"]))
             hid = [i for i in dev["intfs"] if i["cls"] == CLASS_HID]
             reason, off = judge(dev)
+            if reason == UNKNOWN_MAKER and not self.strict and ((dev["vid"], dev["pid"]) in self.base_ids or not self.other_keyboard(dev)):
+                # the same keyboard in another socket, or the only one there is: blocking it would lock the person out.
+                # It is still watched for inhuman typing below.
+                say("'%s' is from a maker Unbrick doesn't know. It is left on and watched for inhuman typing." % dev["product"], "info", device=dev["product"])
+                self.done.add(tag); continue
             if not reason and self.strict and hid and dev["vid"] not in KNOWN_VENDORS:
                 reason, off = "is an input device from an unknown maker (strict mode checks these first)", hid
             if reason:
@@ -376,6 +387,10 @@ class Guard:
                                                       not any(intf_is_keyboard(USB + "/" + i["name"]) for i in hid)))
             if not unsure:
                 self.authorize_rest(dev, []); self.done.add(tag)
+
+    def other_keyboard(self, dev):
+        """Is there another real keyboard to type "allow" on?"""
+        return any(d["letters"] and d["where"] != "virtual" and d["port"] != dev["port"] for d in input_devices().values())
 
     def authorize_rest(self, dev, keep_off):
         if not self.strict: return
@@ -522,6 +537,7 @@ def cmd_allow(what):
     if not pick:
         say("There is no block number %s. Run '%s list' to see the numbers." % (what, SELF), "error"); sys.exit(1)
     allowed = set(load("allowed.json", []))
+    save("allowed.json", sorted(allowed | {b["key"] for b in pick}))     # first, so a running guard doesn't block it again as it wakes up
     for b in pick:
         back = [i for i in b["intfs"] if switch_on(i)]
         allowed.add(b["key"])

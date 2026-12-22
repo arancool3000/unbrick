@@ -2,7 +2,7 @@
 
 keywords: time machine backup failed backup disk not available mac backup restore files
 os: Mac
-tool: backups (Backups)
+tool: backups
 
 ## Symptoms
 - 'Backup failed'
@@ -17,7 +17,7 @@ tool: backups (Backups)
 3. To restore: open the folder in Finder, then Time Machine in the menu bar > Browse Time Machine Backups.
 
 ## Unbrick tool
-Run: backups (Backups)
+- More tools > Backups
 
 ## When to stop and get a pro
 - Backup disk makes noises: replace it.

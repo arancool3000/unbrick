@@ -17,6 +17,7 @@ EOF
 stopped=no
 for ((s=WAIT; s>0; s--)); do
   printf '\r  Auto-fix starts in %2d s.  Press any key to stop and choose.  ' "$s"
+  if ! { : </dev/tty; } 2>/dev/null; then sleep 1; continue; fi   # no keyboard to listen to: still count down
   if read -r -s -n 1 -t 1 _ </dev/tty 2>/dev/null; then stopped=yes; break; fi
 done
 echo
@@ -41,7 +42,7 @@ while true; do
     c  Chromebook help
     q  Quit
 EOF
-  read -r -p "  Choose: " c </dev/tty
+  read -r -p "  Choose: " c </dev/tty || exit 0   # the window was closed
   case $c in
     1) MODE=auto bash "$SCAN";;
     2) MODE=scan bash "$SCAN";;
@@ -50,7 +51,8 @@ EOF
     5) bash "$DIR/recover.sh";;
     6) r=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -- '-ai.txt' | head -1); [ -n "$r" ] && less "$r" || echo "  No reports yet.";;
     7) read -r -p "  p = protect a folder, h = heal it: " ph </dev/tty; read -r -p "  Folder: " fo </dev/tty
-       [ "$ph" = h ] && bash "$DIR/protect-heal.sh" heal "$fo" || bash "$DIR/protect-heal.sh" protect "$fo";;
+       # never protect after a failed heal: that would save the damaged files as the good ones
+       case "$ph" in h|H) bash "$DIR/protect-heal.sh" heal "$fo";; p|P) bash "$DIR/protect-heal.sh" protect "$fo";; *) echo "  Type p or h.";; esac;;
     8) bash "$DIR/phones.sh";;
     9) read -r -p "  on / off / status: " ar </dev/tty; read -r -p "  Backup to (user@host:/path, Enter = none): " bd </dev/tty; sudo bash "$DIR/activerepair.sh" "$ar" "$bd";;
     m|M) lsblk -d -o NAME,SIZE,MODEL,TRAN; read -r -p "  New USB drive (e.g. /dev/sda): " nd </dev/tty; sudo bash "$DIR/live-migrate.sh" "$nd";;

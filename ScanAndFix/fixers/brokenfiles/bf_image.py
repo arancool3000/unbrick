@@ -517,6 +517,7 @@ def repair_jpeg(path, name_for, ref=None, note=None):
 # ================================================================ PNG
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
+MAX_RAW = 1 << 30            # bigger pictures than this unpacked would fill the computer's memory
 CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
 
@@ -565,6 +566,19 @@ def _png_need(w, h, depth, ctype, interlace):
     return tot, None
 
 
+def _inflate_count(data, need):
+    """How many of the `need` bytes can be unpacked, without keeping them."""
+    d = zlib.decompressobj(); got = 0
+    try:
+        for i in range(0, len(data), 1 << 16):
+            got += len(d.decompress(data[i:i + (1 << 16)]))
+            if d.eof or got >= need:
+                break
+    except zlib.error:
+        return None
+    return got
+
+
 def _inflate_partial(data, limit):
     return inflate_salvage(data, 15, limit)
 
@@ -592,6 +606,8 @@ def check_png(path):
         b, ch, (w, h, depth, ctype, inter) = _png_parse(b)
     except Plain as e:
         return [str(e)]
+    if ch and ch[0][0] == "CgBI":
+        return []               # Apple's own PNG variant from iPhone apps: unusual, not damaged
     if any(not c[2] for c in ch):
         problems.append("%d part%s ha%s a wrong checksum" % (
             sum(1 for c in ch if not c[2]), "" if sum(1 for c in ch if not c[2]) == 1 else "s",
@@ -600,9 +616,12 @@ def check_png(path):
         problems.append("the picture was cut off before the end")
     need, _ = _png_need(w, h, depth, ctype, inter)
     if need:
-        raw, ok = _inflate_partial(b"".join(c[1] for c in ch if c[0] == "IDAT"), need + 1)
-        if len(raw) < need:
-            problems.append("only %s of the picture data can be unpacked" % pct(len(raw) / float(need)))
+        idat = b"".join(c[1] for c in ch if c[0] == "IDAT")
+        got = _inflate_count(idat, need)
+        if got is None:
+            got = len(_inflate_partial(idat, min(need, MAX_RAW))[0])
+        if got < min(need, MAX_RAW):
+            problems.append("only %s of the picture data can be unpacked" % pct(got / float(need)))
     return problems
 
 
@@ -613,6 +632,8 @@ def repair_png(path, name_for, note=None):
     need, stride = _png_need(w, h, depth, ctype, inter)
     if not need:
         raise Plain("the picture's header has impossible values")
+    if need > MAX_RAW:
+        raise Plain("the picture says it is %d by %d pixels, which is too big to repair here" % (w, h))
     notes = []
     fixed_crc = sum(1 for c in ch if not c[2] and c[0] in ("IHDR", "PLTE", "IDAT"))
     raw, _ = _inflate_partial(b"".join(c[1] for c in ch if c[0] == "IDAT"), need)

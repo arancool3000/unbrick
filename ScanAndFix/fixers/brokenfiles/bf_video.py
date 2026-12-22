@@ -86,7 +86,7 @@ def _full(b):
     return b[0], b[4:]
 
 
-MAX_SAMPLES = 50000000      # ~ 10 days of 60 fps video; more means the index itself is damaged
+MAX_SAMPLES = 10000000      # 46 hours of 60 fps video; every one costs memory (uncompressed sound can have more)
 
 
 def sample_table(stbl):
@@ -98,12 +98,36 @@ def sample_table(stbl):
         raise Plain("the video's index is too badly damaged to use")
 
 
+def last_byte(stbl):
+    """Where the last sample of a track ends, worked out per chunk (uncompressed sound has millions of samples)."""
+    try:
+        kids = dict(boxes(body(stbl)))
+        p = body(kids[b"stsz"]); const, n = struct.unpack(">II", p[4:12])
+        sizes = None if const else struct.unpack(">%dI" % n, p[12:12 + 4 * n])
+        w, t = (8, b"co64") if b"co64" in kids else (4, b"stco")
+        q = body(kids[t]); nc = struct.unpack(">I", q[4:8])[0]
+        chunks = struct.unpack(">%d%s" % (nc, "Q" if w == 8 else "I"), q[8:8 + w * nc])
+        p = body(kids[b"stsc"]); m = struct.unpack(">I", p[4:8])[0]
+        stsc = [struct.unpack(">II", p[8 + 12 * k:16 + 12 * k]) for k in range(m)]
+    except (struct.error, KeyError, IndexError, OverflowError):
+        raise Plain("the video's index is too badly damaged to use")
+    s = 0; k = -1; end = 0
+    for ci, off in enumerate(chunks):
+        while k + 1 < len(stsc) and stsc[k + 1][0] - 1 <= ci:
+            k += 1
+        take = min(stsc[k][1] if k >= 0 else 0, n - s)
+        if take <= 0:
+            continue
+        end = max(end, off + (const * take if const else sum(sizes[s:s + take]))); s += take
+    return end
+
+
 def _sample_table(stbl):
     kids = dict(boxes(body(stbl)))
     if b"stsz" in kids:
         p = body(kids[b"stsz"]); const, n = struct.unpack(">II", p[4:12])
         if n > MAX_SAMPLES:
-            raise Plain("the video's index is too badly damaged to use")
+            raise Plain("the sound in this video is stored in more pieces than this repair can handle")
         sizes = [const] * n if const else list(struct.unpack(">%dI" % n, p[12:12 + 4 * n]))
     else:
         raise Plain("this video uses a sample-size table that isn't supported")
@@ -115,12 +139,10 @@ def _sample_table(stbl):
         chunks = list(struct.unpack(">%dI" % n, p[8:8 + 4 * n]))
     p = body(kids[b"stsc"]); n = struct.unpack(">I", p[4:8])[0]
     stsc = [struct.unpack(">III", p[8 + 12 * k:20 + 12 * k]) for k in range(n)]
-    offsets = []; s = 0; descs = []
+    offsets = []; s = 0; descs = []; at = 0; spc, di = 0, 1
     for ci in range(len(chunks)):
-        spc, di = 0, 1
-        for first, cnt, d in stsc:
-            if first - 1 <= ci:
-                spc, di = cnt, d
+        while at < len(stsc) and stsc[at][0] - 1 <= ci:      # in order: a search per chunk took hours on long films
+            _, spc, di = stsc[at]; at += 1
         off = chunks[ci]
         for _ in range(spc):
             if s >= len(sizes):
@@ -275,8 +297,9 @@ def check(path):
             stbl = find(boxes(body(trak)), b"mdia", b"minf", b"stbl")
             if stbl is None:
                 continue
-            sizes, offsets, _ = sample_table(stbl)
-            if sizes and offsets[-1] + sizes[-1] > info["size"]:
+            if b"stsz" not in dict(boxes(body(stbl))):
+                continue
+            if last_byte(stbl) > info["size"]:
                 return ["the video was cut off: the end of it is missing from the file"]
     except (struct.error, KeyError, IndexError, Plain):
         return ["the video's index is damaged"]
@@ -602,6 +625,8 @@ def walk_nals(mm, start, end, codec, nls, deadline=None):
                 if chain(q2) is not None:
                     q = q2; break
                 q = q2 + 1
+                if deadline and (q2 & 4095) == 0 and time.time() > deadline:
+                    q = end; break
             skipped += q - p; p = q
             if deadline and time.time() > deadline:
                 break

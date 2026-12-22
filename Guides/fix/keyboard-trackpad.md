@@ -19,7 +19,7 @@ tool: peripherals
 4. Update drivers (Windows).
 
 ## Unbrick tool
-Run: peripherals
+- More tools > Peripheral doctor
 
 ## When to stop and get a pro
 - Liquid spill: power off immediately and get it checked.

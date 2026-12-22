@@ -1,6 +1,6 @@
 # Consoles and TVs
 
-Run **More tools > Consoles and TVs** (or `MODE=scan python3 ScanAndFix/consoles.py`). It never downloads firmware: get the file from the maker's own page, leave it in Downloads, then press **Check** and **Fix**.
+Run **More tools > Consoles and TVs** (or `MODE=scan python3 ScanAndFix/consoles.py`). It never downloads firmware: get the file from the maker's own page, leave it in Downloads, then press **Check** and **Fix**. (**Console system reinstall** is the tool that downloads the official PlayStation and Xbox files for you.) Neither has been tried on a real console or TV yet.
 
 | Device | Official file | Stick | Where Unbrick puts it |
 |---|---|---|---|

@@ -3,18 +3,19 @@
 phone copy often gets wrong.
 
   python3 stickcheck.py check [--stick DIR] [--json]   what's right and what's missing
-  python3 stickcheck.py fix [--stick DIR] [--yes]      move the EFI folder to the top of the stick, so a PC can start from it
+  python3 stickcheck.py fix [--stick DIR] [--yes]      move Unbrick's files to the top of the stick, so a PC can start from it
 
 A stick made on a phone (unzip Unbrick-USB.zip, copy the files across) works inside any running Windows, Mac or Linux
-wherever the files are. To START a computer from it, two things must be true:
+wherever the files are. To START a computer from it, three things must be true:
   1. the stick is FAT32 (or FAT16): PC firmware reads only FAT. exFAT and NTFS work inside Windows and Mac, not for starting.
   2. EFI/BOOT/BOOTX64.EFI is at the top of the stick, not inside the Unbrick-USB folder.
-The rest of the files may sit at the top or in a folder: the boot menu finds them by UNBRICK-USB.txt.
+  3. unbrick/ (the rescue system) is at the top too: EFI/debian/grub.cfg looks for /unbrick/unbrick-stick.txt and nowhere
+     else. The rescue system then needs ScanAndFix/ at the top, or in "System files" (the beginner layout).
 
 Exit codes: 0 ready to start a PC, 1 works only inside a running computer (the reason is printed), 2 couldn't check.
 Only the Python 3 standard library.
 """
-import hashlib, json, os, platform, plistlib, re, shutil, subprocess, sys
+import hashlib, json, os, platform, plistlib, re, subprocess, sys
 
 MARKER = "UNBRICK-USB.txt"
 BOOT = ("EFI", "BOOT", "BOOTX64.EFI")
@@ -144,16 +145,26 @@ FS_WORDS = {"fat32": "FAT32", "fat": "FAT", "exfat": "exFAT", "ntfs": "NTFS", "a
             "hfs": "Mac OS Extended", "ext": "Linux (ext)"}
 
 
+def find(base, *parts):
+    """base/parts whatever the capitals, or ''."""
+    p = base
+    for part in parts:
+        try: names = {n.lower(): n for n in os.listdir(p)}
+        except OSError: return ""
+        if part.lower() not in names: return ""
+        p = os.path.join(p, names[part.lower()])
+    return p
+
+
+def rescue_missing(base):
+    """What the start menu (rescue/grub.cfg) needs under base and can't find: [] when it can start the rescue system."""
+    return [f for f in ("unbrick/unbrick-stick.txt", "unbrick/live/vmlinuz", "unbrick/live/initrd.img", "unbrick/live/filesystem.squashfs")
+            if not find(base, *f.split("/")) or not os.path.getsize(find(base, *f.split("/")))]
+
+
 def find_efi(root, stick):
     """Where BOOTX64.EFI is: 'top', 'folder' (inside the Unbrick files), or ''. Names on FAT are not case-sensitive."""
-    def has(base):
-        p = base
-        for part in BOOT:
-            try: names = {n.lower(): n for n in os.listdir(p)}
-            except OSError: return ""
-            if part.lower() not in names: return ""
-            p = os.path.join(p, names[part.lower()])
-        return p
+    def has(base): return find(base, *BOOT)
     top = has(root)
     if top: return "top", top
     inner = has(stick) if os.path.realpath(stick) != os.path.realpath(root) else ""
@@ -191,9 +202,21 @@ def check(stick):
         reasons.append(f"the EFI folder is inside \"{res['files_in']}\" instead of at the top of the stick")
     elif not where:
         reasons.append("the EFI folder (the start-up files) isn't on the stick")
+    inner = os.path.realpath(stick) != os.path.realpath(root)
+    movable = where == "folder" and not dup
+    if where and not res.get("foreign_efi"):   # the start menu opens, but would it find the rest?
+        gap = rescue_missing(root)
+        if gap and inner and not rescue_missing(stick):
+            reasons.append(f"the unbrick folder (the rescue system) is inside \"{res['files_in']}\" instead of at the top of the stick"); movable = not dup
+        elif gap:
+            reasons.append(f"part of the rescue system isn't on the stick ({gap[0]}{f' and {len(gap) - 1} more' if len(gap) > 1 else ''}): copy all of Unbrick's files across again"); movable = False
+        elif not find(root, "ScanAndFix", "gui.py") and not find(root, "System files", "ScanAndFix", "gui.py"):
+            if inner and find(stick, "ScanAndFix", "gui.py"):
+                reasons.append(f"the ScanAndFix folder (the repair tools) is inside \"{res['files_in']}\", where the rescue system doesn't look"); movable = not dup
+            else: reasons.append("the ScanAndFix folder (the repair tools) isn't on the stick"); movable = False
     res["ready"] = not reasons and fs in ("fat32", "fat")
     res["reasons"] = reasons
-    res["fixable"] = where == "folder" and fs in ("fat32", "fat") and not dup
+    res["fixable"] = movable and fs in ("fat32", "fat")
     return res
 
 
@@ -214,7 +237,7 @@ def explain(res):
     if res.get("foreign_efi") or res.get("extra_efi"):
         say("  Fix it: on the stick, delete every EFI folder at the top, then copy Unbrick's files across again.")
         say("  (Or erase the stick as FAT32 first, so only Unbrick is on it.)")
-    elif res["fixable"]: say("  Fix it: choose \"Make it start PCs\" (stickcheck.py fix), or move the EFI folder to the top of the stick yourself.")
+    elif res["fixable"]: say(f"  Fix it: run stickcheck.py fix, or move everything inside \"{res['files_in']}\" to the top of the stick yourself.")
     elif res["filesystem"] in ("exfat", "ntfs", "apfs", "hfs", "ext"):
         say("  Fix it: copy the files off the stick, erase the USB stick as FAT32 (\"MS-DOS (FAT)\" on a Mac or iPhone),")
         say("  and copy them back. Erase only the USB stick, never a disk inside the computer.")
@@ -227,20 +250,40 @@ def fix(res, yes):
         say("  Nothing to fix: the stick is already ready to start a computer."); return 0
     if not res["fixable"]:
         explain(res); say("  This can't be fixed by moving files, so nothing was changed."); return 1
-    src = os.path.join(res["stick"], "EFI"); dst = os.path.join(res["drive"], "EFI")
-    if os.path.exists(dst):
-        say("  There is already an EFI folder at the top of the stick that isn't Unbrick's, so nothing was moved.")
-        say("  If that stick is only for Unbrick, delete that EFI folder and run this again."); return 1
+    src, root = res["stick"], res["drive"]
+    names = sorted(n for n in os.listdir(src) if n not in (".DS_Store", "System Volume Information") and not n.startswith("._"))
+    if res["files_in"].lower() == "system files": names = [n for n in names if n.lower() in ("efi", "unbrick")]   # the beginner layout keeps the rest there
+    if res["efi"] == "top": names = [n for n in names if n.lower() != "efi"]
+    clash = [n for n in names if find(root, n)]
+    if clash:
+        say(f"  There is already {'an EFI folder' if clash[0].lower() == 'efi' else chr(34) + clash[0] + chr(34)} at the top of the stick, so nothing was moved.")
+        say(f"  If that stick is only for Unbrick, erase it as FAT32 and copy what's inside \"{res['files_in']}\" to it again."); return 1
     if not yes:
-        try: a = input(f"  Move the EFI folder to the top of the stick ({res['drive']})? [y/N] ").strip().lower()
+        try: a = input(f"  Move Unbrick's files from \"{res['files_in']}\" to the top of the stick ({root})? [y/N] ").strip().lower()
         except EOFError: a = ""
         if a not in ("y", "yes"): say("  Nothing was changed."); return 1
-    try: shutil.move(src, dst)
+    names.sort(key=lambda n: n.lower() == "efi")   # EFI last: the stick never offers to start before the rest is there
+    moved = []
+    try:
+        for n in names: os.rename(os.path.join(src, n), os.path.join(root, n)); moved.append(n)
     except OSError:
-        say("  The EFI folder couldn't be moved (is the stick locked or full?). Nothing else was changed."); return 1
-    after = check(res["stick"])
-    if after["ready"]: say("  Done: the EFI folder is at the top. A computer that won't start can now start from this stick."); return 0
+        stuck = []
+        for n in reversed(moved):
+            try: os.rename(os.path.join(root, n), os.path.join(src, n))
+            except OSError: stuck.append(n)
+        if stuck: say(f"  The files couldn't all be moved. Move everything inside \"{res['files_in']}\" to the top of the stick yourself.")
+        else: say("  The files couldn't be moved (is the stick locked or full, or Unbrick open?). Everything is back where it was.")
+        return 1
+    try: os.rmdir(src)
+    except OSError: pass
+    after = check(moved_to(res))
+    if after["ready"]: say("  Done: Unbrick's files are at the top. A computer that won't start can now start from this stick."); return 0
     return explain(after)
+
+
+def moved_to(res):
+    """Where Unbrick's files are after fix: at the top, or still in their folder."""
+    return res["stick"] if os.path.isdir(os.path.join(res["stick"], "ScanAndFix")) else res["drive"]
 
 
 def main(argv):
@@ -259,7 +302,7 @@ def main(argv):
         if cmd == "fix" and res["fixable"] and args["yes"]:
             import io, contextlib
             with contextlib.redirect_stdout(io.StringIO()): fix(res, True)
-            res = check(stick)
+            res = check(moved_to(res))
         say(json.dumps(res)); return 0 if res["ready"] else 1
     say("Can this stick start a computer?")
     return fix(res, args["yes"]) if cmd == "fix" else explain(res)

@@ -30,7 +30,7 @@ if [ "$IS_ROOT" = yes ]; then
   case "$TUSER" in ""|root|_*) TUSER="";; esac
 else TUSER=$(id -un 2>/dev/null); fi
 USER_HOME=""
-[ -n "$TUSER" ] && USER_HOME=$(dscl . -read "/Users/$TUSER" NFSHomeDirectory 2>/dev/null | awk '{print $2; exit}')
+[ -n "$TUSER" ] && USER_HOME=$(dscl . -read "/Users/$TUSER" NFSHomeDirectory 2>/dev/null | sed -e 's/^NFSHomeDirectory://' -e 's/^ *//' | grep . | head -1)
 [ -d "$USER_HOME" ] || USER_HOME="$HOME"
 pretty() { local p="$1"; case "$p" in "$USER_HOME"/*) p="~${p#"$USER_HOME"}";; esac; printf '%s' "$p"; }
 have_python() {   # /usr/bin/python3 is only a stub until Apple's developer tools are installed
@@ -73,14 +73,14 @@ fi
 say_ "[2/4] Virus definitions"
 DB="$STICK/Tools/clamav-db"
 FC=""
-for c in "$STICK/Tools/Mac/clamav/bin/freshclam" "$(command -v freshclam 2>/dev/null)"; do
-  [ -n "$c" ] && [ -x "$c" ] && { FC="$c"; break; }
+for c in "$STICK/Tools/Mac/clamav/bin/freshclam" "$STICK/Tools/Mac/clamav-legacy/bin/freshclam" "$(command -v freshclam 2>/dev/null)"; do
+  [ -n "$c" ] && [ -x "$c" ] && { "$c" --version; } >/dev/null 2>&1 && { FC="$c"; break; }   # the newer copy doesn't start on macOS 10.15 or 11
 done
-if [ -z "$FC" ]; then say_ "  skipped: the virus-definition updater is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
+if [ -z "$FC" ]; then say_ "  skipped: the stick has no virus-definition updater that works on this Mac. Rebuild the stick or copy Tools/Mac/clamav onto it."
 elif ! online; then say_ "  skipped: needs the internet. Connect to Wi-Fi and run this again."
 elif ! mkdir -p "$DB" 2>/dev/null; then say_ "  could not write the definitions to the stick (full or read-only?)."
 else
-  [ -d "$STICK/Tools/Mac/clamav/etc/certs" ] && export CVD_CERTS_DIR="$STICK/Tools/Mac/clamav/etc/certs"
+  FCDIR=$(dirname "$(dirname "$FC")"); [ -d "$FCDIR/etc/certs" ] && export CVD_CERTS_DIR="$FCDIR/etc/certs"
   CONF=$(mktemp "${TMPDIR:-/tmp}/unbrick-fc.XXXXXX" 2>/dev/null)
   if [ -z "$CONF" ]; then say_ "  could not start the updater (no room for a temporary file on this Mac)."
   else
@@ -89,15 +89,17 @@ else
     FCLOG="$P/freshclam.log"
     "$FC" --config-file="$CONF" --stdout >"$FCLOG" 2>&1; rc=$?
     cat "$FCLOG" >>"$LOG"; rm -f "$CONF"
-    if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    if grep -qiE "cool-down|error code 429|rate limit|too many" "$FCLOG"; then say_ "  the virus-definition server asked us to wait. Try again in a few hours; the scan still uses any definitions already on the stick."
+    elif { [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; } && ls "$DB"/*.c[vl]d >/dev/null 2>&1; then
       if grep -qi "updated" "$FCLOG"; then say_ "  virus definitions updated on the stick"; else say_ "  virus definitions already up to date"; fi
-    elif grep -qiE "cool-down|429|rate limit|too many" "$FCLOG"; then say_ "  the virus-definition server asked us to wait. Try again in a few hours; the scan still uses the definitions already on the stick."
     elif grep -qiE "can't resolve|can't connect|timeout|timed out|no servers" "$FCLOG"; then say_ "  could not reach the virus-definition server. Check the internet connection and run this again."
     elif grep -qiE "can't create|permission|read-only|no space" "$FCLOG"; then say_ "  could not save the definitions to the stick (full or read-only?). Free some space and run this again."
-    else say_ "  could not update the virus definitions (details in Prepared/$PHOST/details.log). The scan still uses the ones already on the stick."; fi
+    else say_ "  could not update the virus definitions (details in Prepared/$PHOST/details.log). The scan still uses any already on the stick."; fi
     rm -f "$FCLOG"
   fi
 fi
+# extra fingerprints on top of ClamAV's own (Apple XProtect rules on a Mac; MalwareBazaar with a free abuse.ch key)
+have_python && python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" >>"$LOG" 2>&1
 
 # ---------- 3. installed apps ----------
 say_ "[3/4] Installed apps"
@@ -139,15 +141,15 @@ TMPP=$(mktemp "${TMPDIR:-/tmp}/unbrick-sp.XXXXXX" 2>/dev/null || echo "$P/.start
       echo "$f" >>"$TMPP"
     done
   done
-  if command -v sfltool >/dev/null; then
+  if [ "$(id -u)" = 0 ] && command -v sfltool >/dev/null; then   # without admin rights it pops up a password box
     sfltool dumpbtm 2>/dev/null | awk '
       /^ #[0-9]+:$/ { if (t ~ /login item/ && u != "" && u != "(null)") print u; t=""; u="" }
       /^ +Type: /   { sub(/^ +Type: /,""); t=$0 }
       /^ +URL: /    { sub(/^ +URL: /,""); u=$0 }
       END           { if (t ~ /login item/ && u != "" && u != "(null)") print u }' | sort -u |
     while IFS= read -r url; do
-      p=$(printf '%s' "$url" | sed -e 's#^file://##' -e 's#/$##' -e 's/%20/ /g')
-      [ -n "$p" ] || continue
+      p="${url#file://}"; p="${p%/}"; p=$(printf '%b' "${p//%/\\x}")     # %20, %C3%A9... back into letters
+      case "$p" in /*) ;; *) continue;; esac                         # a helper inside an app already listed
       s=$(sig_of "$p"); case "$s" in dev:*) s="${s#dev:}";; esac
       printf 'login item\t%s\t%s\t%s\n' "$(pretty "$p")" "$(pretty "$p")" "$s"
       echo "$p" >>"$TMPP"
@@ -162,5 +164,3 @@ date '+%F %T' >"$P/prepared-on.txt" 2>>"$LOG"
 size=$(du -sh "$P" 2>/dev/null | cut -f1)
 say_ ""; say_ "This Mac is prepared. Stored on the stick: $(printf "%s" "${size:-?}" | tr -d " ")B in Prepared/$PHOST"
 exit 0
-# extra fingerprints on top of ClamAV's own (Apple XProtect rules on a Mac; MalwareBazaar with a free abuse.ch key)
-python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" 2>/dev/null || true

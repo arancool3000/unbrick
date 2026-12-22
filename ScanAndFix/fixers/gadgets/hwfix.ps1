@@ -50,13 +50,14 @@ function Do-Undo($r) {
   if (-not $r) { $r = Get-ChildItem $b -Directory | Where-Object { (Test-Path (Join-Path $_.FullName 'undo.jsonl')) -and -not (Test-Path (Join-Path $_.FullName 'undone')) } | Sort-Object Name | Select-Object -Last 1 -ExpandProperty Name }
   $f = if ($r) { Join-Path (Join-Path $b $r) 'undo.jsonl' } else { $null }
   if (-not $f -or -not (Test-Path $f)) { Say "  Nothing to undo."; return }
+  if (-not (IsAdmin)) { Warn "putting these settings back needs administrator rights, so nothing was changed yet; run Unbrick as administrator"; return }
   $lines = @(Get-Content $f); [array]::Reverse($lines); $bad = 0
   foreach ($l in $lines) {
     try {
       $a = $l | ConvertFrom-Json
       switch ($a.t) {
         'reg' { if ($null -eq $a.old) { Remove-ItemProperty -Path $a.path -Name $a.name -ErrorAction SilentlyContinue } else { Set-ItemProperty -Path $a.path -Name $a.name -Value ([int]$a.old) -Type DWord }; Note "put back a graphics setting" }
-        'bcd' { if ($a.old) { & bcdedit /set '{badmemory}' badmemorylist $a.old.Split(' ') | Out-Null } else { & bcdedit /deletevalue '{badmemory}' badmemorylist | Out-Null }; Note "put back the bad-memory list" }
+        'bcd' { if ($a.old) { & bcdedit /set '{badmemory}' badmemorylist $a.old.Split(' ') | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'bcdedit' } } else { & bcdedit /deletevalue '{badmemory}' badmemorylist | Out-Null; if ((& bcdedit /enum '{badmemory}' | Out-String) -match 'badmemorylist') { throw 'bcdedit' } }; Note "put back the bad-memory list" }
       }
     } catch { $bad++ } }
   if ($bad -eq 0) { New-Item -ItemType File -Force -Path (Join-Path (Join-Path $b $r) 'undone') | Out-Null; Fixed "every change from run $r was put back" }
@@ -107,7 +108,8 @@ function Ram-Check {
     $last = $md | Sort-Object TimeCreated -Descending | Select-Object -First 1
     if ($last.Id -in 1102, 1202) { Found "Windows Memory Diagnostic found errors on $($last.TimeCreated.ToString('yyyy-MM-dd')): a memory module is failing" }
     else { Note "last Windows Memory Diagnostic ($($last.TimeCreated.ToString('yyyy-MM-dd'))): no errors" } }
-  $whea = @(Events 'System' @(17, 18, 19, 20, 47) 30 'Microsoft-Windows-WHEA-Logger').Count
+  # 17 is left out: a corrected PCIe hiccup, which healthy PCs log by the hundred
+  $whea = @(Events 'System' @(18, 19, 20, 47) 30 'Microsoft-Windows-WHEA-Logger').Count
   Note "hardware error reports (WHEA) in the last 30 days: $whea"
   if ($whea -gt 0) { Found "the processor reported $whea hardware error(s): often memory, sometimes the CPU, overheating or unstable overclock/XMP settings" }
   $bl = ''; try { $bl = (& bcdedit /enum '{badmemory}' 2>$null | Out-String) } catch {}

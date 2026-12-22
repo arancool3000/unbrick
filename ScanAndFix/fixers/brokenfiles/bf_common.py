@@ -53,6 +53,17 @@ class NeedsTool(Plain):
     """This file can't be checked here because a helper program is missing (not a failure of the file)."""
 
 
+def cloud_only(path):
+    """True for a OneDrive / iCloud file whose contents are only online: reading it would download it."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    # Windows: offline, recall on open, recall on data access.  Mac: the "dataless" flag.
+    return bool(getattr(st, "st_file_attributes", 0) & 0x441000 or
+                (SYSTEM == "Darwin" and getattr(st, "st_flags", 0) & 0x40000000))
+
+
 def human(n):
     n = float(n)
     for unit in ("bytes", "KB", "MB", "GB", "TB"):

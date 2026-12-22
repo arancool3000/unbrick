@@ -85,7 +85,7 @@ goto menu
 
 :guardmore
 echo.
-echo     T  Test the freeze-and-dump step (opens and closes a Notepad)
+echo     T  Test the freeze-and-dump step (on a small test program)
 echo     R  Remove Guardian from this PC
 echo     B  Back
 choice /C TRB /N /M "  Choose: "

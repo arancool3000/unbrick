@@ -55,6 +55,8 @@ function NewChange([datetime]$t, [string]$kind, [string]$text, [string]$key, [st
 function AddProblem($probs, [string]$sig, [string]$text, [datetime]$t) {
     if ($probs.ContainsKey($sig)) {
         $p = $probs[$sig]
+        # Windows logs one sudden restart twice (events 41 and 6008): count it once
+        if ($sig -eq 'stop' -and ([math]::Abs(($t - $p.First).TotalMinutes) -lt 10 -or [math]::Abs(($t - $p.Last).TotalMinutes) -lt 10)) { return }
         if ($t -lt $p.First) { $p.First = $t }
         if ($t -gt $p.Last) { $p.Last = $t }
         $p.Times++
@@ -111,6 +113,7 @@ function SummaryLines($blamed, $changes, $probs) {
 # A clear link: blue screens, sudden restarts or a failed start after an update or driver; or the failing program
 # or service is the thing that changed. Only clear links are undone automatically.
 function StrongLink($c, $p) {
+    if ($p.Sig -eq 'stop' -and $p.Times -lt 2) { return $false }      # one power cut or flat battery is no reason to undo updates
     if ($p.Sig -in @('bsod', 'stop', 'boot')) { return $c.Kind -in @('update', 'driver', 'service') }
     $name = ($p.Sig -split ':', 2)[-1].ToLower() -replace '\.exe$', ''
     if ($name.Length -lt 3) { return $false }
@@ -293,13 +296,16 @@ function LogWrite($entry) {
     if (-not $ok) { throw (New-Object Exception 'PLAIN:Could not write the undo log on the stick or the computer, so nothing was changed.') }
 }
 function LogRead {
-    $rows = @()
+    # one copy may have missed lines (stick full or away): for each entry the copy with more lines is complete
+    $last = @{}; $most = @{}
     foreach ($f in (Join-Path $script:LogDir 'log.jsonl'), $script:Mirror) {
-        if (Test-Path $f) { $rows = @(Get-Content $f | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } }); break }
+        if (-not (Test-Path $f)) { continue }
+        $rows = @(Get-Content $f -Encoding UTF8 | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } | Where-Object { $_.id })
+        foreach ($g in @($rows | Group-Object id)) {
+            if ($g.Count -gt [int]$most[$g.Name]) { $most[$g.Name] = $g.Count; $last[$g.Name] = @($g.Group)[-1] }
+        }
     }
-    $last = [ordered]@{}
-    foreach ($r in $rows) { $last[$r.id] = $r }
-    return @($last.Values)
+    return @($last.Values | Sort-Object { ([datetime]$_.time).ToUniversalTime() })
 }
 function NewEntry([string]$kind, [string]$what, $change) {
     $id = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + (Get-Random -Maximum 9999)
@@ -307,10 +313,11 @@ function NewEntry([string]$kind, [string]$what, $change) {
     try { New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null }
     catch { throw (New-Object Exception "PLAIN:Can't write to the stick (full or read-only), so nothing was changed: every change is backed up there first.") }
     $cid = ''; if ($change) { $cid = $change.Id }
-    return [ordered]@{ id = $id; time = (Get-Date).ToString('o'); kind = $kind; what = $what; state = 'started'; backup = $dir; change = $cid; undo = @{} }
+    return [ordered]@{ id = $id; time = (Get-Date).ToString('o'); kind = $kind; what = $what; state = 'started'; run = "$($script:Now.Ticks)-$PID"; backup = $dir; change = $cid; undo = @{} }
 }
 
 function Native([string]$exe, [string[]]$argList, [int]$timeoutSec = 3600) {
+    $argList = @($argList | ForEach-Object { if ($_ -match '\s' -and $_ -notmatch '"') { '"' + ($_ -replace '\\$', '\\') + '"' } else { $_ } })   # Start-Process doesn't quote
     $out = [IO.Path]::GetTempFileName(); $err = [IO.Path]::GetTempFileName()
     try {
         $p = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
@@ -428,13 +435,23 @@ function RevertPending {
     $e.state = 'failed'; LogWrite $e; Warn 'Windows could not cancel the unfinished update work.'; return $false
 }
 
-function UndoLast {
-    $rows = @(LogRead | Where-Object { $_.state -eq 'done' })
+function UndoLast {   # everything the last run changed, newest first; "started" is a run that was cut off half-way
+    $rows = @(LogRead | Where-Object { $_.state -in 'done', 'started', 'undo-failed' })
     if ($rows.Count -eq 0) { Say "  Nothing to undo: Unbrick hasn't changed anything on this PC."; return 0 }
-    $e = $rows[-1]; $u = $e.undo
+    $run = "$($rows[-1].run)"
+    $group = @($rows[-1]); if ($run) { $group = @($rows | Where-Object { "$($_.run)" -eq $run }) }
+    [array]::Reverse($group)
+    $bad = 0
+    foreach ($e in $group) { if ((UndoOne $e) -ne 0) { $bad = 1 } }
+    return $bad
+}
+function UndoOne($e) {
+    $u = $e.undo
     Say ("  Undoing: {0}" -f $e.what)
     $ok = $true
     if ($u.adddriver) {
+        # the stick may have another drive letter today
+        if (-not (Test-Path -LiteralPath $u.adddriver)) { $u.adddriver = Join-Path (Join-Path $script:LogDir $e.id) 'driver' }
         if ($script:Off) { $r = Native "$env:windir\System32\dism.exe" @("/Image:$(Split-Path $script:WinDir)\", '/Add-Driver', "/Driver:$($u.adddriver)", '/Recurse') 1800 }
         else { $r = Native "$env:windir\System32\pnputil.exe" @('/add-driver', (Join-Path $u.adddriver '*.inf'), '/subdirs', '/install') 900 }
         $ok = $r.Code -in 0, 3010, 259
@@ -448,6 +465,11 @@ function UndoLast {
             if ($null -eq $p.Value) { Remove-ItemProperty $ux -Name $p.Name -ErrorAction SilentlyContinue } else { Set-ItemProperty $ux -Name $p.Name -Value $p.Value -ErrorAction SilentlyContinue }
         }
     }
+    if ($e.kind -in 'update', 'pending', 'restore') {      # these can't be put back from here: say so, never "FIXED"
+        if ($e.kind -eq 'update' -and $u.pause) { Say '  Windows Update is no longer paused by Unbrick.' }
+        $e.state = 'undone'; LogWrite $e
+        Warn ("Unbrick can't put this back by itself: {0}. {1}" -f $e.what, $u.note); return 1
+    }
     if ($u.note) { Say ("  Note: {0}" -f $u.note) }
     $e.state = $(if ($ok) { 'undone' } else { 'undo-failed' })
     LogWrite $e
@@ -457,7 +479,7 @@ function UndoLast {
 
 function ListRestorePoints([datetime]$before) {
     if ($script:Off) {
-        Say '  From Windows PE, System Restore runs with:  rstrui.exe /offline:' + $script:WinDir + '=active'
+        Say ('  From Windows PE, System Restore runs with:  rstrui.exe /offline:' + $script:WinDir + '=active')
         return
     }
     $rp = @(); try { $rp = @(Get-ComputerRestorePoint -ErrorAction Stop) } catch { }
@@ -518,7 +540,7 @@ function Main {
     $i = 0
     $ordered = @($changes | Sort-Object When -Descending)
     if ($ordered.Count -eq 0) { Say '  no updates, drivers, programs or services were added' }
-    foreach ($c in $ordered) { $i++; Say ('  {0}: {1}' -f (When $c.When), $c.Text) }
+    foreach ($c in $ordered) { $i++; if ($i -gt 20) { Say ('  and {0} more' -f ($ordered.Count - 20)); break }; Say ('  {0}: {1}' -f (When $c.When), $c.Text) }
     $recent = @($probs.Values | Where-Object { $_.Last -ge $since } | Sort-Object First)
     if ($recent.Count -eq 0) { Say '  Problems in the same period: none found' }
     else { Say ('  Problems in the same period: ' + (($recent | Select-Object -First 6 | ForEach-Object { '{0} ({1} times, first {2})' -f ($_.Text -replace ' started ', ' kept '), $_.Times, (WhenL $_.First) }) -join '; ')) }

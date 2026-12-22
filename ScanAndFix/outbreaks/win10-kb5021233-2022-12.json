@@ -32,17 +32,14 @@
     "Microsoft's workaround, from the Unbrick boot menu (8 Command prompt) or Windows Recovery > Command Prompt:",
     "xcopy C:\\Windows\\System32\\drivers\\hidparse.sys C:\\Windows\\System32\\hidparse.sys   (use the real drive letter of Windows)",
     "Restart. Then install KB5022282 or later from Windows Update.",
-    "Microsoft says not to delete hidparse.sys and not to use other workarounds."
+    "Microsoft says not to delete hidparse.sys and not to use other workarounds.",
+    "Only if the copy doesn't help: Windows Recovery > Troubleshoot > Advanced options > Uninstall Updates > Uninstall latest quality update."
    ]
-  },
-  {
-   "action": "uninstall_kb",
-   "kb": "KB5021233"
   }
  ],
  "undo": [],
  "notes": [
-  "The second step (removing KB5021233) is only needed if the copy doesn't help."
+  "Unbrick does not remove KB5021233 by itself: the copy is Microsoft's fix, and it keeps the security update."
  ],
  "sources": [
   "https://support.microsoft.com/en-us/kb/5021233",

@@ -2,7 +2,7 @@
 
 keywords: browser hijacked homepage changed search engine changed redirect yahoo bing redirect new tab extension
 os: Both
-tool: shield (Shield)
+tool: browser, apps, scamcheck
 
 ## Symptoms
 - Searches go to an odd site
@@ -16,10 +16,12 @@ tool: shield (Shield)
 2. Edge: Settings > Reset settings.
 3. Safari: Settings > Extensions, remove unknown ones; Settings > General, set the homepage.
 4. Firefox: Help > More troubleshooting information > Refresh Firefox.
-5. Chrome says 'Managed by your organisation' on a home PC: remove the policies with Shield.
+5. Chrome says 'Managed by your organisation' on a home computer: close the browser and run Everyday fixes, which removes forced settings and can undo it. Not on a work or school computer.
 
 ## Unbrick tool
-Run: shield (Shield)
+- More tools > Browser reset helper
+- More tools > Everyday fixes
+- More tools > Scam and spying check
 
 ## When to stop and get a pro
 - Settings change back after resetting.

@@ -37,6 +37,7 @@ def stamp():
 
 
 def scrub(t):   # no user names or addresses in logs
+    t = t.encode("utf-8", "backslashreplace").decode()   # odd bytes in a file name must not stop the watch
     t = re.sub(r"/home/[^/\s]+", "/home/~", t)
     return re.sub(r"\b(\d{1,3}\.){3}\d{1,3}\b", "<ip>", t)
 
@@ -53,7 +54,7 @@ def event(t):
 
 def wall(t):
     try:
-        subprocess.run(["wall"], input="Unbrick server mode: " + t + "\n", text=True, timeout=10,
+        subprocess.run(["wall"], input="Unbrick server mode: " + t + "\n", text=True, errors="backslashreplace", timeout=10,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -154,6 +155,8 @@ class Packages:
     def why_unknown(self, exe):
         """None if the program is a known, unchanged part of an installed package; otherwise the reason."""
         if exe.endswith(" (deleted)"):
+            if not exe.startswith(TEMP_DIRS) and os.path.isfile(exe[:-10]) and self.why_unknown(exe[:-10]) is None:
+                return None   # an update replaced it while it runs: the new file is a known, unchanged package file
             return "its program file was deleted while it runs"
         if exe.startswith(TEMP_DIRS):
             return "it runs from a temporary folder"
@@ -184,6 +187,8 @@ class Packages:
                     pass
         elif self.rpm and run([self.rpm, "-qf", exe]):
             why = None
+        elif not self.files and not self.rpm and exe.startswith(("/usr/", "/bin/", "/sbin/", "/lib")) and not exe.startswith("/usr/local/"):
+            why = None        # no package list we can read (Arch, Alpine...): the system's own folders count as installed
         self.cache[key] = why
         return why
 
@@ -422,7 +427,7 @@ class ExecWatch:
             lib.fanotify_mark(fd, self.FAN_MARK_FLUSH, 0, -100, None)
             for exe in blocked:
                 if os.path.isfile(exe):
-                    lib.fanotify_mark(fd, self.FAN_MARK_ADD, self.FAN_OPEN_EXEC_PERM, -100, exe.encode())
+                    lib.fanotify_mark(fd, self.FAN_MARK_ADD, self.FAN_OPEN_EXEC_PERM, -100, os.fsencode(exe))
 
     # fanotify (kernel 5.0+)
     def start_fanotify(self):
@@ -670,6 +675,8 @@ def look(s, pk, new, own):
         exe = exe_of(pid) if pid else None
         if not exe or exe in known or exe in trust:
             continue
+        if exe.endswith(" (deleted)") and exe[:-10] in known | trust and os.path.isfile(exe[:-10]):
+            continue          # a trusted program that updated itself
         why = pk.why_unknown(exe)
         if why is None:
             continue

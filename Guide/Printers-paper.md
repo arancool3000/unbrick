@@ -2,7 +2,7 @@
 
 For home and office inkjet and laser printers. (3D printers: see [Printers.md](Printers.md).)
 
-Open Unbrick, go to **More**, and pick **Printer doctor (paper)**. Or run `ScanAndFix/paperprinter.py` (`MODE=auto` to fix).
+Open Unbrick, go to **More tools**, and pick **Printer doctor (paper)**. Or run `ScanAndFix/paperprinter.py` (`MODE=auto` to fix).
 
 - **Check** only explains. It changes nothing.
 - **Fix** makes the safe repairs, tests the whole chain again, then prints one test page.

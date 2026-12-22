@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Automatic ransomware unlock, run by Repair. No typing needed.
-Finds locked files (.locked/.encrypted/... next to a ransom note), looks for any original of one of them in the
+Finds locked files (.locked, .encrypted, report.docx.enc ...), looks for any original of one of them in the
 stick's Vault, recovers the key from that pair (known-plaintext), and unlocks every file it can prove it unlocked
 correctly. A locked file is only replaced once its unlocked copy checks out; the locked copy goes to Quarantine.
 Strong ransomware (a new key per file) can't be broken this way, and it says so plainly.
@@ -12,11 +12,41 @@ import os, sys, re, shutil, hashlib
 LOCK_EXT = re.compile(r"\.(locked|encrypted|enc|crypt|crypted|lock|[a-z0-9]{5,8}_?locked)$", re.I)
 NOTE = re.compile(r"(read_?me|decrypt|restore|recover|how_?to|ransom|_help|instructions).*\.(txt|html?)$", re.I)
 
+MAX_FILE = 1 << 30      # bigger files are left alone: reading one whole could use up the computer's memory
+SURE = re.compile(r"(\.(locked|encrypted|crypted)|locked)$", re.I)
+DOC = re.compile(r"\.(docx?|xlsx?|pptx?|od[tsp]|pdf|rtf|txt|csv|jpe?g|png|gif|heic|tiff?|bmp|mp[34]|mov|avi|mkv|m4a|wav|zip|rar|7z|psd|eml|pst|key|pages|numbers)$", re.I)
+NOTE_TEXT = re.compile(rb"bitcoin|\bbtc\b|monero|\.onion|tor browser|ransom|decrypt|(files|data)[^.\n]{0,40}(encrypted|locked)", re.I)
+
+def looks_locked(p):
+    """Locked by ransomware, not an ordinary "yarn.lock" or "backup.enc": those endings count only on a document's name."""
+    n = os.path.basename(p)
+    if not LOCK_EXT.search(n) or not (SURE.search(n) or DOC.search(LOCK_EXT.sub("", n))): return False
+    try: return os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) > 0
+    except OSError: return False
+
+def is_note(p):
+    """A ransom note, going by its name and its words (a person's own "How to.txt" or "Recovery codes.txt" stays)."""
+    n = os.path.basename(p)
+    if not NOTE.search(n) or not os.path.isfile(p) or os.path.islink(p): return False
+    if re.search(r"decrypt|ransom", n, re.I): return True
+    try:
+        with open(p, "rb") as f: return bool(NOTE_TEXT.search(f.read(65536).replace(b"\0", b"")))
+    except OSError: return False
+
 def xor_period(ks, maxp=4096):
-    n = len(ks)
+    if not ks.strip(b"\0"): return None                      # the "locked" file is the same as the original: not locked
+    n = len(ks); h = min(n, 65536)                           # try each length on the start only: a big file would take hours
     for p in range(1, min(maxp, n // 2) + 1):
-        if ks[:n - p] == ks[p:n]: return ks[:p]
+        if ks[:h - p] == ks[p:h] and ks[:n - p] == ks[p:n]: return ks[:p]
     return None
+
+def xor(data, key):
+    """data with the repeating key taken off (in blocks: byte by byte takes minutes for a video)."""
+    step = len(key) * max(1, (1 << 20) // len(key)); pad = key * (step // len(key)); out = bytearray()
+    for i in range(0, len(data), step):
+        b = data[i:i + step]
+        out += (int.from_bytes(b, "little") ^ int.from_bytes(pad[:len(b)], "little")).to_bytes(len(b), "little")
+    return bytes(out)
 
 def plausible(b):
     """Does this look like a real file? Known file headers, or mostly readable text."""
@@ -36,6 +66,7 @@ def unique(path):
 
 def read(p):
     try:
+        if os.path.getsize(p) > MAX_FILE: return None
         with open(p, "rb") as f: return f.read()
     except (OSError, MemoryError): return None
 
@@ -49,7 +80,13 @@ def put_back(p, plain, q, how):
         else: out = unique(out)                             # something else has that name: keep both
     try:
         if out:
-            with open(out, "wb") as f: f.write(plain)
+            try:
+                with open(out, "xb") as f: f.write(plain)
+            except FileExistsError: raise
+            except OSError:                                     # disk full: don't leave half a file with the real name
+                try: os.remove(out)
+                except OSError: pass
+                raise
             try: shutil.copystat(p, out)
             except OSError: pass
             try: os.chown(out, os.stat(p).st_uid, os.stat(p).st_gid)
@@ -129,9 +166,9 @@ def main(stick, folders):
     locked = []
     for d in folders:
         for root, _, fs in os.walk(d):
-            if "/Quarantine" in root: continue
+            if "/Quarantine" in root.replace(os.sep, "/"): continue
             for f in fs:
-                if LOCK_EXT.search(f): locked.append(os.path.join(root, f))
+                if LOCK_EXT.search(f) and looks_locked(os.path.join(root, f)): locked.append(os.path.join(root, f))
     if not locked: print("  no locked files"); return 0
     print(f"  {len(locked)} locked files found")
     key = None
@@ -140,13 +177,14 @@ def main(stick, folders):
         if name in originals:
             enc = read(p); org = read(originals[name])
             if not enc or not org: continue
-            ks = bytes(a ^ b for a, b in zip(enc, org))
+            n = min(len(enc), len(org)); ks = xor(enc[:n], org[:n])
             key = xor_period(ks)
             if key: print(f"  key recovered from the Vault copy of '{name}' ({len(key)} bytes: weak ransomware)"); break
     if not key:
         n = try_caught_keys(stick, locked)
         if n: print(f"  {n} of {len(locked)} files unlocked with keys caught from the ransomware's memory"); return 0 if n == len(locked) else 1
         print("  WARNING: could not unlock: no Vault original matches, or the encryption is strong.")
+        print("  If you locked these files yourself (with a password), nothing is wrong: leave them as they are.")
         print("  Next: free decryptors at https://www.nomoreransom.org (upload the ransom note and one locked file).")
         return 1
     q = quarantine_dir(stick)
@@ -154,8 +192,8 @@ def main(stick, folders):
     done = 0
     for p in locked:
         d = read(p)
-        if d is None: print(f"  could not read '{os.path.basename(p)}': left as it is"); continue
-        plain = bytes(b ^ key[i % len(key)] for i, b in enumerate(d))
+        if d is None: print(f"  could not read '{os.path.basename(p)}' (damaged, or too big to unlock here): left as it is"); continue
+        plain = xor(d, key)
         if not plausible(plain):
             print(f"  could not prove '{os.path.basename(p)}' unlocked correctly: left as it is"); continue
         if put_back(p, plain, q, ""): done += 1
@@ -164,7 +202,7 @@ def main(stick, folders):
             try: fs = os.listdir(root)
             except OSError: continue
             for f in fs:
-                    if NOTE.search(f) and os.path.isfile(os.path.join(root, f)):
+                    if is_note(os.path.join(root, f)):
                         try:
                             shutil.move(os.path.join(root, f), unique(os.path.join(q, f))); print(f"  ransom note '{f}' removed (kept in quarantine)")
                         except OSError: pass

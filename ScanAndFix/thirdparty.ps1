@@ -34,7 +34,13 @@ function Get-Tool($t) {
   $name = if ($t.save) { $t.save } else { [IO.Path]::GetFileName(([uri]$url).AbsolutePath) }
   $f = Join-Path $to $name
   Say "Downloading $($t.name) from $(([uri]$url).Host) ..."
-  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $f -Headers @{ 'User-Agent' = 'Mozilla/5.0 Unbrick' }
+  $ErrorActionPreference = 'Stop'
+  $ua = if ($url -match 'sourceforge\.net/') { 'Unbrick/1.0' } else { 'Mozilla/5.0 Unbrick' }   # SourceForge gives browsers a web page, not the file
+  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$f.part" -Headers @{ 'User-Agent' = $ua }
+  $first = (Get-Content -LiteralPath "$f.part" -TotalCount 1 -ErrorAction SilentlyContinue) -join ''
+  if ($first -match '^\s*<(!doctype|html|head)') { Remove-Item -LiteralPath "$f.part"; throw "the website sent a web page instead of the file, so it wasn't kept" }
+  if ($t.sha256 -and (Get-FileHash -Algorithm SHA256 -LiteralPath "$f.part").Hash -ne $t.sha256) { Remove-Item -LiteralPath "$f.part"; throw "the download isn't the file Unbrick expects, so it wasn't kept" }
+  Move-Item -Force -LiteralPath "$f.part" $f   # half a download must never count as [on stick]
   if ($f -match '\.zip$') { Expand-Archive -Force $f $to; Remove-Item $f }
   $h = (Get-FileHash -Algorithm SHA256 (Get-ChildItem -Recurse -File $to | Where-Object Name -eq (Split-Path -Leaf $t.run) | Select-Object -First 1).FullName).Hash
   Add-Content "$dir\fetched.txt" "$(Get-Date -Format s)  $($t.id)  $url  sha256=$h"
@@ -53,7 +59,7 @@ if ($Fetch -eq 'all') {
 while ($true) {
   Clear-Host
   Write-Host "`n  UNBRICK  Third-party repair tools`n" -ForegroundColor Cyan
-  Say 'Free tools from their makers. [on stick] = ready, [fetch] = downloads first (needs internet), [web page] = get it from the maker's site yourself.'
+  Say "Free tools from their makers. [on stick] = ready, [fetch] = downloads first (needs internet), [web page] = get it from the maker's site yourself."
   if ($inPE) { Say "Marked * = needs the PC's own Windows running; the rest work right here." 'DarkGray' }
   $i = 0; $last = ''
   foreach ($t in $cat) {

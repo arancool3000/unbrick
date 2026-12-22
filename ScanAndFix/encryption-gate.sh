@@ -30,13 +30,20 @@ _enc_plain() {   # no Python: look, never unlock
       ENC_REASON="$v is locked (encrypted), so the repair was skipped. Unlock it in Disk Utility (or open the Unbrick app) and run this again."
       return 10
     fi
+    if [ -z "$pl" ] && [ "$k" != fs ]; then
+      ENC_REASON="Unbrick couldn't check whether $v is encrypted, so the change wasn't made."; return 10
+    fi
     return 0
   fi
   command -v blkid >/dev/null 2>&1 && t=$(blkid -p -o value -s TYPE "$v" 2>/dev/null)
+  if ! command -v blkid >/dev/null 2>&1 && [ "$k" != fs ]; then   # can't look: only fsck, which refuses a locked disk itself, may go on
+    ENC_REASON="Unbrick couldn't check whether $v is encrypted, so the change wasn't made."; return 10
+  fi
   case "$t" in
     crypto_LUKS|BitLocker)
+      if [ "${MODE:-ask}" = scan ] && [ "$k" != fs ]; then ENC_REASON="$v is encrypted; in scan-only mode nothing is changed."; return 10; fi
       child=$(lsblk -n -l -o NAME,TYPE "$v" 2>/dev/null | awk '$2=="crypt"{print $1; exit}')
-      if [ "$t" = crypto_LUKS ]; then
+      if [ "$t" = crypto_LUKS ] && [ "${MODE:-ask}" != scan ]; then
         stick="$(cd "$_ENC_DIR/.." && pwd)"; d="$stick/Backups/encryption"
         u=$(blkid -p -o value -s UUID "$v" 2>/dev/null | tr -cd 'A-Za-z0-9-')
         # one fresh copy per disk per day is enough (encryption.py does the same); a disk without an ID always gets
@@ -45,20 +52,27 @@ _enc_plain() {   # no Python: look, never unlock
         if [ -z "$fresh" ] && ls "$d/luks-header-$u-$(date +%Y-%m-%d)"*.img >/dev/null 2>&1; then :
         elif ! { mkdir -p "$d" && cryptsetup luksHeaderBackup "$v" --header-backup-file "$d/luks-header-$u-$(date +%Y-%m-%d_%H%M%S)-$$.img" \
                  && chmod 600 "$d/luks-header-$u-"*"-$$.img"; } 2>/dev/null; then
+          rm -f "$d/luks-header-$u-"*"-$$.img" 2>/dev/null   # half a copy (stick full) must not pass for a good one next time
           ENC_REASON="$v is encrypted (LUKS) and the safety copy of its encryption header couldn't be made, so nothing was changed."
           return 10
         fi
         ENC_NOTES="Safety copy of $v's encryption header saved to the stick (Backups/encryption)."
       fi
-      if [ -n "$child" ]; then ENC_DEV="/dev/mapper/$child"; return 0; fi
-      if [ "$k" = firmware ] && [ "$t" = crypto_LUKS ]; then
-        # a disk that unlocks with the security chip may ask for its passphrase after a firmware change
+      case "$k" in boot|firmware|disk)
+        if [ "$t" = BitLocker ]; then   # locked or open: a change from outside Windows can bring up the recovery key screen
+          ENC_REASON="$v is encrypted with BitLocker, and this change could make Windows ask for the 48-digit recovery key, so it wasn't made. Have the key ready (aka.ms/myrecoverykey) and use the Unbrick app, or make the change from Windows."
+          return 10
+        fi;;
+      esac
+      if [ "$t" = crypto_LUKS ] && { [ "$k" = firmware ] || [ "$k" = boot ]; }; then
+        # a disk that unlocks with the security chip may ask for its passphrase after a firmware or boot change
         if cryptsetup luksDump "$v" 2>/dev/null | grep -q -i -E 'systemd-tpm2|clevis|tpm2'; then
-          ENC_REASON="$v unlocks with the security chip (TPM), and after a firmware change it may ask for its passphrase once. The change wasn't made: make sure you know the passphrase, then run this again."
+          ENC_REASON="$v unlocks with the security chip (TPM), and after a $k change it may ask for its passphrase once. The change wasn't made: make sure you know the passphrase, then run this again."
           return 10
         fi
-        return 0
+        [ "$k" = firmware ] && return 0
       fi
+      if [ -n "$child" ]; then ENC_DEV="/dev/mapper/$child"; return 0; fi
       ENC_REASON="$v is locked ($t encryption), so the repair was skipped. Your files are untouched. Open the Unbrick app (it asks for the key) or unlock it by hand, then run this again."
       return 10;;
   esac

@@ -15,7 +15,11 @@ def fixed(s): say(f"  {time.strftime('%H:%M:%S')} FIXED {s}")
 def run(cmd, t=30):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t, errors="replace").stdout
     except Exception: return ""
-def ps(script, t=60): return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], t)
+def ps(script, t=60):
+    # ask for UTF-8 both ways, or names with accents come back garbled
+    script = "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; " + script
+    try: return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, timeout=t).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+    except Exception: return ""
 def ps_json(script, t=60):
     try: j = json.loads(ps(script + " | ConvertTo-Json -Depth 4 -Compress", t) or "null")
     except Exception: return []

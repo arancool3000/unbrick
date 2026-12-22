@@ -14,7 +14,7 @@ say() { echo "$*" >&2; }
 
 REPORT="${1:-}"
 if [ -z "$REPORT" ]; then
-  REPORT=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -E -- '-ai\.txt$' | head -1)
+  REPORT=$(ls -t "$STICK"/Reports/*.txt 2>/dev/null | grep -v -E -- '-ai\.txt$' | while IFS= read -r f; do head -c 4096 "$f" | grep -q '=== Scan & Fix' && { printf '%s\n' "$f"; break; }; done)
 fi
 case "$REPORT" in -*) REPORT="./$REPORT";; esac     # a name starting with "-" is not an option
 [ -n "$REPORT" ] && [ -f "$REPORT" ] || { say "No scan report found. Run the Scan and Fix tool first."; exit 1; }
@@ -59,7 +59,7 @@ else
              grep -o -E '(/Users|/home|/media)/[^/ :]+' "$REPORT" | sed -E 's#^/(Users|home|media)/##'
              sed -n -E 's/^(.+):802-11-wireless$/\1/p; s/.*wifi[ ]+connected[ ]+(.+)$/\1/p
                         s/^[[:space:]]*(SSID|Profile|Current Wi-Fi Network)[ ]*:[ ]*(.+)$/\2/p' "$REPORT"
-             sed -n -E 's/^[[:space:]]*(Host Name|Computer Name|ComputerName|Device name|Registered Owner|Full Name|Real Name)[ .]*[:=][[:space:]]*(.+)$/\2/p
+             sed -n -E 's/^[[:space:]]*(Host ?[Nn]ame|Static hostname|Computer Name|Computer[Nn]ame|Device name|Registered Owner|Full Name|Real Name)[ .]*[:=][[:space:]]*(.+)$/\2/p
                         s/.*ESSID:"([^"]+)".*/\1/p' "$REPORT"
              echo "$hosts"
              echo "$hosts" | sed -n -E 's/^([A-Za-z]{3,})-(MacBook|iMac|Mac|MBP|MBA|PC|Laptop|Desktop).*/\1/p'   # Jane-PC -> Jane
@@ -71,6 +71,13 @@ else
   script=$(mktemp "${TMPDIR:-/tmp}/unbrick-redact.XXXXXX") || { say "Could not make a private copy. Nothing was sent."; exit 1; }
   {
     echo 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[EMAIL]/g'
+    echo 's/[0-9]{6}([ -]?[0-9]{6}){7}/[SECRET]/g; s/([A-Z0-9]{4}-){5}[A-Z0-9]{4}/[SECRET]/g'      # BitLocker and FileVault recovery keys
+    echo "s/(SSID[ ]*=?[ ]*|connection )[\"'][^\"']*[\"']/\\1[WIFI]/g; s#(system-connections/).*nmconnection#\\1[WIFI].nmconnection#"
+    echo 's/((^|[^A-Za-z])(S\/N|SN|ID_SERIAL(_SHORT)?|Serial|Service Tag|Seriennummer|sn)[ ]*[:=][ ]*).*/\1[SERIAL]/'
+    echo 's/((^|[^A-Za-z])(SN|SerialNumber|serial)[ ]+)[A-Z0-9-]{8,}/\1[SERIAL]/g; s#(by-id/[A-Za-z0-9_-]*_)[A-Za-z0-9-]+#\1[SERIAL]#g; s/(VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}\\)[A-Za-z0-9]{6,}/\1[SERIAL]/g'
+    echo 's#(://[^/:@ ]+:)[^/@ ]+@#\1[SECRET]@#g; s/(--password[ ]+)[^ ]+/\1[SECRET]/g; s#(api/webhooks/)[^ ]+#\1[SECRET]#g; s#(hooks\.slack\.com/services/)[^ ]+#\1[SECRET]#g'
+    echo 's/glpat-[A-Za-z0-9_-]{20,}/[SECRET]/g; s/(("|^|[^A-Za-z])(password|psk|passphrase|[Pp]asswort|[Kk]ennwort)["]?[ ]*[:=][ ]*).*/\1[SECRET]/'
+    echo 's/([ug]id=[0-9]+\()[^)]*/\1[USER]/g; s/S-1-5-21(-[0-9]+){3}/[ID]/g'
     echo 's/(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]+)/[SECRET]/g'
     echo 's/([A-Za-z_]*(api_?key|API_?KEY|token|TOKEN|secret|SECRET|password|Password|PASSWORD|passwd)[A-Za-z_]*[ ]*[:=][ ]*).*/\1[SECRET]/'
     echo 's/(Key Content[ ]*:[ ]*).*/\1[SECRET]/'
@@ -83,7 +90,7 @@ else
     echo 's/[0-9A-Fa-f]{0,4}::[0-9A-Fa-f:]*[0-9A-Fa-f](%[A-Za-z0-9]+)?/[IPv6]/g'
     echo 's/([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}/[IPv6]/g'
     echo 's/([0-9]{1,3}\.){3}[0-9]{1,3}/[IP]/g'
-    echo 's/(Serial Number[^:]*|SerialNumber|Hardware UUID|Provisioning UDID|UDID|UniqueDeviceID|Machine ID|Product ID)([ ]*[:=][ ]*).*/\1\2[SERIAL]/'
+    echo 's/(Serial Number[^:]*|Serial No|SerialNumber|Hardware UUID|Provisioning UDID|UDID|UniqueDeviceID|Machine ID|Product ID)([ ]*[:=][ ]*).*/\1\2[SERIAL]/'
     echo 's/(SSID|Current Wi-Fi Network|Profile|ESSID|ssid|Host Name|Registered Owner|Registered Organization|DeviceName|PhoneNumber)([ ]*[:=][ ]*).*/\1\2[PRIVATE]/'
     echo 's/^[^:]+:802-11-wireless/[WIFI]:802-11-wireless/'
     echo 's/(wifi[ ]+connected[ ]+).*/\1[WIFI]/'

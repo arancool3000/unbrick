@@ -74,6 +74,8 @@ sha_of() {   # SHA-256 of one file, or of several files joined end to end (a fil
   elif have openssl; then cat "$@" | openssl dgst -sha256 | sed 's/^.*= *//'
   fi
 }
+gone() { [ ! -d "$STICK/ScanAndFix" ]; }   # unplugged: stop, or folders would be made where the stick used to be
+GONE_WHY="the stick was unplugged; it carries on next time"
 jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 machine_id() { { hostname 2>/dev/null || uname -n; } | cksum | cut -d' ' -f1; }
 MID=$(machine_id)
@@ -370,6 +372,7 @@ ACT=""
 classify() {   # curl exit code + HTTP code -> ACT = retry | restart | stop (DL_WHY says why for stop)
   local rc=$1 code=$2 f
   ACT=retry
+  gone && { DL_WHY=$GONE_WHY; ACT=stop; return; }
   case $rc in
     18|28|52|55|56|92|16|8) ACT=retry ;;
     33|36) ACT=restart ;;
@@ -470,6 +473,7 @@ record_unpacked() {   # fingerprints of what an archive unpacked, so selfcheck.p
 }
 place() {   # place FILE-INDEX: move a checked download to its place on the stick
   local j=$1 p n k d
+  gone && { DL_WHY=$GONE_WHY; return 1; }
   p=$(part_name "$j")
   if [ "${F_UNPACK[$j]}" = zip ]; then unpack_zip "$j" "$p"; return; fi
   d="$STICK/${F_SAVE[$j]}"; mkdir -p "$(dirname "$d")" || { DL_WHY="the stick couldn't be written to"; return 1; }
@@ -484,10 +488,11 @@ place() {   # place FILE-INDEX: move a checked download to its place on the stic
       printf ' "%s"\n' "$(basename "$d")"; } > "$d.pieces.txt"
     return 0
   fi
+  sync "$p" 2>/dev/null   # on the stick for real before it counts as there (unplugging too soon leaves empty files)
   mv -f "$p" "$d" || { DL_WHY="it couldn't be put in place on the stick"; return 1; }
 }
 get_file() {   # download, check, place one file. Returns 1 with DL_WHY set.
-  local j=$1 p round=0 n k start len files
+  local j=$1 p round=0 n k start len; local -a files
   p=$(part_name "$j")
   while [ "$round" -lt 2 ]; do
     round=$((round + 1)); DL_WHY=""
@@ -496,15 +501,14 @@ get_file() {   # download, check, place one file. Returns 1 with DL_WHY set.
         local code; code=$(curl -sS -L $(curl_opts "${F_URL[$j]}") -A "Unbrick-stick" --connect-timeout 20 -r 0-0 -o /dev/null -w '%{http_code}' "${F_URL[$j]}" 2>>"$LOG")
         [ "$code" = 206 ] || { DL_WHY="it's too big for this stick's format in one piece, and the website won't send it in pieces"; return 1; }
       fi
-      n=$(piece_count "$j"); k=1; files=""
+      n=$(piece_count "$j"); k=1; files=()   # a list, because the stick's name or folder can have spaces in it
       while [ "$k" -le "$n" ]; do
         start=$(( (k - 1) * PIECE )); len=$PIECE; [ $((start + len)) -gt "${F_SIZE[$j]}" ] && len=$(( ${F_SIZE[$j]} - start ))
         grab "${F_URL[$j]}" "$p.$(printf %03d "$k")" "$len" "$start" || return 1
-        files="$files $p.$(printf %03d "$k")"; k=$((k + 1))
+        files[$k]="$p.$(printf %03d "$k")"; k=$((k + 1))
       done
-      # shellcheck disable=SC2086
-      [ "$(sha_of $files)" = "${F_SHA[$j]}" ] && { place "$j"; return; }
-      rm -f $files
+      [ "$(sha_of "${files[@]}")" = "${F_SHA[$j]}" ] && { place "$j"; return; }
+      rm -f "${files[@]}"
     else
       grab "${F_URL[$j]}" "$p" "${F_SIZE[$j]}" || return 1
       [ "$(sha_of "$p")" = "${F_SHA[$j]}" ] && { place "$j"; return; }
@@ -677,6 +681,7 @@ RUNNING=1
 say "Getting what's missing, most important first. Repairs don't wait for this."
 n_ok=0; n_bad=0
 for x in $todo; do
+  gone && { say "The stick was unplugged, so the download stopped. It carries on next time."; exit 0; }
   C_STATE[$x]=working; C_NOTE[$x]=""; write_status
   say "  ${C_NAME[$x]} ($(human "${C_NEED[$x]}"))..."
   ok=1
@@ -686,12 +691,14 @@ for x in $todo; do
       if [ "${F_C[$j]}" = "$x" ] && ! file_present "$j"; then get_file "$j" || { ok=0; break; }; fi
       j=$((j + 1)); done
   fi
+  gone && continue
   if [ "$ok" = 1 ]; then C_STATE[$x]=done; C_NOTE[$x]="Downloaded and checked."; n_ok=$((n_ok + 1)); say "    done, checked"
     rm -f "$WORK/notes/${C_ID[$x]}"
   else C_STATE[$x]=failed; C_NOTE[$x]="Not added yet: $DL_WHY."; n_bad=$((n_bad + 1)); say "    not added yet: $DL_WHY"
     mkdir -p "$WORK/notes" && printf '%s (%s).\n' "$DL_WHY" "$(date '+%d %b %H:%M')" > "$WORK/notes/${C_ID[$x]}"; fi
   write_status
 done
+gone && { say "The stick was unplugged, so the download stopped. It carries on next time."; exit 0; }
 RUNNING=0; write_status
 say "Finished: $n_ok added$( [ "$n_bad" -gt 0 ] && echo ", $n_bad to try again next time"). Details: Reports/stick-finishing.txt"
 exit 0
