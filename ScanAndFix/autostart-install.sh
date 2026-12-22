@@ -326,7 +326,7 @@ repair_running() {
 }
 
 do_install() {
-  local yes="$1" stick tmp n=0 bad=0 rel h m a
+  local yes="$1" differ="" stick tmp n=0 bad=0 rel h m a
   stick=$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd -P)
   if [ -z "$stick" ] || [ ! -f "$stick/MANIFEST.sha256" ] || [ ! -f "$stick/$SCAN" ]; then
     say "Run this from the Unbrick stick (its ScanAndFix folder), and make sure the stick has MANIFEST.sha256 at its top."; exit 1; fi
@@ -334,15 +334,17 @@ do_install() {
     { [ -d /run/systemd/system ] && command -v udevadm >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; } ||
       { say "Auto-start needs systemd and udev, which this computer doesn't use. Start Unbrick by hand instead."; exit 1; }
   fi
-  say "Auto-start: whenever this Unbrick stick is plugged into this computer, it checks the computer and"
-  say "applies the safe repairs by itself, with no clicks. Anything risky is still left for a person."
+  if [ "$yes" != 1 ]; then
+    say "Auto-start: whenever this Unbrick stick is plugged into this computer, it checks the computer and"
+    say "applies the safe repairs by itself, with no clicks. Anything risky is still left for a person."
+  fi
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || { say "Add --yes to turn auto-start on without the question."; exit 1; }
     printf 'Turn on auto-start? [y/N] '; read -r a
     case "$a" in [yY]*) ;; *) say "Nothing changed."; exit 0;; esac
   fi
-  [ "$(lower "$(stick_label "$stick")")" = "$LABEL" ] ||
-    say "Note: this stick isn't named Unbrick. Auto-start only reacts to sticks named Unbrick, so rename it."
+  if [ "$(lower "$(stick_label "$stick")")" != "$LABEL" ]; then   # it could never start, so don't pretend to set it up
+    say "Auto-start wasn't turned on. This stick has to be named Unbrick first: rename it (on a Mac, click its name in Finder and press Return), then try again."; exit 1; fi
   fs_ok "$stick" ||
     say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh."
   tmp=$(mktemp -d) || { say "Couldn't make a temporary folder. Free some disk space and try again."; exit 1; }
@@ -354,11 +356,11 @@ do_install() {
     h=$(sha_of "$stick/$rel")
     [ ${#h} = 64 ] || { bad=$((bad+1)); continue; }
     m=$(manifest_hash "$tmp/manifest" "$rel")
-    [ -n "$m" ] && [ "$m" != "$h" ] && bad=$((bad+1))
+    [ -n "$m" ] && [ "$m" != "$h" ] && { bad=$((bad+1)); [ $bad -le 3 ] && differ="$differ${differ:+, }${rel##*/}"; }
     printf '%s  %s\n' "$h" "$rel" >> "$tmp/trusted"; n=$((n+1))
   done < "$tmp/files"
   if [ $bad -gt 0 ]; then rm -rf "$tmp"
-    say "This stick's files don't match its own fingerprint list (MANIFEST.sha256), so auto-start was not turned on. Re-copy or rebuild the stick, then try again."; exit 1; fi
+    say "Auto-start wasn't turned on. $bad of this stick's files aren't the ones it was built with${differ:+ ($differ)}, usually from an update that didn't finish. In Unbrick, open Settings > Check the stick > Update, then try again."; exit 1; fi
   if ! grep -q "  $SCAN\$" "$tmp/trusted"; then rm -rf "$tmp"; say "The repair script is missing from this stick. Re-copy the stick, then try again."; exit 1; fi
 
   mkdir -p "$CONF" "$VAR" "$(dirname "$BIN")" || { rm -rf "$tmp"; say "Couldn't write to the system folders. Check the disk isn't full, then try again."; exit 1; }

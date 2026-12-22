@@ -516,7 +516,8 @@ def run(job, cmd, env, stdin, action=""):
     try:
         if action != "auto" or RESCUE:      # the offline repair does its own checking: one pass
             rc, _, last = run_once(job, cmd, env, stdin)
-            if rc != 0 and not JOBS[job].get("stopped"): q.put(f"[[fail {last or FAIL}]]")
+            if rc != 0 and not JOBS[job].get("stopped"):
+                q.put("[[fail Nothing was changed. The reason is above.]]" if action == "autostart" else f"[[fail {last or FAIL}]]")
             return
         rc = 0; found = still = 1; last = ""
         for n in range(1, 4):

@@ -94,6 +94,11 @@ sig_of() {      # apple | unsigned | adhoc | missing | unknown | dev:<who signed
   esac
 }
 
+# Stay out of the way: the person is still using this Mac. Lower processor priority for everything here, and for the
+# long virus scan a gentler share of the disk too, where this macOS can do it.
+renice 10 $$ >/dev/null 2>&1
+GENTLE="nice -n 10"; taskpolicy -c utility true >/dev/null 2>&1 && GENTLE="nice -n 10 taskpolicy -c utility"
+
 N=11
 say_ "=== Scan & Fix: $HOST, $(date) ==="
 case "$MODE" in scan) say_ "Mode: scan only (nothing is changed)";; auto) say_ "Mode: automatic (safe fixes only)";; *) say_ "Mode: ask before each fix";; esac
@@ -114,8 +119,11 @@ fi
 
 # ---------- 2. file system ----------
 say_ ""; say_ "[2/$N] File system check (read-only)"
-VLOG=$(diskutil verifyVolume / 2>&1); echo "$VLOG" >>"$DETAILS"
-if printf '%s\n' "$VLOG" | grep -q "appears to be OK"; then say_ "  OK: no file system errors"
+# Checking the disk macOS runs from makes the whole Mac stop responding until it's done (Apple's own warning), so it's
+# never done as part of a scan: only when a person asks for it.
+VLOG=""; [ "${UNBRICK_VERIFY_DISK:-}" = 1 ] && { VLOG=$(diskutil verifyVolume / 2>&1); echo "$VLOG" >>"$DETAILS"; }
+if [ -z "$VLOG" ]; then say_ "  not checked: it would freeze the Mac for several minutes. If files are damaged or the Mac acts oddly, open Disk Utility, pick your disk and press First Aid when you can leave it alone."
+elif printf '%s\n' "$VLOG" | grep -q "appears to be OK"; then say_ "  OK: no file system errors"
 elif printf '%s\n' "$VLOG" | grep -qiE "corrupt|invalid|incorrect|needs to be repaired|error.*found"; then
   warn "the startup disk has file system errors. Fixing it needs Recovery Mode: shut down, hold the power button (Apple silicon) or Command-R (Intel) at startup, then Options > Disk Utility > First Aid."
 else say_ "  could not finish the check right now (the disk may be busy). Try again later, or run First Aid in Disk Utility."; fi
@@ -254,7 +262,10 @@ report_item() {   # $1 label  $2 file that starts it  $3 program it runs  $4 kin
   m=$(stat -f %m "$src" 2>/dev/null)
   if num "$m" && [ $(( NOW - m )) -lt "$RECENT" ]; then age=$(human_age $(( NOW - m ))); note=", added or changed $age ago"; n_new=$(( n_new + 1 )); fi
   if is_new_since_prep "$src"; then note="$note, new since this Mac was prepared"; fi
-  if [ "$kind" = shell ]; then n_bad=$(( n_bad + 1 )); warn "$label runs a shell command, not a signed program$note (file: $(pretty "$src"))"; return; fi
+  if [ "$kind" = shell ]; then
+    n_bad=$(( n_bad + 1 )); say_ "  $label: runs a shell command$note (file: $(pretty "$src"))"
+    grep -qE "curl|base64|osascript -e|/tmp/|eval" "$src" 2>/dev/null && warn "$label downloads or hides what it runs. If you didn't set it up, get it looked at: $(pretty "$src")"
+    return; fi
   s=$(sig_of "$prog")
   case "$s" in
     apple) say_ "  $label: Apple program$note";;
@@ -262,7 +273,11 @@ report_item() {   # $1 label  $2 file that starts it  $3 program it runs  $4 kin
     missing) say_ "  $label: points to a program that no longer exists (left over from an uninstalled app; harmless)$note";;
     unsigned|adhoc)
       n_bad=$(( n_bad + 1 ))
-      if [ "$kind" = script ]; then warn "$label runs an unsigned script: $(pretty "$prog")$note"
+      # home-made scripts and developer tools are often unsigned: that alone is not a warning. New ones, or ones running
+      # from places real software doesn't live, are.
+      case "$prog" in /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/Users/Shared/*|*/Downloads/*|*/.[!.]*) odd=yes;; *) odd=no;; esac
+      if [ "$odd" = no ]; then say_ "  $label: not signed (common for scripts and developer tools)$note"
+      elif [ "$kind" = script ]; then warn "$label runs an unsigned script: $(pretty "$prog")$note"
       else warn "$label runs an unsigned program: $(pretty "$prog")$note"; fi;;
     *) say_ "  $label: signature could not be checked ($(pretty "$prog"))$note";;
   esac
@@ -336,8 +351,9 @@ home, action, stamp, counts = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 BROWSERS = (("Chrome", "Google Chrome", "Library/Application Support/Google/Chrome"),
             ("Edge", "Microsoft Edge", "Library/Application Support/Microsoft Edge"),
             ("Brave", "Brave Browser", "Library/Application Support/BraveSoftware/Brave-Browser"))
-SCAMMY = re.compile(r"virus|malware|antivir|defen[cd]|protect|secur|clean|alert|warn|threat|scan|repair|fix|"
-                    r"prize|winner|reward|gift|captcha|robot|verif|allow|push|notif|subscri|click|tube-|news-", re.I)
+# one everyday word ("news", "security", "gift") proves nothing: it takes two, or a cheap throw-away address with one
+SCAMMY = re.compile(r"virus|malware|antivir|defend|protect|secur|clean|alert|warn|threat|scan|repair|"
+                    r"prize|winner|reward|gift|captcha|robot|verif|allow|push|notif|click|tube|news", re.I)
 CHEAP_TLDS = (".top", ".xyz", ".icu", ".buzz", ".click", ".monster", ".work", ".cfd", ".sbs", ".quest", ".rest", ".cyou", ".bond")
 
 def host(pattern):
@@ -345,7 +361,9 @@ def host(pattern):
     if h.count(":") == 1: h = h.split(":")[0]
     return h.replace("[*.]", "").lower()
 
-def scammy(h): return bool(SCAMMY.search(h)) or h.endswith(CHEAP_TLDS)
+def scammy(h):
+    n = len({w.lower() for w in SCAMMY.findall(h)})
+    return n >= 2 or (n >= 1 and h.endswith(CHEAP_TLDS))
 
 def running(app):
     try: return subprocess.run(["pgrep", "-x", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
@@ -371,10 +389,10 @@ for name, app, rel in BROWSERS:
             print(f"  {label}: its settings file could not be read (damaged or in use); skipped"); continue
         if action == "list":
             if not sites: print(f"  {label}: no website may send notifications"); continue
-            print(f"  {label}: {len(sites)} website(s) may send notifications:")
+            print(f"  {label}: {len(sites)} website(s) may send notifications (only ones that look like scams are named here)")
             for s in sites:
                 h = host(s); bad = scammy(h); total += 1; sus += bad
-                print(f"    {h}{'   <-- looks like a scam' if bad else ''}")
+                if bad: print(f"    {h}   <-- looks like a scam")
             continue
         targets = [s for s in sites if action == "all" or scammy(host(s))]
         if not targets: continue
@@ -493,12 +511,20 @@ python3 "$STICK/ScanAndFix/extra-sigs.py" --stick "$STICK" --offline >/dev/null 
 if [ -z "$CLAM" ] && [ -n "$HAVE" ]; then
   say_ "  NOTE: virus scan skipped. The virus scanner on this stick needs a newer macOS than this Mac has ($(sw_vers -productVersion 2>/dev/null))."
   say_ "  Other ways to scan this Mac are in Guide/Old-Mac.md."
+elif [ "$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))" -lt 6000 ] && [ "${UNBRICK_FULL_SCAN:-}" != 1 ]; then
+  say_ "  skipped: the scanner needs over 1 GB of memory, which would bring a Mac with this little to a standstill. macOS's own scanner (XProtect) still runs."
 elif [ -z "$CLAM" ]; then say_ "  skipped: the virus scanner is missing from the stick. Rebuild the stick or copy Tools/Mac/clamav onto it."
 elif ! ls "$DB"/*.cvd "$DB"/*.cld >/dev/null 2>&1; then
   warn "the virus scan could not run: the virus definitions are missing from the stick. Run prepare-mac.sh with internet to download them."
 else
   ERRS="$QDIR/scan-errors.txt"; before=$(grep -c "FOUND:" "$REPORT" 2>/dev/null); num "$before" || before=0
-  "$CLAM" --database="$DB" -r -i --no-summary --exclude-dir=Quarantine "$USER_HOME" /Applications /Library 2>"$ERRS" | while IFS= read -r line; do
+  # A check looks where malware arrives and starts from, in minutes. A repair looks through everything.
+  # Cloud folders are left out: just reading them would download every file in them.
+  if [ "$MODE" = scan ]; then
+    set -- "$USER_HOME/Downloads" "$USER_HOME/Desktop" "$USER_HOME/Library/LaunchAgents" /Library/LaunchAgents /Library/LaunchDaemons /Users/Shared
+    say_ "  quick scan: Downloads, Desktop and programs that start by themselves (Repair scans everything)"
+  else set -- "$USER_HOME" /Applications /Library; fi
+  $GENTLE "$CLAM" --database="$DB" -r -i --no-summary --exclude-dir=Quarantine --exclude-dir="Library/Mobile Documents" --exclude-dir="Library/CloudStorage" "$@" 2>"$ERRS" | while IFS= read -r line; do
     case "$line" in *" FOUND") ;; *) continue;; esac
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"
     say_ "  FOUND: $sig in $(pretty "$f")"
@@ -510,7 +536,7 @@ else
     warn "the virus scan could not run: the scanner on the stick doesn't work on this Mac. Update the stick with build.sh."
   elif grep -qiE "database|Broken|Malformed|cl_load|No supported" "$ERRS" 2>/dev/null; then
     warn "the virus scan could not run: the virus definitions on the stick are damaged or too old. Run prepare-mac.sh with internet to refresh them."
-  elif [ "$after" -eq "$before" ]; then say_ "  nothing found"; fi
+  elif [ "$after" -eq "$before" ]; then say_ "  nothing found in the places scanned"; fi
   skipped=$(grep -ciE "Permission denied|Operation not permitted|Can't open" "$ERRS" 2>/dev/null); num "$skipped" || skipped=0
   [ "$skipped" -gt 0 ] && say_ "  ($skipped files could not be read because macOS protects them. To scan everything, give Terminal Full Disk Access in System Settings > Privacy & Security.)"
 fi
