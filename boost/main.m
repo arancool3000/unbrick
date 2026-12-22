@@ -163,7 +163,8 @@ static OSStatus changed(AudioObjectID o, UInt32 n, const AudioObjectPropertyAddr
     slider = [NSSlider sliderWithValue:fminf(125, fmaxf(100, [u floatForKey:@"percent"])) minValue:100 maxValue:125 target:self action:@selector(slide)];
     slider.frame = NSMakeRect(20, 4, 180, 22); slider.accessibilityLabel = @"Boost";
     NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 220, 30)]; [v addSubview:slider]; NSMenuItem *s = [NSMenuItem new]; s.view = v; [m addItem:s];
-    info = [m addItemWithTitle:@"" action:nil keyEquivalent:@""]; info.enabled = NO; [m addItem:NSMenuItem.separatorItem];
+    info = [m addItemWithTitle:@"" action:nil keyEquivalent:@""]; info.enabled = NO;
+    [m addItemWithTitle:@"Loud for hours wears speakers out. Buzzing? Turn it down." action:nil keyEquivalent:@""].enabled = NO; [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"No difference? Allow it in Privacy settings…" action:@selector(privacy) keyEquivalent:@""].target = self;
     [m addItemWithTitle:@"Quit (sound goes back to normal)" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
     item.menu = m;

@@ -21,6 +21,12 @@ EARS = re.compile(r"head(phone|set)|earphone|airpod|\bbuds|bluetooth|bluez|hands
 TIPS = ["Lift the laptop's back edge, or put it on a hard table: speakers underneath are muffled by a bed or lap.",
         "Brush the speaker grilles with a dry soft toothbrush, laptop off. No liquid, no pins.",
         "Turn the app's own volume up too: YouTube, Spotify and calls each have one."]
+WARN = ["Playing very loud for hours wears small speakers out. Use the boost for quiet films and calls, not loud music all day.",
+        "If it crackles or buzzes, turn it down straight away, or press Undo.",
+        "Never boost headphones: too loud damages your hearing."]
+def warn():
+    say("  BEFORE YOU BOOST:")
+    for w in WARN: say("  - " + w)
 def tips():
     say("[2/2] Free extra loudness")
     for t in TIPS: say("  - " + t)
@@ -181,6 +187,6 @@ def main(a):
         except KeyError: say("  That change was made on another computer, so nothing was touched."); return 2
         except OSError: say("  Windows wouldn't let Unbrick put the settings back. Open Unbrick as administrator and press Undo again."); return 2
         save_undo("louder", []); fixed(done); return 0
-    header("louder speakers"); say("[1/2] Volume"); rc = {"Linux": linux, "Darwin": mac, "Windows": windows}[OS](); tips(); return rc
+    header("louder speakers"); say("[1/2] Volume"); warn(); rc = {"Linux": linux, "Darwin": mac, "Windows": windows}[OS](); tips(); return rc
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

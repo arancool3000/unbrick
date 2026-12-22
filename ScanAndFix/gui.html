@@ -726,6 +726,7 @@ function drawMore(){ const box=q('#morelist'); box.innerHTML='';
           ex.quiet=confirm('Also stop interruptions? Hides crash dialogs and notifications, and stops Windows Update restarting during 07:00-23:00. (Optional, undone by Remove.)')?'yes':'no';
           ex.nightly=confirm('Also restart the PC every night at 04:00? (Optional, keeps it fresh.)')?'yes':'no'; }
         if(field==='kiosk'&&what==='undo'&&!confirm('Remove Kiosk guardian and put every changed setting back?')) return;
+        if(id==='louder'&&what==='fix'&&!confirm('Boost the speakers? Playing very loud for hours wears small speakers out, so use it for quiet films and calls, not loud music all day. If it crackles or buzzes, turn it down. Never use it with headphones. Undo puts it back.')) return;
         go('tool',ex); }; h.append(x); });
     box.append(c); }); }
 drawMore();

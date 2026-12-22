@@ -95,6 +95,11 @@ class Louder(unittest.TestCase):
                 text = out(L.main, [])[1]; out(L.main, []); self.assertEqual(c.read_text(), L.LOUD); self.assertIn("headphones", text)
             out(L.main, ["undo"])
         self.assertEqual(c.read_bytes(), old)
+    def test_the_warning_comes_before_anything_is_boosted(self):
+        for s in ("Linux", "Windows", "Darwin"):
+            with mock.patch.multiple(L, OS=s, run=lambda c, t=0: "", ps=lambda s, t=0: "3", driver=lambda t: 0): text = out(L.main, [])[1]
+            self.assertLess(text.index("wears small speakers out"), text.index("[2/2]")); self.assertIn("crackles or buzzes", text)
+        html = (ROOT / "ScanAndFix" / "gui.html").read_text(encoding="utf-8"); self.assertIn("Boost the speakers? Playing very loud for hours", html)
     def test_a_check_never_downloads(self):
         def boom(t): raise AssertionError("downloaded")
         with mock.patch.object(L, "driver", boom), mock.patch.object(L, "OS", "Windows"), mock.patch.object(L, "ps", lambda s, t=0: "" if "Equal" in s else "3"): out(L.main, [])
