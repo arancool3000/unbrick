@@ -44,11 +44,13 @@ class Louder(unittest.TestCase):
         reg = {"v": cur}; calls = []
         def ps(s, t=0):
             calls.append(s)
+            if "EqualizerAPO" in s: return ""
+            if "ARCHITECTURE" in s: return "AMD64"
             if s.startswith("(Get"): return reg["v"]
             if "Remove-Item" in s: reg["v"] = ""
             elif "Set-Item" in s: reg["v"] = s.split("UserDuckingPreference ")[1].split()[0]
             return ""
-        with mock.patch.object(L, "OS", "Windows"), mock.patch.object(L, "ps", ps), mock.patch.object(L, "wants_fix", lambda: True):
+        with mock.patch.object(L, "OS", "Windows"), mock.patch.object(L, "ps", ps), mock.patch.object(L, "driver", lambda t: 0), mock.patch.object(L, "wants_fix", lambda: True):
             out(L.main, []); on = reg["v"]; out(L.main, ["undo"])
         return on, reg["v"]
     def test_windows_call_setting_goes_back(self):
@@ -59,12 +61,35 @@ class Louder(unittest.TestCase):
             calls.append(c)
             if c[0] == "system_profiler": return f"        {dev}:\n          Default Output Device: Yes\n"
             return "output volume:40, input volume:50, alert volume:100, output muted:true" if c[-1] == "get volume settings" else ""
-        with mock.patch.object(L, "OS", "Darwin"), mock.patch.object(L, "run", run), mock.patch.object(L, "wants_fix", lambda: True):
+        with mock.patch.object(L, "OS", "Darwin"), mock.patch.object(L, "run", run), mock.patch.object(L, "driver", lambda t: 0), mock.patch.object(L, "wants_fix", lambda: True):
             out(L.main, []); out(L.main, ["undo"])
         return [c[-1] for c in calls if c[-1].startswith("set")]
     def test_mac_only_touches_its_own_speakers(self):
         self.assertEqual(self.mac("MacBook Air Speakers"), ["set volume output volume 100 without output muted", "set volume output volume 40 with output muted"])
         self.assertEqual(self.mac("AirPods Pro"), [])
+
+    def test_windows_driver_settings_go_back_byte_for_byte(self):
+        d = tempfile.mkdtemp(); c = Path(d, "config.txt"); old = b"Preamp: -6 dB\r\nInclude: example.txt\r\n# caf\xe9\r\n"; c.write_bytes(old)
+        ps = lambda s, t=0: d if "EqualizerAPO" in s else "3"
+        with mock.patch.object(L, "OS", "Windows"), mock.patch.object(L, "ps", ps):
+            out(L.main, []); self.assertEqual(c.read_bytes(), old)                  # Check changes nothing
+            with mock.patch.object(L, "wants_fix", lambda: True):
+                text = out(L.main, [])[1]; out(L.main, []); self.assertEqual(c.read_text(), L.LOUD); self.assertIn("headphones", text)
+            out(L.main, ["undo"])
+        self.assertEqual(c.read_bytes(), old)
+    def test_a_check_never_downloads(self):
+        def boom(t): raise AssertionError("downloaded")
+        with mock.patch.object(L, "driver", boom), mock.patch.object(L, "OS", "Windows"), mock.patch.object(L, "ps", lambda s, t=0: "" if "Equal" in s else "3"): out(L.main, [])
+    def test_boost_is_the_same_amount_everywhere(self):
+        import math
+        self.assertEqual(L.BOOST, 125); self.assertAlmostEqual(60 * math.log10(L.BOOST / 100), L.GAIN, 1)
+    def test_a_changed_driver_download_is_refused(self):
+        import thirdparty as T
+        for i in ("equalizerapo", "eqmac"):
+            t = next(x for x in T.load() if x["id"] == i); to = tempfile.mkdtemp()
+            self.assertTrue(t["save"].endswith((".exe", ".dmg")))   # the download address ends in a random name, which wouldn't open
+            with mock.patch.object(T, "get", lambda u: (b"<html>not it</html>", u)): self.assertEqual(out(T.fetch_one, t, to)[0], "bad")
+            self.assertFalse([f for _, _, f in os.walk(to) if f])
 
 class Memory(unittest.TestCase):
     def test_mac_numbers(self):
