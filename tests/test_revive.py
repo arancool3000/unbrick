@@ -68,6 +68,24 @@ class Louder(unittest.TestCase):
         self.assertEqual(self.mac("MacBook Air Speakers"), ["set volume output volume 100 without output muted", "set volume output volume 40 with output muted"])
         self.assertEqual(self.mac("AirPods Pro"), [])
 
+    def test_mac_boost_opens_and_undo_removes_it(self):
+        d = Path(tempfile.mkdtemp()); z, app = d / "Unbrick-Boost.zip", d / "Applications" / "Unbrick Boost.app"; z.write_bytes(b"zip"); calls = []
+        def run(c, t=0):
+            calls.append(c[0])
+            if c[0] == "system_profiler": return "        MacBook Air Speakers:\n          Default Output Device: Yes\n"
+            if c[0] == "sw_vers": return self.ver
+            if c[0] == "ditto": app.mkdir(parents=True)
+            return "output volume:100, output muted:false" if c[-1] == "get volume settings" else ""
+        done = mock.Mock(returncode=0)
+        def go(*a):
+            calls.clear()
+            with mock.patch.multiple(L, OS="Darwin", run=run, BOOST_ZIP=str(z), BOOST_APP=str(app), driver=lambda t: calls.append(t) or 0), mock.patch.object(L.subprocess, "run", lambda *a, **k: done): return out(L.main, list(a))[1]
+        self.ver = "14.2.1"; go(); self.assertNotIn("ditto", calls)                      # Check installs nothing
+        with mock.patch.object(L, "wants_fix", lambda: True):
+            self.assertIn("menu bar", go()); self.assertTrue(app.is_dir()); self.assertNotIn("eqmac", calls)
+            self.assertIn("removed", go("undo")); self.assertFalse(app.exists()); self.assertIn("Nothing to undo", go("undo"))
+            for self.ver in ("14.1", "10.15.7"): go(); self.assertIn("eqmac", calls)    # too old: eqMac instead
+            self.ver = "26.1"; go(); self.assertIn("ditto", calls); go("undo")
     def test_windows_driver_settings_go_back_byte_for_byte(self):
         d = tempfile.mkdtemp(); c = Path(d, "config.txt"); old = b"Preamp: -6 dB\r\nInclude: example.txt\r\n# caf\xe9\r\n"; c.write_bytes(old)
         ps = lambda s, t=0: d if "EqualizerAPO" in s else "3"

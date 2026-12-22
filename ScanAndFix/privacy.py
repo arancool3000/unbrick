@@ -72,6 +72,7 @@ KEEPS = [
     "Reports: what was found and fixed. They can include the computer's name, user names and file names.",
     "Quarantine: suspicious files moved off the computer.",
     "Recovered, Protected, Prepared and Undo: files you rescued, repair data and copies of settings, so changes can be put back.",
+    "Unbrick Boost (Mac, only if you press Fix on Louder speakers) hears the sound your Mac is playing, to make it louder. It never records, saves or sends it, and Undo removes it.",
     "Learned: fixes that worked before. settings.json: your choices.",
     "To remove any of it, delete the folder from the stick. Empty Undo and Quarantine only once the computer is working well.",
 ]

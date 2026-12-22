@@ -5,7 +5,8 @@
   python3 louder.py undo    puts the old volume and settings back
 
   Linux    turns the volume to 125%, by boosting the sound before it reaches the speakers
-  Mac      full volume; beyond that macOS needs a sound driver, so Fix downloads eqMac and opens it
+  Mac      full volume, then Unbrick Boost: our own small menu bar app, on the stick. No driver, no download, and a
+           limiter that stops crackling. It needs macOS 14.2; on older Macs, Fix downloads eqMac and opens it
   Windows  the same with Equalizer APO: the first Fix downloads and opens it, the next Fix sets 125%.
            It also stops Windows turning sound down during calls
 You install the drivers yourself: they ask for your password and Unbrick never does. Boosting is for the laptop's own
@@ -66,9 +67,10 @@ def mac():
     if m and int(m.group(1)) < 100 or muted:
         problem("the speakers aren't at full volume", "Fix turns them right up.")
         if wants_fix() and m:
-            save_undo("louder", {"volume": int(m.group(1)), "muted": muted}); run(["osascript", "-e", "set volume output volume 100 without output muted"])
+            note({"volume": int(m.group(1)), "muted": muted}); run(["osascript", "-e", "set volume output volume 100 without output muted"])
             fixed("speakers at full volume")
     else: ok("the speakers are at full volume")
+    if can_boost(): return boost()
     if os.path.isdir("/Applications/eqMac.app"): say("  To go past 100%: open eqMac and set its boost to about 125%. Turn it off before using headphones.")
     else:
         say("  Past 100% takes a sound driver. eqMac's boost is free (its other features cost money); it can send crash reports to its maker.")
@@ -76,8 +78,31 @@ def mac():
         say("  Fix downloads it and opens it; you choose whether to install.")
     say("  Check the balance is centred: System Settings > Sound > Output > Balance.")
     return 0
+BOOST_ZIP, BOOST_APP = os.path.join(STICK, "Tools", "Mac", "Unbrick-Boost.zip"), os.path.join(HOME, "Applications", "Unbrick Boost.app")
+def can_boost():
+    v = [int(x) for x in re.findall(r"\d+", run(["sw_vers", "-productVersion"]))[:2]]
+    return v >= [14, 2] and (os.path.isfile(BOOST_ZIP) or os.path.isdir(BOOST_APP))
+def boost():
+    if run(["pgrep", "-x", "UnbrickBoost"]).strip(): ok("Unbrick Boost is running: its speaker icon in the menu bar sets how loud"); return 0
+    problem("the speakers can go louder than 100%", f"Fix opens Unbrick Boost, which goes to {BOOST}% without crackling.")
+    if not wants_fix(): return 0
+    note({"boost": True})
+    if os.path.isfile(BOOST_ZIP):
+        os.makedirs(os.path.dirname(BOOST_APP), exist_ok=True); shutil.rmtree(BOOST_APP, ignore_errors=True)
+        run(["ditto", "-x", "-k", BOOST_ZIP, os.path.dirname(BOOST_APP)])
+    if not os.path.isdir(BOOST_APP) or subprocess.run(["open", BOOST_APP], capture_output=True).returncode:
+        say("  macOS didn't open Unbrick Boost. Look in System Settings > Privacy & Security for 'Open Anyway', then press Fix again."); return 2
+    fixed("opened Unbrick Boost: look for its speaker icon in the menu bar")
+    say("  macOS asks once whether it may hear this Mac's sound: choose Allow. It never records, saves or sends it.")
+    say("  It pauses by itself for headphones, Bluetooth and TVs. Quit it, or press Undo, to go back to normal.")
+    return 0
 def mac_undo(o):
-    run(["osascript", "-e", f"set volume output volume {int(o['volume'])} {'with' if o['muted'] else 'without'} output muted"]); return f"volume back to {o['volume']}" + (" (eqMac's boost is separate: turn it off in eqMac)" if os.path.isdir("/Applications/eqMac.app") else "")
+    done = []
+    if o.get("boost"):
+        run(["pkill", "-x", "UnbrickBoost"]); shutil.rmtree(BOOST_APP, ignore_errors=True); done.append("Unbrick Boost is closed and removed")
+    if "volume" in o: run(["osascript", "-e", f"set volume output volume {int(o['volume'])} {'with' if o['muted'] else 'without'} output muted"]); done.append(f"volume back to {o['volume']}")
+    if not done: raise KeyError("mac")
+    return "; ".join(done) + (" (eqMac's boost is separate: turn it off in eqMac)" if os.path.isdir("/Applications/eqMac.app") else "")
 
 # ---------------- Windows ----------------
 DUCK = r"HKCU:\Software\Microsoft\Multimedia\Audio"

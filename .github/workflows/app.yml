@@ -1,7 +1,7 @@
 name: Build Unbrick app
 on:
   push:
-    paths: ["ScanAndFix/**", "brand/**", "rescue/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
+    paths: ["ScanAndFix/**", "boost/**", "brand/**", "rescue/**", ".github/workflows/app.yml", ".github/scripts/**", "tests-phoneflow.sh"]
   workflow_dispatch:
 # A newer push replaces a build still running, so releases never finish out of order
 concurrency:
@@ -78,11 +78,28 @@ jobs:
             dist/Unbrick-Mac.zip
             dist/Unbrick-mac-intel.zip
 
+  boost:
+    # Unbrick Boost: the small Mac app that makes the speakers louder without crackling (boost/main.m)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the limiter and build the app
+        run: bash boost/build.sh "$PWD/out"
+      - name: Try it with real sound (GitHub's Macs may have no speakers, so this only reports)
+        continue-on-error: true
+        run: |
+          system_profiler SPAudioDataType; sw_vers -productVersion
+          B="out/Unbrick Boost.app/Contents/MacOS/UnbrickBoost"
+          (for i in 1 2 3 4 5 6 7 8; do afplay /System/Library/Sounds/Submarine.aiff; done) &
+          "$B" --log & P=$!; sleep 12; kill -0 $P && echo "still running after 12 s"; kill $P
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-Boost, path: out/Unbrick-Boost.zip }
+
   stick-zip:
     # The phone edition: Unbrick-USB.zip. Download it on a phone, unzip, copy what's inside onto any FAT32 USB stick;
     # a dead PC starts from it (EFI/BOOT/BOOTX64.EFI) and a running one opens Start Here. Guide/Phone.md explains.
     # The full edition (Ventoy boot menu, Hiren's BootCD PE) still needs build.sh.
-    needs: build
+    needs: [build, boost]
     if: ${{ !cancelled() }}   # still build the stick when only the Intel Mac job failed (missing Windows/Mac app fails below)
     runs-on: ubuntu-latest
     permissions: { contents: read, actions: read }   # actions: read fetches the older-Mac scanner from its own workflow
@@ -100,6 +117,7 @@ jobs:
           if [ -f art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip ]; then cp art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip $S/; else echo "no Intel Mac app this time"; fi
           cp -r ScanAndFix Guide Guides brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
+          cp art/Unbrick-Boost/Unbrick-Boost.zip $S/Tools/Mac/
           cp -r Tools/Mac/clamav $S/Tools/Mac/
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           V=1.5.5
