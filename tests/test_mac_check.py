@@ -6,14 +6,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent; SF = ROOT / "ScanAndFix"
 
 class Check(unittest.TestCase):
-    def scan(self, mode="scan", gb=16, plists=(), sites=()):
+    def scan(self, mode="scan", gb=16, plists=(), sites=(), uid=0):
         t = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, t, True); home, b, stick = t / "home", t / "bin", t / "stick"
         for d in (home / "Library/LaunchAgents", home / "Downloads", home / "Desktop", b, stick / "Tools/clamav-db"): d.mkdir(parents=True)
         (stick / "ScanAndFix").symlink_to(SF); (stick / "Tools/clamav-db/main.cvd").write_text("x"); calls = t / "calls"
         def stub(n, body="exit 0"): f = b / n; f.write_text(f'#!/bin/bash\necho "{n} $*" >> "{calls}"\n{body}\n'); f.chmod(0o755)
         for n in ("scutil", "tmutil", "csrutil", "spctl", "fdesetup", "sfltool", "system_profiler", "networksetup", "codesign", "plutil", "ping", "sw_vers"): stub(n)
         stub("diskutil", '[ "$1" = info ] && echo "   SMART Status: Verified"; [ "$1" = verifyVolume ] && echo "appears to be OK"'); stub("taskpolicy", 'shift 2; exec "$@"')
-        stub("codesign", 'echo "code object is not signed at all" >&2'); stub("curl", "exit 1"); stub("dscl", f'echo "NFSHomeDirectory: {home}"')
+        stub("id", f'case "$1" in -u) echo {uid};; *) echo me;; esac'); stub("codesign", 'echo "code object is not signed at all" >&2'); stub("curl", "exit 1"); stub("dscl", f'echo "NFSHomeDirectory: {home}"')
         stub("sysctl", f'case "$*" in *memsize*) echo {gb * 1073741824};; esac'); stub("clamscan"); (stick / "Tools/Mac/clamav/bin").mkdir(parents=True); shutil.move(b / "clamscan", stick / "Tools/Mac/clamav/bin/clamscan"); stub("python3", f'case "$*" in *extra-sigs*|*scamcheck*) exit 0;; esac; exec {sys.executable} "$@"')
         chrome = home / "Library/Application Support/Google/Chrome/Default"; chrome.mkdir(parents=True)
         (chrome / "Preferences").write_text(json.dumps({"profile": {"content_settings": {"exceptions": {"notifications": {f"https://{s}:443,*": {"setting": 1} for s in sites}}}}}))
@@ -28,6 +28,9 @@ class Check(unittest.TestCase):
         self.assertIn("/Downloads", c); self.assertNotIn(" /Applications", c); self.assertNotIn(f" {home} ", c + " "); self.assertIn("Library/CloudStorage", c); self.assertIn("Library/Mobile Documents", c)
         self.assertRegex(calls, r"taskpolicy -c utility \S+/clamscan")
         self.assertIn(" /Applications", next(l for l in self.scan("auto")[1].splitlines() if l.startswith("clamscan") and "--database" in l))
+    def test_a_check_never_pops_up_a_password_box(self):
+        out, calls, _ = self.scan(uid=501); self.assertNotIn("sfltool", calls); self.assertIn("login items: not checked", out); self.assertNotIn("sudo", calls)
+        self.assertIn("sfltool", self.scan(uid=0)[1])
     def test_a_mac_with_little_memory_is_spared_the_scanner(self):
         out, calls, _ = self.scan(gb=4); self.assertNotIn("--database", calls); self.assertIn("standstill", out)
     def test_ordinary_sites_are_neither_flagged_nor_listed(self):

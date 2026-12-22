@@ -309,7 +309,10 @@ for dir in "$USER_HOME/Library/LaunchAgents" /Library/LaunchAgents /Library/Laun
     report_item "$name ($where)" "$f" "$prog" "$kind"
   done
 done
-if command -v sfltool >/dev/null; then   # login items (System Settings > General > Login Items), macOS 13 and later
+# Login items (System Settings > General > Login Items), macOS 13 and later. Apple's tool pops up a password box unless it
+# already has admin rights, and a check must never do that: without them, say where to look instead.
+if [ "$IS_ROOT" != yes ] && command -v sfltool >/dev/null; then say_ "  login items: not checked (needs admin rights). See them in System Settings > General > Login Items."
+elif command -v sfltool >/dev/null; then
   sfltool dumpbtm 2>/dev/null | awk '
     /^ #[0-9]+:$/ { if (t ~ /login item/ && u != "" && u != "(null)") print u; t=""; u="" }
     /^ +Type: /   { sub(/^ +Type: /,""); t=$0 }

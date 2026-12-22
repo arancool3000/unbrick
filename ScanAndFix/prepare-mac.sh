@@ -139,7 +139,7 @@ TMPP=$(mktemp "${TMPDIR:-/tmp}/unbrick-sp.XXXXXX" 2>/dev/null || echo "$P/.start
       echo "$f" >>"$TMPP"
     done
   done
-  if command -v sfltool >/dev/null; then
+  if [ "$(id -u)" = 0 ] && command -v sfltool >/dev/null; then   # without admin rights it pops up a password box
     sfltool dumpbtm 2>/dev/null | awk '
       /^ #[0-9]+:$/ { if (t ~ /login item/ && u != "" && u != "(null)") print u; t=""; u="" }
       /^ +Type: /   { sub(/^ +Type: /,""); t=$0 }
