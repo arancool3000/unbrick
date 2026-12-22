@@ -222,6 +222,12 @@ g("no-internet-after-reinstall","No internet after reinstalling Windows (no netw
  ["Run Unbrick 'No internet after reinstall' and press Fix: it names the chip (e.g. Intel AX201) and installs the matching driver from the stick, no internet needed.","Plan B, Android phone: plug in by USB, then Settings > Network & internet > Hotspot & tethering > USB tethering. Windows has the driver built in.","Plan B, iPhone: Personal Hotspot over USB needs Apple's driver; use an Android phone or a USB Ethernet adapter if it doesn't appear.","Once online, run 'Missing drivers' or Settings > Windows Update > Advanced options > Optional updates for the rest.","Before first boot (or if Windows won't log in): start from the stick, Windows boot menu, press N to add the network drivers to the installed Windows.","No match on the stick: on another computer get the driver from the PC maker's support page, copy the folder to the stick's Tools/netdrivers, press Fix again."],
  "netdrivers (No internet after reinstall), then drivers (Missing drivers)","The adapter doesn't appear in Device Manager at all, even under Other devices: it may be switched off in the BIOS or faulty.")
 
+g("laptop-dead","Laptop won't turn on at all (dead)","Both","dead laptop won't turn on no power no lights black screen nothing happens power button bring back to life revive macbook dell hp lenovo surface",
+ ["Pressing power does nothing","Lights or fan come on but the screen stays black"],
+ ["Case bulging or trackpad lifting? The battery is swollen: stop, don't charge it. Got wet? Unplug it and keep it off.","Any light, fan or beep means it is on and the screen is the problem: try a TV or monitor.","Try another wall socket and charge for 30 minutes."],
+ ["Unplug everything except the charger.","Do the power reset for your maker: run 'Laptop won't turn on' in Unbrick on another computer and type the maker.","Try another charger of the same type and power.","If it lights up but won't start: start it from the Unbrick stick and press Fix on 'Back from the dead'."],
+ "nopower (Laptop won't turn on), revive (Back from the dead)","Nothing works: the battery, charging socket or main board has failed. The files are usually still safe on the disk.")
+
 for slug,title,os_,kw,sym,checks,fixes,tool,pro in G:
     L=[f"# {title}","",f"keywords: {kw}",f"os: {os_}",f"tool: {tool}","","## Symptoms"]+[f"- {s}" for s in sym]
     L+=["","## Quick checks"]+[f"- {s}" for s in checks]

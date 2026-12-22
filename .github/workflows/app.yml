@@ -98,7 +98,7 @@ jobs:
           cp art/Unbrick-Mac/Unbrick-Mac.zip $S/   # kept zipped: phones and FAT32 can't keep the app's symlinks
           # Intel Mac app (optional, kept zipped for the same reason)
           if [ -f art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip ]; then cp art/Unbrick-Mac-Intel/Unbrick-mac-intel.zip $S/; else echo "no Intel Mac app this time"; fi
-          cp -r ScanAndFix Guide brand README.md LICENSE Unbrick.desktop $S/
+          cp -r ScanAndFix Guide Guides brand README.md LICENSE Unbrick.desktop $S/
           mkdir -p $S/Tools/Mac $S/Tools/Linux $S/Tools/Windows $S/Reports $S/Quarantine $S/Learned
           cp -r Tools/Mac/clamav $S/Tools/Mac/
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null

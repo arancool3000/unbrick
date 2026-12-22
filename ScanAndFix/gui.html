@@ -294,6 +294,17 @@ h1 .tag{margin-left:8px}
       <div id="morelist"></div>
     </div>
 
+    <div class="page view hide" data-v="privacy" data-t="Privacy and trust">
+      <h1>Privacy and trust</h1><p class="sub" id="pvpromise"></p>
+      <h2>Check it yourself</h2>
+      <div class="tool" data-need="privacy"><div class="h"><b>Show connections</b><button class="pill dark" onclick="go('privacy')">Show</button></div>
+        <p>Watches Unbrick's own programs for 15 seconds and lists every connection they have.</p></div>
+      <div class="tool" data-need="selfcheck"><div class="h"><b>Check the files</b><button class="pill" onclick="go('selfcheck',{what:'verify'})">Check</button></div>
+        <p>Compares the stick's files with the list it was built with, to spot anything changed or added.</p></div>
+      <div id="pvfacts"></div>
+      <p class="note" style="margin-top:18px"><button class="pill" onclick="show('settings')">Back to Settings</button></p>
+    </div>
+
     <div class="page view hide" data-v="settings" data-t="Settings">
       <h1>Settings</h1><p class="sub">Saved on the stick, so they go with it to every computer.</p>
       <h2>When Unbrick opens</h2>
@@ -310,6 +321,9 @@ h1 .tag{margin-left:8px}
         <p>Verify makes sure the stick's own tools are complete and undamaged. Update brings them up to date.</p></div>
       <div class="tool"><div class="h"><b>Start Unbrick when this stick is plugged in</b><button class="pill" onclick="go('autostart',{what:'status'})">Status</button><button class="pill dark" onclick="go('autostart',{what:'install'})">Turn on</button><button class="pill" onclick="go('autostart',{what:'uninstall'})">Turn off</button></div>
         <p>Sets up this computer so that plugging in this stick (and only this stick, checked by its signed file list) opens Unbrick by itself. Computers never run anything from a USB stick on their own, so this has to be switched on once per computer.</p></div>
+      <h2>Privacy and trust</h2>
+      <div class="tool"><div class="h"><b>What Unbrick reads and sends</b><button class="pill dark" onclick="show('privacy')">Open</button></div>
+        <p>Everything it contacts, what it does with passwords, and two buttons to check it yourself.</p></div>
       <h2>Advanced</h2>
       <div class="tool nix-only" data-need="servermode"><div class="h"><b>Server mode</b><button class="pill" onclick="go('servermode',{what:'status'})">Status</button><button class="sw" id="swserver" role="switch" aria-checked="false" aria-label="Server mode" onclick="toggleServer()"><i></i></button></div>
         <p>For a server or Raspberry Pi with no screen: Unbrick keeps checking and repairing it on its own, without this window.</p></div>
@@ -367,7 +381,16 @@ function show(n){document.querySelectorAll('.rb[data-v]').forEach(b=>b.classList
   document.querySelectorAll('.view').forEach(x=>{x.classList.toggle('hide',x.dataset.v!==n); if(x.dataset.v===n) q('#dtitle').innerHTML=x.dataset.t;});
   if(['recover','drives','server'].includes(n)) renderDrives(false);
   if(n==='protect') loadFolders();
-  if(n==='settings') loadSettings();}
+  if(n==='settings') loadSettings();
+  if(n==='privacy') loadPrivacy();}
+async function loadPrivacy(){ const r=await api('/privacy'), box=q('#pvfacts'); box.innerHTML='';
+  if(!r||r.error||!r.contacts){ q('#pvpromise').textContent=(r&&r.error)||LOST; return; }
+  q('#pvpromise').textContent=r.promise;
+  const list=(t,items)=>{ box.append(el('h2',null,t)); items.forEach(i=>{ const d=el('div','tool'); const p=el('p',null,i); p.style.margin='0'; d.append(p); box.append(d); }); };
+  list('Passwords',r.passwords);
+  box.append(el('h2',null,'What it contacts'));
+  r.contacts.forEach(([when,what,who,gets])=>{ const d=el('div','tool'), h=el('div','h'); h.append(el('b',null,what), el('span','tag',when)); d.append(h, el('p',null,'Who: '+who), el('p',null,'What they get: '+gets)); box.append(d); });
+  list('What stays on the stick',r.keeps); list('What the checks can\'t show',r.limits); }
 let left=10, timer=null;
 function startCount(){ q('#count').classList.remove('hide');
   timer=setInterval(()=>{ if(PREVIEW&&left<=7) return; left--; q('#secs').textContent=q('#secs2').textContent=left; q('#arc').style.width=left*10+'%'; if(left<=0){stopCount();go('auto');}},1000);
@@ -382,6 +405,7 @@ function topts(key,opts){ TOPT[key]=opts.map(o=>o[0]); return '<div class="topts
 function tpick(key,i){ TS[key]=TOPT[key][i]; if(key==='run') return endTour(TS.run||undefined,true); tour(); }
 function tsteps(){ const st=[
  ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
+ ()=>`<div class="em">🔒</div><div class="k">Privacy</div><h2>Your things stay yours</h2><p>Your files and passwords stay on this computer and this stick unless you choose to send something. See everything Unbrick contacts, and check it yourself, in Settings under Privacy and trust.</p>`,
  ()=>`<div class="em">⚡</div><div class="k">Hands-free repair</div><h2>Repair on its own if nobody can click?</h2><p>Some broken computers have a frozen mouse, no keyboard or a screen too glitchy to use. Then Unbrick counts down 10 seconds and repairs on its own. Touch any key or click to stop it.</p>`+topts('auto_repair',[[false,'Turn it off','Unbrick waits for you every time.'],[true,'Keep it on (recommended)','Works even when the computer can\'t be used.']]),
  ()=>`<div class="em">🛡️</div><div class="k">Live protection</div><h2>Keep watching after the repair?</h2><p>While Unbrick is open, it spots malware by what it does and fixes damage as it happens.</p>`+topts('live',[[false,'Not now','You can turn it on in Settings any time.'],[true,'Yes, watch','Starts right after the automatic repair.']])];
  if(!CAN.live) st.pop();
@@ -418,11 +442,11 @@ async function endTour(run, apply){ q('#tour').classList.add('hide');
   await saveSetting('toured',true); if(apply&&TS.live&&CAN.live&&run==='auto') pendingLive=true; if(run) setTimeout(()=>go(run), TS.plug?1500:0); }
 const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
   activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
-  drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick'};
+  drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick',privacy:'Show Unbrick\'s connections'};
 const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
   'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},
   selfcheck:{verify:'Check the stick is complete',update:'Update the stick'},activerepair:{on:'Turn ActiveRepair on',off:'Turn ActiveRepair off',status:'Is ActiveRepair on?'}};
-const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck'];   // their output IS the answer
+const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck','privacy'];   // their output IS the answer
 let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[], running=false, stoppedByUser=false, failMsg='', errs=0;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function ev(html,cls=''){const d=document.createElement('div'); d.className='ev '+cls; d.innerHTML=html; q('#feed').append(d); q('#feed').scrollTop=1e9; return d;}
@@ -619,6 +643,10 @@ function applyCan(){ document.querySelectorAll('[data-need]').forEach(x=>{ const
 drawChips(); recUpdate(); migUpdate(); dtUpdate();
 // ---- More tools: every newer tool, one card each ----
 const MORE=[
+ ['revive','Back from the dead','For a laptop everyone has given up on. Checks the disk first so nothing is lost, then heat, bad memory, hogging programs, memory room and the battery. Started from the stick, it repairs the start-up instead.',['Check','Fix','Undo']],
+ ['nopower','Laptop won\'t turn on','No lights, black screen: what to try, in order, with the maker\'s own reset buttons. Read it on this computer, do it on the dead one.',['Show steps'],null,'maker'],
+ ['louder','Louder speakers','Boosts the laptop\'s own speakers to 125%. On Mac and Windows that takes a free sound driver: Fix downloads it from its maker and opens it, and you choose whether to install.',['Check','Fix','Undo']],
+ ['morememory','Stretch the memory','Squeezes what programs aren\'t using, so the same memory holds more before the computer slows down. It adds no real memory.',['Check','Fix','Undo']],
  ['audio','Audio doctor','No sound or the microphone does not work: which speaker the sound goes to, volume, mute, microphone level, and the sound service. Fix unmutes, raises a zero volume and restarts the sound service.',['Check','Fix']],
  ['bluetooth','Bluetooth doctor','Headphones, keyboard or mouse will not connect: is Bluetooth on, which devices are paired and connected, low batteries, driver errors. Fix restarts the Bluetooth service (nothing is unpaired).',['Check','Fix']],
  ['display','Display doctor','Blurry or tiny picture, second monitor not detected, odd colours: lists every screen and its resolution, spots scaling, basic display drivers, inverted or grey colours and Night Shift, with exact steps.',['Check']],
@@ -689,7 +717,7 @@ function drawMore(){ const box=q('#morelist'); box.innerHTML='';
     const c=el('div','tool'), h=el('div','h'); h.append(el('b',null,t)); c.append(h, el('p',null,d));
     let inp=null, code=null; if(field==='bambu'){ inp=el('input'); inp.placeholder='Printer IP (optional), e.g. 192.168.1.50'; inp.style.cssText='width:100%;margin:6px 0';
       code=el('input'); code.type='password'; code.autocomplete='off'; code.spellcheck=false; code.placeholder='Access code from the printer screen (Settings > WLAN)'; code.style.cssText='width:100%;margin:0 0 6px'; c.append(inp, code); }
-    else if(field){ inp=el('input'); inp.placeholder=id==='outbreak'?'Recipe id for Fix/Undo, e.g. crowdstrike-2024-07 (empty = whatever matched)':field==='model'?(id==='consolerescue'?'ps5, ps4, xbox or switch':id==='tvrescue'?'Brand and model, e.g. lg OLED55C14LB':'Brand and exact model, e.g. msi MAG B550 TOMAHAWK'):field==='disk'?'Disk or disk image, e.g. /dev/sdb, disk4 or ~/disk.img':field==='chromebook'?'Chromebook model or the code on its recovery screen':field==='startup'?'Part of the start-up item name to switch off, e.g. zoom':field==='shop'?'Tool name or what you need, e.g. onyx or battery health':field==='fixq'?'What is wrong? e.g. printer says offline':field==='kiosk'?'Kiosk app .exe path or web address, e.g. C:\\Kiosk\\app.exe or https://menu.example.com':field==='touchip'?'Panel IP for Android (optional), e.g. 192.168.1.40 reboot':field==='fmt'?'Disk and what to do, e.g. disk4 exfat  or  disk4 camera MYCARD':'Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
+    else if(field){ inp=el('input'); inp.placeholder=id==='outbreak'?'Recipe id for Fix/Undo, e.g. crowdstrike-2024-07 (empty = whatever matched)':field==='model'?(id==='consolerescue'?'ps5, ps4, xbox or switch':id==='tvrescue'?'Brand and model, e.g. lg OLED55C14LB':'Brand and exact model, e.g. msi MAG B550 TOMAHAWK'):field==='disk'?'Disk or disk image, e.g. /dev/sdb, disk4 or ~/disk.img':field==='chromebook'?'Chromebook model or the code on its recovery screen':field==='maker'?'Maker of the dead laptop, e.g. dell, hp, lenovo, apple':field==='startup'?'Part of the start-up item name to switch off, e.g. zoom':field==='shop'?'Tool name or what you need, e.g. onyx or battery health':field==='fixq'?'What is wrong? e.g. printer says offline':field==='kiosk'?'Kiosk app .exe path or web address, e.g. C:\\Kiosk\\app.exe or https://menu.example.com':field==='touchip'?'Panel IP for Android (optional), e.g. 192.168.1.40 reboot':field==='fmt'?'Disk and what to do, e.g. disk4 exfat  or  disk4 camera MYCARD':'Part of the file name, e.g. holiday or invoice'; inp.style.cssText='width:100%;margin:6px 0'; c.append(inp); }
     btns.forEach((b,i)=>{ const x=el('button','pill'+(i===0?' dark':''),b); x.style.marginRight='6px';
       x.onclick=()=>{ const what={Check:'check',Scan:'check',Update:'update','Back up':'fix',Fix:'fix',Undo:'undo','Put on Kindle':'undo','Find fix':'check','Ask Claude':'fix',List:'check',Fetch:'fix',Open:'undo',Status:'check',Install:'fix',Remove:'undo',Plan:'fix',Android:'undo','Show steps':'check',Prepare:'fix'}[b]||'fix', ex={id,what,name:inp?inp.value:''};
         if(id==='outbreak'&&what==='fix'&&!confirm('Run the published fix for '+(ex.name||'every outbreak this computer matches')+'? Files are renamed, never deleted, and Undo puts them back.')) return;
