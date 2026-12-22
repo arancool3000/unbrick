@@ -79,8 +79,9 @@ jobs:
             dist/Unbrick-mac-intel.zip
 
   boost:
-    # Unbrick Boost: the small Mac app that makes the speakers louder without crackling (boost/main.m)
-    runs-on: macos-latest
+    # Unbrick Boost: the small Mac app that makes the speakers louder without crackling (boost/main.m).
+    # Built on Intel (for both kinds of Mac): Apple silicon machines are often all taken, and the job is then cancelled
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Test the limiter and build the app
