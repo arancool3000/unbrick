@@ -110,9 +110,14 @@ def cmd_show(t, to):
 
 
 def get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=180) as r:
+    ua = {"User-Agent": "Unbrick/1.0"} if "sourceforge.net/" in url else UA   # SourceForge gives anything calling itself a browser a web page, not the file
+    with urllib.request.urlopen(urllib.request.Request(url, headers=ua), timeout=180) as r:
         return r.read(), r.geturl()
 
+
+def check(t, data):
+    """A tool with a pinned fingerprint must match it: a changed file or an error page is never saved."""
+    if t.get("sha256") and hashlib.sha256(data).hexdigest() != t["sha256"]: raise ValueError("the download isn't the file Unbrick expects, so it wasn't saved")
 
 def fetch_one(t, to):
     st = on_stick(to, t)
@@ -125,7 +130,7 @@ def fetch_one(t, to):
         if t.get("github"):
             rel = json.loads(get(f"https://api.github.com/repos/{t['github']}/releases/latest")[0])
             url = next(x["browser_download_url"] for x in rel["assets"] if re.search(t["asset"], x["name"]))
-        data, final = get(url)
+        data, final = get(url); check(t, data)
         d = tool_dir(to, t); os.makedirs(d, exist_ok=True)
         src = url if t.get("github") else final   # GitHub redirects to a signed, expiring URL: name and log the asset URL
         name = t.get("save") or urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(src).path)) or t["id"]
