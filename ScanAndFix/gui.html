@@ -422,7 +422,7 @@ const ASK={auto:'Repair this computer',scan:'Check this computer, change nothing
 const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
   'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},
   selfcheck:{verify:'Check the stick is complete',update:'Update the stick'},activerepair:{on:'Turn ActiveRepair on',off:'Turn ActiveRepair off',status:'Is ActiveRepair on?'}};
-const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck'];   // their output IS the answer
+const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck','autostart'];   // their output IS the answer
 let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[], running=false, stoppedByUser=false, failMsg='', errs=0;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function ev(html,cls=''){const d=document.createElement('div'); d.className='ev '+cls; d.innerHTML=html; q('#feed').append(d); q('#feed').scrollTop=1e9; return d;}

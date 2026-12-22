@@ -9,7 +9,7 @@
 #          new files virus-scanned, ransomware frozen and its keys caught, crashed services restarted.
 #   Mac:   /Library/Application Support/Unbrick + a launchd daemon (com.unbrick.guardian) running
 #          tripwire-mac.py: if a reference file changes, the program doing it is frozen, Wi-Fi goes off,
-#          evidence is saved, you get a notification and the program is stopped.
+#          evidence is saved and you get a notification.
 # Both copy live.py, memcatch.py, unlock.py, canary.py, quarantine.sh and the portable virus scanner
 # with its definitions, and place reference files (canary.py) in each user's Documents, Desktop, Pictures.
 # Safe to run again: it updates in place. Files that were already there are backed up and put back on
@@ -263,7 +263,7 @@ do_install() {
     if mac_running; then say "  FIXED Guardian is running and starts by itself after every restart"
     else warn "Guardian didn't start yet; launchd keeps retrying. Run: sudo bash \"$0\" status"; fi
     if grep -q "unreadable" "$DEST/Reports/tripwire-status.txt" 2>/dev/null; then
-      warn "macOS privacy protection stops the tripwire reading some reference files. Give Full Disk Access to $PY (System Settings > Privacy & Security > Full Disk Access), then restart the Mac"
+      warn "macOS keeps your Documents, Desktop and Pictures private, so Guardian can't watch all of them. Nothing for you to do: don't give python3 Full Disk Access, as every script on this Mac would get it"
     fi
   fi
   say ""

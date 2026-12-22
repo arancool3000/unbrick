@@ -9,8 +9,9 @@ those, so when one is changed or locked it:
   2. turns Wi-Fi off (stops it spreading or sending files out),
   3. saves evidence to <install folder>/Quarantine/tripwire-<time>/: the program's path, a locked
      (password "infected") copy of it, its open files, a memory map (vmmap) and a stack sample (sample),
-  4. tells the person with a notification, then stops the program for good and virus-scans the copy.
-A single reference file that simply disappears (moved to the Bin) is only reported: that's usually a person.
+  4. tells the person with a notification and virus-scans the copy. The program stays frozen, never ended: if it was
+     a mistake, it can carry on with nothing lost.
+Reference files that simply disappear (moved to the Bin) are only reported: that's usually a person tidying up.
 Never deletes anything. Standard library only. Every line is plain English; nothing raw reaches the person.
 """
 import os, sys, time, signal, hashlib, subprocess, platform, shutil, ctypes, ctypes.util
@@ -402,11 +403,8 @@ def respond(changed):
             say(f"evidence saved: {os.path.join(qd, 'program.txt')} (binary path, memory map, stack sample, locked copy)")
         except OSError:
             say("WARNING the evidence could not be saved (disk full?)")
-    if frozen:
-        try:
-            os.kill(frozen, signal.SIGKILL); say(f"FIXED stopped '{found[1]}' for good")
-        except OSError:
-            say(f"WARNING '{found[1]}' could not be stopped; restart the computer now")
+    if frozen:      # left frozen, not ended: if this was a mistake, no unsaved work is lost
+        say(f"'{found[1]}' stays frozen. If it's a program you trust, let it carry on: sudo kill -CONT {frozen}")
     if scan:
         virus_scan([s for s in scan if os.path.isfile(s)])   # the program itself (a locked zip can't be scanned)
     if qd and not os.listdir(qd):
@@ -416,7 +414,7 @@ def respond(changed):
     try:
         with open(os.path.join(DEST, "Reports", "alerts.log"), "a") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + f"reference files changed: {', '.join(names)}; "
-                    + (f"stopped '{found[1]}' ({short(found[2])})" if frozen else "no program caught")
+                    + (f"froze '{found[1]}' ({short(found[2])})" if frozen else "no program caught")
                     + f"; {wifi}" + (f"; evidence in {qd}" if qd else "") + "\n")
     except OSError:
         pass
@@ -431,7 +429,6 @@ def main():
         say("WARNING the tripwire's helper (canary.py) is missing: run the Guardian install again from the stick")
         return 1
     watched, retired, warned, unreadable = {}, set(), set(), set()
-    recent_missing = []
     last_scan = 0.0; last_beat = 0.0
 
     def rescan():
@@ -453,8 +450,7 @@ def main():
                 say(f"WARNING a reference file was already changed before watching started: {short(p)} (worth a virus scan)")
         if unreadable and "tcc" not in warned:
             warned.add("tcc")
-            say(f"WARNING {len(unreadable)} reference file(s) can't be read: give Full Disk Access to {sys.executable} "
-                "(System Settings > Privacy & Security > Full Disk Access)")
+            say(f"WARNING {len(unreadable)} reference file(s) can't be read: macOS keeps those folders private, so they aren't watched")
 
     rescan(); last_scan = time.time()
     say(f"tripwire on: watching {len(watched)} reference file(s) every {POLL} s")
@@ -472,14 +468,10 @@ def main():
                 (changed if locked_sibling(p) else missing).append(p)
             except OSError:
                 pass
-        recent_missing = [(t, p) for t, p in recent_missing if now - t < 120]
         for p in missing:
-            recent_missing.append((now, p))
-            if len(recent_missing) < 2:
-                say(f"WARNING a reference file was removed: {short(p)} (if you didn't do this, run Scan and Fix)")
-        if len(recent_missing) >= 2:               # several vanishing at once: not a person tidying up
-            changed += [p for _, p in recent_missing if p not in changed]
-            recent_missing = []
+            say(f"WARNING a reference file was removed: {short(p)} (if you didn't do this, run Scan and Fix)")
+        # Files that just vanish are never a reason to act: people tidy up files they don't recognise. Only a reference
+        # file that was rewritten, or replaced by a locked copy beside it, freezes anything.
         for p in changed + missing:
             watched.pop(p, None); retired.add(p)
         if changed:
@@ -491,7 +483,7 @@ def main():
             try:
                 with open(os.path.join(DEST, "Reports", "tripwire-status.txt"), "w") as f:
                     f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} watching {len(watched)} reference file(s)"
-                            + (f", {len(unreadable)} unreadable (needs Full Disk Access)" if unreadable else "") + "\n")
+                            + (f", {len(unreadable)} unreadable (macOS keeps those folders private)" if unreadable else "") + "\n")
             except OSError:
                 pass
 

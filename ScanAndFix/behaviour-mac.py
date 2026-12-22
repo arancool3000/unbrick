@@ -317,7 +317,7 @@ class FileWatch(threading.Thread):
             if len(cur) >= self.CAP and not self.capped:
                 self.capped = True; self.out.put(("capped", len(cur)))
             self.prev = cur
-            time.sleep(max(1.0, (time.time() - t0) * 1.5))
+            time.sleep(max(5.0, (time.time() - t0) * 9))      # at most a tenth of the time: a big photo library takes seconds to list
 
 # ---------------------------------------------------------------- clipboard: a crypto address swapped for another
 ADDR = [("bitcoin", re.compile(r"^(bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$")), ("ethereum", re.compile(r"^0x[a-fA-F0-9]{40}$")),
@@ -769,14 +769,15 @@ class Engine:
                     self.global_add(LEVEL["protect"], "clipboard rewriting", now)
                     for p in self.procs.values():
                         if self.is_new(p) and not self.skip(p): self.add(p, "clip", POINTS["clip"], "was running when the clipboard was rewritten", now)
-            if tick % 5 == 1: self.check_network(now); self.check_persistence(now); self.reload(now)
-            if tick % 10 == 1: self.check_snapshots(now)
+            if tick % 15 == 1: self.check_network(now)
+            if tick % 5 == 1: self.check_persistence(now); self.reload(now)
+            if tick % 60 == 1: self.check_snapshots(now)
             if tick % 600 == 0:   # programs that behaved for an hour become known
                 self.known |= {p.ident for p in self.procs.values() if now - p.seen > 3600 and not p.events}
                 self.st.data["known"] = sorted(self.known); self.st.save()
             if tick % 2 == 0: self.follow_up(now)
             self.escalate(now); self.snapshot_done()
-            time.sleep(max(0.0, 1.0 - (time.time() - now)))
+            took = time.time() - now; time.sleep(max(1.0 - took, took * 4))      # never more than a fifth of one core, however slow the Mac
         say("behaviour watch stopped")
 
 # ---------------------------------------------------------------- network and notifications
@@ -862,13 +863,14 @@ def cmd(argv, st):
     return 1
 
 def main():
-    argv = sys.argv[1:]; opts = {"--seconds": 0, "--state": None}; watch = []; clipboard = True; pos = []
+    argv = sys.argv[1:]; opts = {"--seconds": 0, "--state": None}; watch = []; clipboard = False; pos = []
     i = 0
     while i < len(argv):
         a = argv[i]
         if a in ("--seconds", "--state") and i + 1 < len(argv): opts[a] = argv[i + 1]; i += 2; continue
         if a == "--watch" and i + 1 < len(argv): watch.append(os.path.realpath(argv[i + 1])); i += 2; continue
-        if a == "--no-clipboard": clipboard = False
+        if a == "--clipboard": clipboard = True        # off unless asked for: it starts a program every second, too much for an old Mac
+        elif a == "--no-clipboard": clipboard = False
         elif a != "--dry-run": pos.append(a)
         i += 1
     stick = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -881,6 +883,7 @@ def main():
     roots = watch or [os.path.join(h, f) for h in HOMES for f in ("Documents", "Desktop", "Pictures", "Downloads", "Movies", "Music")]
     try: seconds = float(opts["--seconds"])
     except ValueError: seconds = 0
+    if not DRY: os.nice(10)       # the person's own programs come first
     Engine(stick, roots, st, clipboard).loop(seconds)
     return 0
 
