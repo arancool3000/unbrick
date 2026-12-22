@@ -84,12 +84,23 @@ def stop_remote(names):
                 with open(os.path.join(UNDO, STAMP, "units.txt"), "a") as f: f.write(unit + "\n")
                 fixed(f"stopped and switched off {unit}")
 
+# pointing these nowhere blocks updates, protection or a main sign-in page; anything else sent nowhere is a blocklist
+NEVER_BLOCKED = ("windowsupdate.com", "update.microsoft.com", "swscan.apple.com", "swcdn.apple.com", "swdownload.apple.com",
+                 "mesu.apple.com", "norton.com", "mcafee.com", "malwarebytes.com", "avast.com", "kaspersky.com", "eset.com",
+                 "clamav.net", "virustotal.com")
+NEVER_BLOCKED_EXACT = {w + d for d in ("apple.com", "icloud.com", "google.com", "microsoft.com", "paypal.com") for w in ("", "www.")}
+
+def nowhere(ip):
+    """True for addresses that lead nowhere, which is how ad and scam blocklists block a site."""
+    ip = ip.split("%")[0]
+    return ip.startswith("127.") or ip in ("0.0.0.0", "0") or (":" in ip and set(ip) <= set(":0") or ip == "::1")
+
 def hosts():
     say("[Scam check] Hosts file (where web addresses go)")
     p = r"C:\Windows\System32\drivers\etc\hosts" if OS == "Windows" else "/etc/hosts"
     try: lines = open(p, errors="replace").read().splitlines()
     except OSError: say("  couldn't read it"); return
-    bad = []
+    bad = []; blocked = 0
     for l in lines:
         s = l.split("#")[0].strip()
         if not s: continue
@@ -97,11 +108,13 @@ def hosts():
         if len(parts) < 2: continue
         ip, hostsl = parts[0], [h.lower() for h in parts[1:]]
         if all(h in ("localhost", "localhost.localdomain", "broadcasthost", "ip6-localhost", "ip6-loopback") or h.endswith(".local") for h in hostsl): continue
-        if ip in ("127.0.0.1", "0.0.0.0", "::1") and not any(re.search(r"(microsoft|windowsupdate|apple|google|bank|paypal|defender|norton|mcafee|malwarebytes|avast|kaspersky|eset)", h) for h in hostsl):
-            continue   # ad-blocking style entries are left alone
+        if nowhere(ip) and not any(h in NEVER_BLOCKED_EXACT or h == d or h.endswith("." + d) for h in hostsl for d in NEVER_BLOCKED):
+            blocked += 1; continue   # ad and scam blocklists are left alone
         bad.append(l)
+    if blocked > 20: say(f"  {blocked} addresses are blocked (an ad or scam blocklist); left alone")
     if not bad: say("  normal"); return
-    for b in bad: warn(f"the hosts file sends a web address somewhere unexpected: {b.strip()}")
+    for b in bad[:10]: warn(f"the hosts file sends a web address somewhere unexpected: {b.strip()}")
+    if len(bad) > 10: say(f"  ...and {len(bad) - 10} more like these (open {p} to see them all)")
     if MODE == "auto":
         try:
             backup(p); keep = [l for l in lines if l not in bad]
@@ -167,12 +180,13 @@ def forced_extensions():
         for p in glob.glob("/Library/Managed Preferences/**/com.google.Chrome.plist", recursive=True) + glob.glob("/Library/Preferences/com.google.Chrome.plist"):
             if "ExtensionInstallForcelist" in run(["plutil", "-p", p]): hits.append(p)
         prof = run(["profiles", "list"])
-        if "There are no configuration profiles" not in prof and prof.strip(): warn("configuration profiles are installed (System Settings > Privacy & Security > Profiles). Remove any you don't recognise.")
+        profiled = "attribute:" in prof   # only real profiles are listed with attributes
+        if profiled: warn("configuration profiles are installed (System Settings > Privacy & Security > Profiles). Remove any you don't recognise.")
     else:
         for p in glob.glob("/etc/opt/chrome/policies/managed/*.json") + glob.glob("/etc/chromium/policies/managed/*.json"):
             if "ExtensionInstallForcelist" in open(p, errors="replace").read(): hits.append(p)
     for h in hits: warn(f"a browser extension is forced on (it can't be removed normally): {h}")
-    if not hits: say("  none")
+    if not hits and not (OS == "Darwin" and profiled): say("  none")
 
 def defender():
     if OS != "Windows": return
