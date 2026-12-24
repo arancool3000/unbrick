@@ -530,8 +530,14 @@ Step 10 'Virus scan (ClamAV + Microsoft Defender)' {
   # only reported: Defender's extra shield stays on the PC and removes exclusions added later, so a person chooses it in the app
   if (-not $mp.RealTimeProtectionEnabled) { Warn "Microsoft Defender's real-time protection is off. Turn it on: Windows Security > Virus & threat protection > Manage settings."; Next-Step 24 'turn on real-time protection: Windows Security > Virus & threat protection > Manage settings' }
   if ($mp.IsTamperProtected -eq $false) { Say "  tip: turn on Tamper Protection so malware can't switch Defender off (Windows Security > Virus & threat protection > Manage settings)" }
-  Say "  Updating Microsoft Defender's virus list..."
-  try { Update-MpSignature -ErrorAction Stop; Say "  Defender is up to date." } catch { Say "  Defender couldn't update right now (no internet?); scanning with what it has." }
+  if ($Mode -eq 'scan') {      # a check changes nothing, and that goes for Defender itself too
+    $age = -1; try { if ($null -ne $mp.AntivirusSignatureAge) { $age = [int]$mp.AntivirusSignatureAge } } catch {}
+    if ($age -gt 7) { Warn "Microsoft Defender's virus list is $age days old. Windows Security > Virus & threat protection > Check for updates."; Next-Step 26 "update Microsoft Defender: Windows Security > Virus & threat protection > Check for updates" }
+    elseif ($age -ge 0) { Say "  Defender's virus list is $(if ($age -eq 0) { "from today" } elseif ($age -eq 1) { '1 day old' } else { "$age days old" })." }
+  } else {
+    Say "  Updating Microsoft Defender's virus list..."
+    try { Update-MpSignature -ErrorAction Stop; Say "  Defender is up to date." } catch { Say "  Defender couldn't update right now (no internet?); scanning with what it has." }
+  }
   Say "  Microsoft Defender quick scan (a few minutes)..."
   $ran = $true; try { Start-MpScan -ScanType QuickScan -ErrorAction Stop } catch { $ran = $false; Say "  Defender could not start a scan right now. Restart the PC and run this again." }
   $asked = $true; $new = @(); try { $new = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $since.AddMinutes(-1) }) } catch { $asked = $false }

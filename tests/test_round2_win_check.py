@@ -88,7 +88,7 @@ class WholeScan(unittest.TestCase):
         self.clam("echo '/a: OK'; echo '/b: OK'; echo '/a: OK'")
         o = self.scan("scan"); self.assertIn("nothing found (2 files checked)", o)      # the same file twice counts once
         self.assertEqual(self.result(o), "Result: no problems found. There is nothing you need to do.")
-        self.assertRegex(o, r"Done\. Report saved to .+\.txt\n"); self.assertLess(len(o.splitlines()), 60); self.assertEqual(o.count("UPDATE RAN"), 1)
+        self.assertRegex(o, r"Done\. Report saved to .+\.txt\n"); self.assertLess(len(o.splitlines()), 60); self.assertNotIn("UPDATE RAN", o)      # a check changes nothing
     def test_auto_locks_away_and_does_not_make_the_app_loop(self):
         a, b, c = (self.put("Users/Jo/Downloads/" + n, "MZ" + n) for n in ("a.exe", "signed.exe", "Outlook.pst"))
         self.clam("cat <<'E'\n%s: Win.Bad FOUND\n%s: Win.Bad FOUND\n%s: Win.Bad FOUND\n%s: Win.Bad FOUND\nE\nexit 1" % (a, a, b, c))
@@ -125,6 +125,11 @@ class WholeScan(unittest.TestCase):
     def test_what_defender_found_while_clamav_ran(self):
         t = "$t_threats = @([pscustomobject]@{ ThreatID = 7; InitialDetectionTime = (Get-Date).AddSeconds(5); ActionSuccess = %s })"
         a, b = self.scans("scan", [t % "$true", t % "$false"]); self.assertIn("FIXED Defender dealt with Trojan:Win32/Test", a); self.assertIn("remove what Defender found", self.result(b))
+    def test_a_check_does_not_update_defender(self):
+        """On a real PC the "look only" check made Defender replace its own program files."""
+        self.put("stick/Tools/clamav-db/main.cvd", b"x" * 1000000); old = "function Get-MpComputerStatus { [pscustomobject]@{ RealTimeProtectionEnabled = $true; IsTamperProtected = $true; AntivirusEnabled = $true; AMServiceEnabled = $true; AntivirusSignatureAge = 30 } }"
+        a, b = self.scan("scan", old), self.scan("auto")
+        self.assertNotIn("UPDATE RAN", a); self.assertIn("30 days old", a); self.assertIn("UPDATE RAN", b)
     def test_small_memory(self):
         self.put("stick/Tools/clamav-db/main.cvd", b"x" * 1000000); self.clam("echo '/a: OK'")
         o = self.scan("scan", "$t_mem = 1000"); self.assertIn("too little free memory", o); self.assertIn("not every check could run", self.result(o))
