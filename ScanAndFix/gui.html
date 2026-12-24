@@ -120,7 +120,7 @@ h1 .tag{margin-left:8px}
 #tour{justify-content:flex-start;padding:0}
 .tbody{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 10vw;animation:tin .35s ease}
 @keyframes tin{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.tbody .em{font-size:64px;line-height:1;margin-bottom:18px}.tbody .k{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:6px}
+.hi{height:200px;width:210px;margin:0 0 10px -14px;display:flex;align-items:flex-end}.hi .em{margin-left:14px!important}.stashy .hi .em{display:none}.tbody .em{font-size:64px;line-height:1;margin-bottom:18px}.tbody .k{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:6px}
 .tbody h2{font-size:clamp(28px,4vw,44px);letter-spacing:-.03em;line-height:1.15;margin:0 0 10px;text-transform:none;color:var(--ink);font-weight:650}.tbody p{max-width:56ch}
 .topts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;max-width:720px}
 .topt{text-align:left;border:1.5px solid var(--line);border-radius:14px;padding:14px 16px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit;transition:border-color .15s,transform .15s}
@@ -397,7 +397,7 @@ let moodNow='wave';
 function mood(m){ moodNow=m; try{ if(window.Stash) window.Stash.mood(m); }catch(e){} }
 function stashTo(sel){ const box=q(sel); if(!window.Stash||!box) return; document.body.classList.add('stashy'); const none=()=>document.body.classList.remove('stashy');
   try{ Promise.resolve(window.Stash.mount(box)).then(ok=>{ if(ok===false) none(); },none); window.Stash.mood(moodNow); }catch(e){ none(); } }
-function stashIn(){ stashTo(q('#tour').classList.contains('hide')||!q('#tsw')?'#stash':'#tsw'); setTimeout(()=>{ if(moodNow==='wave') mood('idle'); },3000);
+function stashIn(){ stashTo(q('#tour').classList.contains('hide')?'#stash':q('#tsw')?'#tsw':q('#thi')?'#thi':'#stash'); setTimeout(()=>{ if(moodNow==='wave') mood('idle'); },3000);
   if(window.Stash&&q('#side').classList.contains('idle')){ q('#voice').textContent='Hello, I\'m Stash.'; q('#next').textContent='Start a check or a repair and I\'ll show you every step here.'; } }
 // a window on top: what is behind it can't be reached by keyboard or screen reader
 function covers(){ const up=!q('#sure').classList.contains('hide'), o=[...document.querySelectorAll('.overlay')]; o.forEach(x=>x.inert=up); q('.app').inert=up||o.some(x=>!x.classList.contains('hide')); }
@@ -480,7 +480,7 @@ let TOPT={};
 function topts(key,opts){ TOPT[key]=opts.map(o=>o[0]); return '<div class="topts">'+opts.map(([v,t,d],i)=>`<button class="topt${TS[key]===v?' on':''}" aria-pressed="${TS[key]===v}" onclick="tpick('${key}',${i})"><b>${t}</b><span>${d}</span></button>`).join('')+'</div>'; }
 function tpick(key,i){ TS[key]=TOPT[key][i]; if(key==='run') return endTour(TS.run||undefined,true); document.querySelectorAll('#tbody .topt').forEach((b,n)=>{ b.classList.toggle('on',n===i); b.setAttribute('aria-pressed',n===i); }); }
 function tsteps(){ const st=[
- ()=>`<div class="em">👋</div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
+ ()=>`<div class="hi" id="thi"><div class="em">👋</div></div><div class="k">Setup · under a minute</div><h2>Welcome to Unbrick</h2><p>Your pocket repair kit for computers that won't start, run slowly, keep crashing or have lost files. A few quick choices and you're ready.</p>`,
  ()=>`<div class="em">🔒</div><div class="k">Privacy</div><h2>Your things stay yours</h2><p>Unbrick doesn't send your files or passwords anywhere unless you choose to, with one exception: on Windows, switching Guardian on lets Microsoft Defender send Microsoft samples of suspicious files. See everything Unbrick contacts, and check it yourself, in Settings under Privacy and trust.</p>`,
  ()=>`<div class="em">⚡</div><div class="k">Hands-free repair</div><h2>Repair on its own if nobody can click?</h2><p>Some broken computers have a frozen mouse, no keyboard or a screen too glitchy to use. Then Unbrick counts down 10 seconds and repairs on its own. Touch any key or click to stop it.</p>`+topts('auto_repair',[[false,'Turn it off','Unbrick waits for you every time.'],[true,'Keep it on (recommended)','Works even when the computer can\'t be used.']]),
  ()=>`<div class="em">🛡️</div><div class="k">Live protection</div><h2>Keep watching after the repair?</h2><p>While Unbrick is open, it spots malware by what it does and fixes damage as it happens.</p>`+topts('live',[[false,'Not now','You can turn it on in Settings any time.'],[true,'Yes, watch','Starts right after the automatic repair.']])];
@@ -494,12 +494,12 @@ let tstep=0;
 function tour(){ const st=tsteps(); tstep=Math.max(0,Math.min(tstep,st.length-1)); const last=tstep===st.length-1;
   over('#tour',true); const body=q('#tbody'), fresh=body.dataset.s!==String(tstep); const html=st[tstep]();
   if(fresh){ body.style.animation='none'; body.offsetHeight; body.style.animation=''; body.dataset.s=tstep; }
-  if(q('#tsw')) stashTo('#stash');   // out of the box that is about to go
+  if(q('#tsw')||q('#thi')) stashTo('#stash');   // out of the box that is about to go
   body.innerHTML=html; q('#tback').disabled=!tstep; q('#tnext').textContent=last?'Finish':'Next'; if(fresh){ const h=body.querySelector('h2'); h.tabIndex=-1; h.style.outline='none'; h.focus(); }
   q('#tcount').textContent=(tstep+1)+' of '+st.length; stashAnim(); q('#tfill').style.width=((tstep+1)/st.length*100)+'%'; }
 // Stash on the setup screen: waving in the middle, and running across behind
 let SANIM=null;
-async function stashAnim(){ const box=q('#tstage'); if(SANIM&&SANIM.box===box) return; if(SANIM){ cancelAnimationFrame(SANIM.raf); SANIM=null; } if(!box) return;
+async function stashAnim(){ const box=q('#tstage'); if(SANIM&&SANIM.box===box) return; if(SANIM){ cancelAnimationFrame(SANIM.raf); SANIM=null; } if(q('#thi')){ mood('wave'); stashTo('#thi'); } if(!box) return;
   mood('wave'); stashTo('#tsw'); if(CALM) return;
   const S={box,raf:0}; SANIM=S; const n=((await api('/stash?set=run'))||{}).n||0, ir=box.querySelector('#tsr'); if(!n||!box.isConnected) return;
   const R=Array.from({length:n},(_,i)=>{ const im=new Image(); im.src='/stash?set=run&n='+i+'&t='+T; return im; }), t0=performance.now();

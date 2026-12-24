@@ -71,7 +71,9 @@ class WholeScan(unittest.TestCase):
         path = self.p(*path.split("/")); os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f: f.write(data if isinstance(data, bytes) else data.encode())
         os.chmod(path, mode); return path
-    def clam(self, body): self.put("stick/Tools/Windows/clamav/clamscan.exe", "#!/bin/sh\necho \"$@\" >'%s'\n%s\n" % (self.p("args"), body), 0o755)
+    def clam(self, body):
+        if os.name == "nt": self.skipTest("the stand-in scanner is a shell script")      # real Windows runs the real check instead
+        self.put("stick/Tools/Windows/clamav/clamscan.exe", "#!/bin/sh\necho \"$@\" >'%s'\n%s\n" % (self.p("args"), body), 0o755)
     def scans(self, mode, setups, script="windows-scan-fix.ps1", **env):      # several situations in one go, as PowerShell is slow to start
         f = self.put("run.ps1", STUBS + "".join("\n& {\n%s\n& '%s' -Mode %s\n}\n'%%%%%%'" % (x, self.p("stick", "ScanAndFix", script), mode) for x in setups))
         e = dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1", POWERSHELL_TELEMETRY_OPTOUT="1", HOME=self.p("tmp"), TEMP=self.p("tmp"), SystemDrive=self.d,
@@ -150,6 +152,7 @@ class WholeScan(unittest.TestCase):
 
     # ---- ransomware
     def rans(self, mode="auto", setup="", **env):
+        if os.name == "nt": self.skipTest("the stand-in scanner is a shell script")      # real Windows runs the real check instead
         self.put("stick/Tools/Windows/testdisk/testdisk-7.2/photorec_win.exe", PHOTOREC, 0o755)
         return self.scan(mode, setup, "ransomware.ps1", **env)
     def attack(self):

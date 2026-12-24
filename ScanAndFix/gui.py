@@ -1307,6 +1307,8 @@ def tempfile_dir():
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+    def server_bind(self):       # Python's own version looks the address up by name: slow on some Macs, and nothing may touch the network here
+        socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = self.server_address[:2]
     def handle_error(self, request, client_address): pass     # never print a traceback for a dropped connection
 
 def window_size(webview, wide=1180, high=780):
@@ -1323,6 +1325,16 @@ def window_size(webview, wide=1180, high=780):
         if w < 400 or h < 300: return wide, high          # no believable answer
         return min(wide, int(w) - 16), min(high, int(h) - 16)
     except Exception: return wide, high
+
+def window_spot(wide, high):
+    """Windows puts a new window anywhere it likes, so on a small screen one that fits could still hang off the edge: put it in the middle."""
+    if OS != "Windows": return {}
+    try:
+        import ctypes; from ctypes import wintypes; u = ctypes.windll.user32; r = wintypes.RECT()
+        if not u.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0): return {}
+        big = u.GetDpiForSystem() / 96 if hasattr(u, "GetDpiForSystem") else 1
+        return {"x": int(max(0, (r.left + r.right) / big - wide) / 2), "y": int(max(0, (r.top + r.bottom) / big - high) / 2)}
+    except Exception: return {}
 
 def keep_sudo():
     while True:
@@ -1465,8 +1477,8 @@ def main():
                 if winforms.renderer == "mshtml": raise ImportError      # an old PC without Edge's engine: Internet Explorer's can't show the page
             class Api:
                 def close(self): bye(); win.destroy()
-            wide, high = window_size(webview)
-            win = webview.create_window("Unbrick", url, js_api=Api(), width=wide, height=high, min_size=(min(760, wide), min(520, high)), background_color="#FFFFFF")
+            wide, high = window_size(webview); spot = window_spot(wide, high)
+            win = webview.create_window("Unbrick", url, js_api=Api(), width=wide, height=high, min_size=(min(760, wide), min(520, high)), background_color="#FFFFFF", **spot)
             win.events.closed += bye
             def closing(): win.confirm_close = not left and b"true" in (ask("/busy") or b"")      # closing would stop a repair half way: ask first
             win.events.closing += closing

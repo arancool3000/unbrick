@@ -43,10 +43,10 @@ PASSWORD = re.compile(r"(?im)^\s*(?:\[sudo\] .*|(?:\S+'s |admin )?password(?: fo
 PROMPT_PROGRAMS = {"mac": r"SecurityAgent|authorizationhost", "win": r"consent\.exe|CredentialUIBroker\.exe", "linux": r"polkit-agent-helper-1|ssh-askpass|pinentry\S*"}[OS]
 ALARM = re.compile(r"\b(PROBLEM|WARNING|ALERT|DANGER|FOUND)\b")
 # where a look may write on the stick: its reports, and lists of what it found
-STICK_OK = re.compile(r"^(Reports|Quarantine|Learned|Logs|Recovered)(/|$)|__pycache__|\.gui-url$|^\.|^System Volume Information|^settings\.json$|^VERSION$")
+STICK_OK = re.compile(r"^Tools/clamav-db/unbrick-|^(Reports|Quarantine|Learned|Logs|Recovered)(/|$)|__pycache__|\.gui-url$|^\.|^System Volume Information|^settings\.json$|^VERSION$")
 
 # what a fix may leave on the stick after its undo, and why. Said in the table each time; anything else left behind is a fault
-KEPT = [(re.compile(p), why) for p, why in ((r"^Undo/.+/undone-|^Undo/[^/]+/undone-", "its record of the finished undo"), (r"^Vault/", "originals for unlocking files after ransomware"),
+KEPT = [(re.compile(p), why) for p, why in ((r"^Tools/clamav-db/unbrick-\w+\.\w+$", "extra virus fingerprints made from this computer's own"), (r"^Undo/.+/undone-|^Undo/[^/]+/undone-", "its record of the finished undo"), (r"^Vault/", "originals for unlocking files after ransomware"),
                                              (r"^Tools/3rdparty/", "a free program it downloaded, for next time"))]
 def on_purpose(change):
     m = re.match(r"new stick: (.+): \d+ bytes$", change); return next((why for rx, why in KEPT if m and rx.search(m.group(1))), None)
@@ -512,7 +512,7 @@ def cmd_app(only=()):
     check("a tool, from button to answer", a_tool)
     def stop():
         j = json.loads(ask("/run", {"action": "tool", "id": "diskspace", "what": "check"})); time.sleep(4); r = json.loads(ask("/stop", {"job": j["job"]})); time.sleep(3)
-        left = [c for k, (pp, c) in processes().items() if os.path.join(STICK, "ScanAndFix") in c and "gui.py" not in c and "realcheck.py" not in c]
+        left = [c for k, (pp, c) in processes().items() if os.path.join(STICK, "ScanAndFix") in c and "gui.py" not in c and "realcheck.py" not in c and "selfcheck.py heal" not in c]      # (the stick mending itself in the background isn't the stopped job)
         return ([] if r.get("stopped") else ["it said the job is still running"]) + [f"still running after Stop: {c[:140]}" for c in left], ""
     check("stop stops everything", stop)
     try: ask("/quit", {})
@@ -591,6 +591,9 @@ OLDER = ("tests-car/test_cardoctor.py", "tests-bambu/test_bambudoctor.py", "test
 # Most tests drive the Mac and Linux tools with pretend shell commands, which Windows can't run. These are the ones that work there.
 ON_WINDOWS = re.compile(r"\.ps1$|test_(audit_(app|claims|windows)|encryption|passwordhelp|privacy|revive|round2_(app_page|app_server|consoles|realmachines|revive|win_check|win_guard)|scamcheck|ed25519|diskguard)\.py$|tests-reportai/test_adversarial\.py$")
 
+# These drive the Linux tools, or a pretend Mac built from Linux's own commands (GNU date, /proc), so a real Mac can't run them.
+NOT_ON_MAC = re.compile(r"test_(audit_(app|disks|files|gadgets|linux|mac|servers|undo)|mac_check|round2_(drives|everyday|linux_check|linuxdeep|mac_guard|network|phones|undo|virus|pi_rescue))\.py$")
+
 def cmd_units(only=()):
     """Can this computer's own bash, Python and PowerShell read every script? Then the unit tests, with no internet."""
     names = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=REPO, capture_output=True, text=True).stdout.splitlines()
@@ -618,6 +621,7 @@ def cmd_units(only=()):
                NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1")      # no internet, but the tests' own little servers must answer
     for s in suites:
         if only and s[-1] not in only: continue
+        if OS == "mac" and NOT_ON_MAC.search(s[-1]): skip(s[-1], "made with pretend Linux commands; the real tools run below"); continue
         if WIN and not ON_WINDOWS.search(s[-1]): skip(s[-1], "made with pretend Mac and Linux commands"); continue
         t0 = time.time(); hung = False
         with tempfile.TemporaryFile() as f:

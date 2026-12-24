@@ -59,7 +59,7 @@ find_esp() {
   wd=$(lsblk -nrspo NAME,TYPE "$WINDEV" 2>/dev/null | awk '$2!="part"{print $1}' | tail -1)
   sd=$(lsblk -nrspo NAME,TYPE "$(findmnt -n -o SOURCE --target "$STICK" 2>/dev/null | head -1)" 2>/dev/null | awk '$2!="part"{print $1}' | tail -1)
   for dev in $(lsblk -rpno NAME,PARTTYPE,FSTYPE ${WINRECOVER_DISK:-} | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" || $2=="0xef"{print $1}' |
-      while read -r d; do case $d in "$wd"*) echo "1 $d";; *) echo "2 $d";; esac; done | sort -s -k1,1 | cut -d' ' -f2); do
+      while read -r d; do case $d in ("$wd"*) echo "1 $d";; (*) echo "2 $d";; esac; done | sort -s -k1,1 | cut -d' ' -f2); do
     case $dev in "$wd"*) d=EFI;; *) d=EFI/Microsoft; [ -n "$sd" ] && case $dev in "$sd"*) continue;; esac;; esac
     mkdir -p "$E"; mountpoint -q "$E" && umount "$E"
     mount -t vfat "$dev" "$E" 2>>"$LOG" && { [ -d "$E/$d" ] && { ESPDEV=$dev; return 0; }; umount "$E"; }

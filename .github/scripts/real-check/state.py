@@ -20,6 +20,9 @@ IGNORE = re.compile("|".join((
     r"ConsentStore\\[^\\]+\\[^\\]+_[0-9a-z]{13}\\",      # a Store app that Windows updated in the background; the switches for the PC, the person and desktop programs still count
     r"\\ntuser\.(dat|ini|pol)", r"PushNotifications\\Backup\\",      # Windows' own notes about each app's messages
     r"Notifications\\Settings\\Windows\.SystemToast\.StartupApp",      # written the first time Windows says "a program was added to start-up"
+    r"Spynet\\LastMAPS\w+Time$",      # when Defender last reached (or didn't reach) Microsoft
+    r"Printing\\PrintJobCleanupTask$",      # flips by itself, in look-only runs too; no Unbrick tool touches it
+    r"QuietHoursTelemetryLastRun$",      # Windows' own note of when it last counted "do not disturb"
     r"NtpClient|SpecialPoll", r"SMB[A-Z0-9]*\\", r"Lsa\\(Kerberos|FipsAlgorithmPolicy)",
 )), re.I)
 
@@ -105,7 +108,8 @@ def mac(home):
               ("accounts", "dscl", ".", "-list", "/Users"), ("administrators", "dscl", ".", "-read", "/Groups/admin", "GroupMembership"),
               ("trusted certificates", "security", "dump-trust-settings", "-d"), ("computer name", "scutil", "--get", "ComputerName"), ("profiles", "profiles", "list"),
               ("switched-off system services", "launchctl", "print-disabled", "system"), ("switched-off personal services", "launchctl", "print-disabled", f"gui/{uid}"),
-              ("programs from others kept running", "launchctl", "list")): out.update(cmd(*a, drop=r"\tcom\.apple\.|^PID|\tapplication\.|\[0x") if a[1] == "launchctl" and a[-1] == "list" else cmd(*a))
+              ("programs from others kept running", "launchctl", "list")): out.update(cmd(*a, drop=r"\tcom\.apple\.|^PID|\tapplication\.|\[0x") if a[1] == "launchctl" and a[-1] == "list" else
+                    cmd(*a, drop=r"FolderActionsDispatcher") if a[1] == "launchctl" else cmd(*a))      # macOS flips that one by itself, on both Macs, also in tools that never go near it
     out["setting: programs from others kept running"] = "\n".join(sorted(l.split("\t")[-1] for l in out["setting: programs from others kept running"].splitlines()))
     out.update(cmd("mounted disks", "mount", drop=r"^(map |devfs)|/private/var/folders|/Library/Developer|\(.*nobrowse.*\)"))
     out.update(cmd("start-up settings (nvram)", "nvram", "-p", drop=r"^(LocationServicesEnabled|SystemAudioVolume|bluetooth|fmm|prev-lang|_kdp|IONVRAM|boot-(image|breadcrumbs)|BOSCatalog|AutoBootOnce)"))

@@ -77,7 +77,7 @@ class Run(unittest.TestCase):
     def test_quarantine_twice(self):
         f = self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertFalse(os.path.exists(f))
         self.assertIn("already quarantined", self.quar(f + ".unbrick-quarantined"))
-        self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertEqual(len(os.listdir(self.p("Users", "Jo"))), 2)
+        self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertEqual(len([n for n in os.listdir(self.p("Users", "Jo")) if n.startswith("a.exe.")]), 2)
     def test_quarantine_garbled_accents(self):
         f = self.put("Users/José/a.exe", "MZ")
         o = self.quar(f.encode().decode("latin-1"), extra="[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591)")
@@ -85,6 +85,7 @@ class Run(unittest.TestCase):
 
     # ---- the main scan's ClamAV step
     def clam(self, lines, code):
+        if os.name == "nt": self.skipTest("the stand-in scanner is a shell script")      # real Windows runs the real check instead
         self.put("clam.sh", "#!/bin/sh\necho \"$@\" >'%s'\ncat <<'E'\n%s\nE\nexit %d\n" % (self.p("args"), lines, code)); os.chmod(self.p("clam.sh"), 0o755)
         self.put("db/x.cvd", "x"); t = self.part("windows-scan-fix.ps1", "    $hits = 0; $broken", "\n  }\n\n  $mp = $null")
         fn = self.part("windows-scan-fix.ps1", "function Has-OnlineOnly", "function GB")

@@ -200,32 +200,36 @@ function settingsWindow(search) {
 }
 function tell(s) { $.NSFileHandle.fileHandleWithStandardOutput.writeData($(s + '\n').dataUsingEncoding(4)); }
 function leave(why) { tell(why); $.NSApp.terminate(nil); }
-function subclass(name, parent, protocols, methods) {
-  try { ObjC.registerSubclass({ name: name, superclass: parent, protocols: protocols, methods: methods }); }
-  catch (e) { ObjC.registerSubclass({ name: name, superclass: parent, methods: methods }); }
+// methods the parent class already has are given as plain functions: a Mac refuses types that differ from its own by a hair
+// (Intel and Apple silicon Macs don't even agree on what yes and no are). own: types for the ones only a protocol describes.
+function subclass(name, parent, protocols, methods, own) {
+  const typed = Object.assign({}, methods); for (const k in own || {}) typed[k] = { types: own[k], implementation: methods[k] };
+  const tries = [{ protocols: protocols, methods: methods }, { protocols: protocols, methods: typed }, { methods: typed }]; let last;
+  for (const t of tries) try { ObjC.registerSubclass(Object.assign({ name: name, superclass: parent }, t)); return; } catch (e) { last = e; }
+  throw last;
 }
 const url = G.app ? $.NSURL.fileURLWithPath(G.app) : null, icon = G.app ? $.NSWorkspace.sharedWorkspace.iconForFile(G.app) : null;
-const yes = { types: ['bool', ['id']], implementation: () => true };      // the first click counts, although Settings is the active app
+const yes = function (e) { return true; };      // the first click counts, although Settings is the active app
 let dragging = false;
 subclass('UnbrickDrag', 'NSView', ['NSDraggingSource'], {
   'acceptsFirstMouse:': yes,
-  'mouseDown:': { types: ['void', ['id']], implementation: e => { dragging = false; } },
-  'mouseDragged:': { types: ['void', ['id']], implementation: function (e) {
+  'mouseDown:': function (e) { dragging = false; },
+  'mouseDragged:': function (e) {
     if (dragging) return; dragging = true;
     const item = $.NSDraggingItem.alloc.initWithPasteboardWriter(url);
     item.setDraggingFrameContents($.NSMakeRect(12, 13, 48, 48), icon);
     this.beginDraggingSessionWithItemsEventSource($.NSArray.arrayWithObject(item), e, this);
-  } },
+  },
   // copy, link or generic only: dropped in the wrong place, the app is never moved or thrown away
-  'draggingSession:sourceOperationMaskForDraggingContext:': { types: ['unsigned long', ['id', 'long']], implementation: () => 7 },
-});
+  'draggingSession:sourceOperationMaskForDraggingContext:': function (s, c) { return 7; },
+}, { 'draggingSession:sourceOperationMaskForDraggingContext:': ['unsigned long', ['id', 'long']] });
 subclass('UnbrickButton', 'NSButton', [], { 'acceptsFirstMouse:': yes });
 subclass('UnbrickGuide', 'NSObject', ['NSWindowDelegate'], {
   'tick:': { types: ['void', ['id']], implementation: t => tick() },
   'done:': { types: ['void', ['id']], implementation: s => leave('done') },
   'find:': { types: ['void', ['id']], implementation: s => $.NSWorkspace.sharedWorkspace.activateFileViewerSelectingURLs($.NSArray.arrayWithObject(url)) },
-  'windowWillClose:': { types: ['void', ['id']], implementation: n => leave('done') },
-});
+  'windowWillClose:': function (n) { leave('done'); },
+}, { 'windowWillClose:': ['void', ['id']] });
 $.NSApplication.sharedApplication.setActivationPolicy(1);
 const boss = $.UnbrickGuide.alloc.init;
 

@@ -101,7 +101,7 @@ def undo():
         if OS == "Linux":
             run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"]); back = "yes" in run(["env", "LC_ALL=C", "pactl", "get-sink-mute", "@DEFAULT_SINK@"])
         else:
-            cmd, now = {"muted": ("output muted true", "output muted:true"), "out": ("output volume 0", "output volume:0"), "mic": ("input volume 0", "input volume:0")}[k]
+            cmd, now = {"muted": ("output muted true", "output muted:true"), "out": ("output volume 0" + ("" if "muted" in was else " output muted false"), "output volume:0"), "mic": ("input volume 0", "input volume:0")}[k]
             run(["osascript", "-e", "set volume " + cmd]); back = now in settings()
         what = {"muted": "muted the sound again", "out": "put the volume back at zero", "mic": "put the microphone level back at zero"}[k]
         if back: fixed(what)

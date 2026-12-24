@@ -27,7 +27,7 @@ jobs:
       matrix:
         include:
           - { os: macos-15-intel, part: look and fix }
-          - { os: macos-latest, part: look and fix }
+          - { os: macos-15, part: look and fix }         # macos-latest often had no machine free
           - { os: windows-latest, part: look }
           - { os: windows-latest, part: fix }
           - { os: ubuntu-latest, part: look }
