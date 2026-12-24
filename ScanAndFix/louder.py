@@ -140,7 +140,7 @@ def boost():
     if boosting(): ok("Unbrick Boost is running"); return end("Unbrick Boost is already running. Its speaker icon in the menu bar sets how loud.")
     problem("the speakers can go louder than 100%", f"Fix opens Unbrick Boost, which goes to {BOOST}% without crackling.")
     if not wants_fix(): return end(f"the speakers can go to {BOOST}%. Press Fix to boost them.")
-    note({"boost": True})
+    note({"boost": True, "folder": not os.path.isdir(os.path.dirname(BOOST_APP))})
     if os.path.isfile(BOOST_ZIP):
         run(as_user(["mkdir", "-p", os.path.dirname(BOOST_APP)])); remove(BOOST_APP)
         run(as_user(["ditto", "-x", "-k", BOOST_ZIP, os.path.dirname(BOOST_APP)]))
@@ -156,6 +156,7 @@ def mac_undo(o):
     done = []
     if o.get("boost"):
         run(["pkill", "-x", "UnbrickBoost"]); remove(BOOST_APP); done.append("Unbrick Boost is closed" + (", but couldn't be removed: drag it from Applications in your home folder to the Bin" if os.path.exists(BOOST_APP) else " and removed"))
+        if o.get("folder"): run(as_user(["rmdir", os.path.dirname(BOOST_APP)]))      # made for it, and only goes if it is empty
     if "volume" in o: run(["osascript", "-e", f"set volume output volume {int(o['volume'])} {'with' if o['muted'] else 'without'} output muted"]); done.append(f"volume back to {o['volume']}")
     if not done: raise KeyError("mac")
     return "; ".join(done) + (" (eqMac's boost is separate: turn it off in eqMac)" if os.path.isdir("/Applications/eqMac.app") else "")

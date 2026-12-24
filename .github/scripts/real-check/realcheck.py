@@ -592,7 +592,7 @@ OLDER = ("tests-car/test_cardoctor.py", "tests-bambu/test_bambudoctor.py", "test
 ON_WINDOWS = re.compile(r"\.ps1$|test_(audit_(app|claims|windows)|encryption|passwordhelp|privacy|revive|round2_(app_page|app_server|consoles|realmachines|revive|win_check|win_guard)|scamcheck|ed25519|diskguard)\.py$|tests-reportai/test_adversarial\.py$")
 
 # These drive the Linux tools, or a pretend Mac built from Linux's own commands (GNU date, /proc), so a real Mac can't run them.
-NOT_ON_MAC = re.compile(r"test_(audit_(app|disks|files|gadgets|linux|mac|servers|undo)|mac_check|round2_(drives|everyday|linux_check|linuxdeep|mac_guard|network|phones|undo|virus|pi_rescue))\.py$")
+NOT_ON_MAC = re.compile(r"test_(audit_(app|disks|files|gadgets|linux|mac|servers|undo)|mac_check|round2_(mac_check|drives|everyday|linux_check|linuxdeep|mac_guard|network|phones|undo|virus|pi_rescue))\.py$")
 
 def cmd_units(only=()):
     """Can this computer's own bash, Python and PowerShell read every script? Then the unit tests, with no internet."""
