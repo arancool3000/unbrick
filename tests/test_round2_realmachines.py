@@ -24,6 +24,12 @@ class RealCheck(unittest.TestCase):
     def bad(self, script, want, **k):
         bad, _ = self.go(script, **k); self.assertTrue(any(re.search(want, b) for b in bad), f"wanted {want!r}, got {bad}")
 
+    def test_defender_replacing_itself_is_not_unbrick(self):
+        F = self.rc.by_windows; P = r"C:\ProgramData\Microsoft\Windows Defender\Platform\%s\NisSrv.exe"; old, new = P % "4.18.26100.4-0", P % "4.18.26110.10-0"; fw = r"registry: HKLM\...\RestrictedServices\Configurable\System\{x}"
+        self.assertTrue(F("ImagePath", old, new)); self.assertTrue(F(fw, None, "v2.33|App=" + new)); self.assertTrue(F(fw, old, None)); self.assertTrue(F(r"registry: HKLM\X\Lsa\RunAsPPL", None, "0"))
+        # the same places, changed for real
+        self.assertFalse(F("ImagePath", old, r"C:\Users\Jo\evil.exe")); self.assertFalse(F(fw, None, r"v2.33|App=C:\evil.exe")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", "0")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", None))
+
     def test_a_good_tool_passes(self):
         self.assertEqual(self.go('echo "[1/2] Looking"; echo "  WARNING: enter your password when asked, then press Fix."; echo "Nothing wrong. Next: nothing to do."; exit 1')[0], [])
     def test_script_errors(self):
@@ -138,12 +144,6 @@ class Shown(unittest.TestCase):
             rec = [[{"type": "mac-agent", "from": os.path.join(aside, "a.plist"), "to": os.path.join(agents, "a.plist")}]]
             with mock.patch.multiple(C, load_undo=lambda n: rec[0], save_undo=lambda n, x: rec.__setitem__(0, x), run=lambda *a, **k: ""): r, o = heard(C.undo_all)
             self.assertEqual((r, rec[0]), (0, []), o); self.assertTrue(os.path.exists(os.path.join(agents, "a.plist"))); self.assertEqual(os.path.exists(aside), other); os.remove(os.path.join(agents, "a.plist"))
-
-    def test_defender_replacing_itself_is_not_unbrick(self):
-        F = self.rc.by_windows; P = r"C:\ProgramData\Microsoft\Windows Defender\Platform\%s\NisSrv.exe"; old, new = P % "4.18.26100.4-0", P % "4.18.26110.10-0"; fw = r"registry: HKLM\...\RestrictedServices\Configurable\System\{x}"
-        self.assertTrue(F("ImagePath", old, new)); self.assertTrue(F(fw, None, "v2.33|App=" + new)); self.assertTrue(F(fw, old, None)); self.assertTrue(F(r"registry: HKLM\X\Lsa\RunAsPPL", None, "0"))
-        # the same places, changed for real
-        self.assertFalse(F("ImagePath", old, r"C:\Users\Jo\evil.exe")); self.assertFalse(F(fw, None, r"v2.33|App=C:\evil.exe")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", "0")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", None))
 
     def test_sound_fix_can_be_undone(self):
         A = tool("audiodoctor.py"); mac = {"output volume": 0, "input volume": 0, "output muted": "true"}; notes = {}
