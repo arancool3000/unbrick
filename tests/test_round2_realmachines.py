@@ -29,6 +29,11 @@ class RealCheck(unittest.TestCase):
         self.assertTrue(F("ImagePath", old, new)); self.assertTrue(F(fw, None, "v2.33|App=" + new)); self.assertTrue(F(fw, old, None)); self.assertTrue(F(r"registry: HKLM\X\Lsa\RunAsPPL", None, "0"))
         # the same places, changed for real
         self.assertFalse(F("ImagePath", old, r"C:\Users\Jo\evil.exe")); self.assertFalse(F(fw, None, r"v2.33|App=C:\evil.exe")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", "0")); self.assertFalse(F(r"registry: HKLM\X\Lsa\RunAsPPL", "1", None))
+        # and what is left out is said, once
+        k = r"registry: HKLM\X\Services\WdNisSvc\ImagePath"; o = io.StringIO()
+        with contextlib.redirect_stdout(o), mock.patch.object(self.rc, "WIN", True):
+            self.assertEqual(self.rc.changes({k: old}, {k: new}), []); self.rc.changes({k: old}, {k: new}); self.assertEqual(len(self.rc.changes({k: old}, {k: r"C:\evil.exe"})), 1)
+        self.assertEqual(o.getvalue().count("not counted"), 1)
 
     def test_a_good_tool_passes(self):
         self.assertEqual(self.go('echo "[1/2] Looking"; echo "  WARNING: enter your password when asked, then press Fix."; echo "Nothing wrong. Next: nothing to do."; exit 1')[0], [])

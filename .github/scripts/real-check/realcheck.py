@@ -247,13 +247,17 @@ def by_windows(k, x, y):
     if "RestrictedServices" in k and DEFENDER.search(x or y or ""): return True
     return k.endswith("\\Lsa\\RunAsPPL") and x is None and str(y) == "0"
 
+SAID = set()
 def changes(a, b):
     """What differs between two recordings, in words. Command output is compared line by line."""
     out = []
     if not a or not b: return out
     for k in sorted(set(a) | set(b)):
         x, y = a.get(k), b.get(k)
-        if x == y or k in NOISE or (WIN and by_windows(k, x, y)): continue
+        if x == y or k in NOISE: continue
+        if WIN and by_windows(k, x, y):
+            if k not in SAID: SAID.add(k); print(f"  Windows' own doing, not counted: {k}: {str(x)[:110]} -> {str(y)[:110]}")      # never left out in silence
+            continue
         if x is None: out.append((k, f"new {k}: {y[:120]}"))
         elif y is None: out.append((k, f"gone {k}"))
         elif "\n" in x + y or k.startswith("setting"):
