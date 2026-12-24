@@ -174,7 +174,9 @@ const nil = $(), W = 268, SW = 150, SH = 182, TIPX = 147, TIPY = 91;
 function place(S, V, h, aim) {
   const total = SH - 7 + h, clampY = y => Math.max(V.y, Math.min(y, V.y + V.h - total));
   if (!S) { const x = V.x + V.w - W - 16, y = clampY(V.y + (V.h - total) / 2); return { side: 'right', card: { x: x, y: y + SH - 7 }, stash: { x: x + 20, y: y } }; }
-  const right = V.x + V.w - S.x - S.w, left = S.x - V.x, side = right >= W + 10 || right >= left ? 'right' : 'left', y = clampY(S.y + aim - TIPY);
+  const right = V.x + V.w - S.x - S.w, y = clampY(S.y + aim - TIPY);
+  // no room on the right: on the left. On a small screen that is over Settings' own list, which is better than over its switches
+  const side = right >= W + 10 ? 'right' : 'left';
   const cx = side == 'right' ? Math.min(S.x + S.w + 10, V.x + V.w - W - 4) : Math.max(S.x - W - 10, V.x + 4);
   // the tip of his finger touches the edge of Settings, so his hand never covers the switches
   const sx = side == 'right' ? Math.min(S.x + S.w - 5 - (SW - TIPX), V.x + V.w - SW) : Math.max(S.x + 5 - TIPX, V.x);

@@ -152,13 +152,14 @@ class Window(unittest.TestCase):
         f = sg.MAC[sg.MAC.index("const nil"):sg.MAC.index("function list(")].replace("$()", "null")
         js = f + """
         const bad = []; let n = 0;
-        for (const V of [{x:0,y:25,w:1280,h:700},{x:0,y:25,w:1440,h:805},{x:1440,y:0,w:2560,h:1400}]) for (const h of [230,436,470]) for (const aim of [150,200,330])
+        for (const V of [{x:0,y:25,w:1024,h:700},{x:0,y:25,w:1280,h:700},{x:0,y:25,w:1440,h:805},{x:1440,y:0,w:2560,h:1400}]) for (const h of [230,436,470]) for (const aim of [150,200,330])
           for (let dx = 0; dx <= V.w - 668; dx += 37) for (const dy of [0,90,300]) {
             const S = {x:V.x+dx,y:V.y+dy,w:715,h:600}, p = place(S,V,h,aim); n++;
             const inside = p.card.x >= V.x && p.card.x + W <= V.x + V.w && p.stash.x >= V.x && p.stash.x + SW <= V.x + V.w && p.stash.y >= V.y && p.card.y + h <= V.y + V.h;
             const tip = p.side == 'right' ? p.stash.x + SW - TIPX : p.stash.x + TIPX, room = Math.max(V.x + V.w - S.x - 715, S.x - V.x);
             const touch = p.side == 'right' ? S.x + 715 - tip : tip - S.x, clear = p.side == 'right' ? p.card.x >= S.x + 715 : p.card.x + W <= S.x;
-            if (!inside || (room >= W + 14 && (Math.abs(touch - 5) > 1 || !clear))) bad.push([V,S,h,p]);
+            const hides = p.card.x < S.x + 715 && p.card.x + W > S.x + 300;      // the switches are in the right half (seen on a real, small Mac screen)
+            if (!inside || hides || (room >= W + 14 && (Math.abs(touch - 5) > 1 || !clear))) bad.push([V,S,h,p]);
           }
         console.log(n, JSON.stringify(bad.slice(0, 2)));"""
         o = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=20); self.assertRegex(o.stdout, r"^\d{3,} \[\]$", o.stderr)
