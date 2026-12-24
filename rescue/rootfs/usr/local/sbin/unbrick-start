@@ -78,8 +78,9 @@ run_repair() {   # $1 = auto | scan, $2 = 1 for the hands-free start (countdown 
   clear
   if [ ! -f "$s" ]; then
     echo
-    echo "  This copy of Unbrick is missing its repair program (ScanAndFix/offline-repair.sh)."
-    echo "  On a phone or another computer, download Unbrick again and copy all of its files onto the stick."
+    echo "  This copy of Unbrick is missing its repair program"
+    echo "  (ScanAndFix/offline-repair.sh). On a phone or another computer, download"
+    echo "  Unbrick again and copy all of its files onto the stick."
     pause; return
   fi
   if [ "$1" = scan ]; then MODE=scan NOREBOOT=1 HANDSFREE=0 STICK="$STICK" bash "$s"
@@ -98,8 +99,9 @@ wifi() {
   clear
   if ! nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi; then
     echo
-    echo "  No Wi-Fi was found on this computer (or it needs a driver this stick does not have)."
-    echo "  Plug in a network cable instead: it connects by itself."
+    echo "  No Wi-Fi was found on this computer, or it needs a driver this stick does not"
+    echo "  have. Plug in a network cable, or a phone by USB with its internet shared:"
+    echo "  it connects by itself."
     pause; return
   fi
   nmcli radio wifi on >/dev/null 2>&1
@@ -112,8 +114,9 @@ recover_files() {
   clear
   if [ "$IN_MEMORY" = yes ]; then
     echo
-    echo "  Unbrick is running from memory, so recovered files would be lost when the computer is switched off."
-    echo "  Restart with the stick plugged in and choose the first line of the start menu, then come back here."
+    echo "  Unbrick is running from memory, so recovered files would be lost when the"
+    echo "  computer is switched off. Restart with the stick plugged in, choose the first"
+    echo "  line of the start menu, then come back here."
     pause; return
   fi
   [ "$WRITABLE" = yes ] || { echo; echo "  The stick can't be written to, so recovered files have nowhere to go."; pause; return; }
@@ -122,11 +125,13 @@ recover_files() {
 
   Recover deleted files (PhotoRec)
   ---------------------------------
-  Files found are copied onto this stick, into the "Recovered" folder. Nothing on the computer is changed.
-  The stick needs enough free space: photos and documents are usually fine, a whole disk may not fit.
+  Files found are copied onto this stick, into the "Recovered" folder. Nothing
+  on the computer is changed. The stick needs enough free space: photos and
+  documents are usually fine, a whole disk may not fit.
 
-  In PhotoRec: pick the computer's disk (not the stick), then the partition, then "Search".
-  When it asks where to save, just press C: the Recovered folder is already chosen.
+  In PhotoRec: pick the computer's disk (not the stick), then the partition,
+  then "Search". When it asks where to save, just press C: the Recovered folder
+  is already chosen.
 
 EOF
   ask "  Press any key to start PhotoRec, or Q to go back. "
@@ -140,8 +145,9 @@ command_line() {
   cat <<EOF
 
   Command line (for experts). You are root. The stick is at $STICK.
-  Tools: ntfs-3g, dislocker, cryptsetup, smartctl, ddrescue, testdisk, photorec, chntpw, hivexsh,
-         efibootmgr, os-prober, clamscan, fsck, nmtui.   Type  exit  to go back to the menu.
+  Tools: ntfs-3g, dislocker, cryptsetup, smartctl, ddrescue, testdisk, photorec,
+         chntpw, hivexsh, efibootmgr, os-prober, clamscan, fsck, nmtui.
+  Type  exit  to go back to the menu.
 
 EOF
   (cd "$STICK" 2>/dev/null || cd /; PS1='unbrick# ' bash --norc -i 2>&1)
@@ -161,9 +167,10 @@ undo_repair() {
   cat <<'EOF2'
 
   PUT THE DISK BACK AS IT WAS BEFORE THE REPAIR
-  Choose this if files are missing since the repair. It only works while nothing has used that disk since: if the
-  computer has started from it, nothing is changed. The faults that were repaired come back too, so afterwards copy
-  your files off the disk before anything else.
+  Choose this if files are missing since the repair. It only works while
+  nothing has used that disk since: if the computer has started from it,
+  nothing is changed. The faults that were repaired come back too, so
+  afterwards copy your files off the disk before anything else.
 
 EOF2
   ask "  Press Y to put it back, any other key to go back. "
@@ -172,16 +179,17 @@ EOF2
 
 desktop_switch() {   # "Use this computer anyway": restart into the desktop layer on the stick
   if [ "$IN_MEMORY" = yes ]; then
-    echo; echo "  Unbrick is running from memory. To use the desktop, restart with the stick plugged in and choose"
-    echo "  \"Use this computer anyway\" in the start menu."; pause; return
+    echo; echo "  Unbrick is running from memory. To use the desktop, restart with the stick"
+    echo "  plugged in and choose \"Use this computer anyway\" in the start menu."; pause; return
   fi
   cat <<'EOF2'
 
   USE THIS COMPUTER ANYWAY
-  If this computer's own system can't be repaired, it can still be used: the stick has a simple desktop
-  (web browser, files, documents, Wi-Fi). Your files on the computer are not changed. Files you save in the
-  desktop are kept on this stick. The computer restarts into it, and keeps starting it until you choose
-  "Back to Unbrick repair" on the desktop.
+  If this computer's own system can't be repaired, it can still be used: the
+  stick has a simple desktop (web browser, files, documents, Wi-Fi). Your files
+  on the computer are not changed. Files you save in the desktop are kept on
+  this stick. The computer restarts into it, and keeps starting it until you
+  choose "Back to Unbrick repair" on the desktop.
 
 EOF2
   ask "  Press Y to restart into the desktop, any other key to go back. "
@@ -202,7 +210,7 @@ main_menu() {
   local info undo rows
   while true; do
     undo=""; can_undo && undo="Put the disk back as it was before the repair"
-    rows="24 78 13"; [ -n "$undo" ] && [ "$(stty size </dev/tty | cut -d' ' -f1)" -gt 25 ] && rows="25 78 14"   # (it scrolls on a small screen)
+    rows="24 78 13"; [ -n "$undo" ] && rows="24 78 14"
     info="  Internet: $(net_status)
   Secure Boot: $(sb_status)
   Reports are saved $(reports_where)"
@@ -235,11 +243,11 @@ main_menu() {
       d|D) clear; STICK="$STICK" bash "$STICK/ScanAndFix/diskcopy.sh";;
       u|U) clear; desktop_switch;;
       i|I) clear; unbrick-install;;
-      m|M) clear; echo; echo "  Testing memory for about 10 minutes. Any error means a memory stick is faulty."; echo
+      m|M) clear; echo; echo "  Testing memory for about 10 minutes. Any error means faulty memory."; echo
            mb=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) / 1024 * 7 / 10 ))
            if timeout 600 memtester "${mb}M" 1 2>&1 | grep -E --line-buffered "FAILURE|Done|Loop"; then :; fi
-           echo; echo "  Finished. 'FAILURE' lines mean faulty memory; none means this part of memory is fine."
-           echo "  For a full test, restart and choose \"Test this computer's memory\" in the start menu."; pause;;
+           echo; echo "  Finished. FAILURE lines mean faulty memory. None means this part is fine."
+           echo "  For a full test, restart and choose \"Test this computer's memory\"."; pause;;
       6) command_line;;
       7) clear; echo; echo "  Restarting. Take the stick out if you want the computer to start normally."; sync; sleep 2; systemctl reboot; sleep 30;;
       8) clear; echo; echo "  Switching off."; sync; sleep 1; systemctl poweroff; sleep 30;;
@@ -321,9 +329,10 @@ if ! find_stick; then
 
   UNBRICK
 
-  The computer started from the stick, but Unbrick's files were not found on it.
-  On a phone or another computer, copy ALL the files from the Unbrick download onto the stick again
-  (the folders EFI, unbrick and ScanAndFix must be at the top of the stick, not inside another folder).
+  The computer started, but Unbrick's files were not found on the stick.
+  On a phone or another computer, copy ALL the files from the Unbrick download
+  onto the stick again. The folders EFI, unbrick and ScanAndFix must be at the
+  top of the stick, not inside another folder.
 
 EOF
   STICK=/run/unbrick/none; mkdir -p "$STICK"

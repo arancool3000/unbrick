@@ -18,6 +18,7 @@ ACTION is one of:
 Undo: formatting and erasing cannot be undone. That is why it asks you to type the disk's name and size.
 """
 import os, re, sys, json, time, struct, shutil, hashlib, platform, plistlib, subprocess
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 
 OS = platform.system()
 HERE = os.path.dirname(os.path.abspath(__file__))

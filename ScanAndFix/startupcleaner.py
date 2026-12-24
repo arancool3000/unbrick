@@ -8,6 +8,7 @@ yours (Mac: the LaunchAgent file is moved to a "disabled" folder; Windows: the R
 "startupcleaner.py undo" puts every switched-off item back exactly as it was.
 """
 import re, glob, shutil
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 from slowpc import this_pc, PS_STARTUP
 
@@ -103,6 +104,8 @@ def undo_all():
             if t in ("mac-agent", "move"):
                 if os.path.exists(u["to"]): say(f"  {name} is already there again, so it was left alone"); continue
                 os.makedirs(os.path.dirname(u["to"]), exist_ok=True); shutil.move(u["from"], u["to"]); back = True
+                try: os.rmdir(os.path.dirname(u["from"]))   # Unbrick made this folder; it only goes when it's empty
+                except OSError: pass
                 if t == "mac-agent": run(as_user(["launchctl", "load", u["to"]]))
             elif t == "mac-login":
                 q = lambda x: x.replace("\\", "\\\\").replace('"', '\\"')
@@ -144,4 +147,5 @@ if __name__ == "__main__":
     elif fake: say(f"Summary: {fake[0]} is named like Apple's own, but Apple's don't start from here. Run Scam check to see what it is.")
     elif len(mine) > 12: say(f"Summary: {len(mine)} programs start with your account, which is a lot. Type the name of one you don't need and press Fix.")
     elif UNCHECKED: finish()
+    elif not mine: say("Summary: none of your own programs start with the computer, so there is nothing to switch off.")
     else: say(f"Summary: {things(len(mine)).replace('thing', 'program')} of yours start{'s' if len(mine) == 1 else ''} with the computer. That's a normal number. To switch one off, type its name and press Fix.")

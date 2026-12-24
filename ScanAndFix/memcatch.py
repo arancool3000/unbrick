@@ -203,10 +203,11 @@ def culprits(longest=3.0):
     def bad(p): return sum(k == "locked" or (k == "ruined" and lost(f)) for f, k in seen[p].items())
 
     try:
-        while (now := time.time()) < end:
+        while now < end:
             if fan is not None:
                 for ev in written(fan, 0.05): note(*ev)
             else: time.sleep(0.002)
+            now = time.time()
             if now >= look:
                 look = now + 0.1; busy = {p for p, w in start.items() if w is not None and (writes(p) or 0) - w > 10_000}
                 if end - now > 0.3 and any(bad(p) >= 3 for p in list(seen)): end = now + 0.3      # sure: only see who else is at it

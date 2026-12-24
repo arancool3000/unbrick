@@ -11,7 +11,7 @@ Two kinds of damage:
 """
 import os, re, struct
 
-from bf_common import REST, Outcome, Plain, Data, copy_range, duration, find_tool, run, write_atomic
+from bf_common import REST, Outcome, Plain, Fine, Data, copy_range, duration, find_tool, run, write_atomic
 
 CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"dinf", b"udta", b"mvex"}
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".lrv", ".3gp", ".mts")
@@ -96,7 +96,7 @@ def sample_table(stbl):
         return _sample_table(stbl)
     except (struct.error, KeyError, TypeError, IndexError, OverflowError):
         # counts that point past the end of their own table: the index is too damaged to trust
-        raise Plain("the video's index is too badly damaged to use")
+        raise Plain("its index is too badly damaged to use")
 
 
 def last_byte(stbl):
@@ -111,7 +111,7 @@ def last_byte(stbl):
         p = body(kids[b"stsc"]); m = struct.unpack(">I", p[4:8])[0]
         stsc = [struct.unpack(">II", p[8 + 12 * k:16 + 12 * k]) for k in range(m)]
     except (struct.error, KeyError, IndexError, OverflowError):
-        raise Plain("the video's index is too badly damaged to use")
+        raise Plain("its index is too badly damaged to use")
     s = 0; k = -1; end = 0
     for ci, off in enumerate(chunks):
         while k + 1 < len(stsc) and stsc[k + 1][0] - 1 <= ci:
@@ -128,10 +128,10 @@ def _sample_table(stbl):
     if b"stsz" in kids:
         p = body(kids[b"stsz"]); const, n = struct.unpack(">II", p[4:12])
         if n > MAX_SAMPLES:
-            raise Plain("the sound in this video is stored in more pieces than this repair can handle")
+            raise Plain("its sound is stored in more pieces than this repair can handle")
         sizes = [const] * n if const else list(struct.unpack(">%dI" % n, p[12:12 + 4 * n]))
     else:
-        raise Plain("this video uses a sample-size table that isn't supported")
+        raise Plain("its index is of a rare kind this repair doesn't know")
     if b"co64" in kids:
         p = body(kids[b"co64"]); n = struct.unpack(">I", p[4:8])[0]
         chunks = list(struct.unpack(">%dQ" % n, p[8:8 + 8 * n]))
@@ -323,6 +323,13 @@ def check(path):
     return []
 
 
+def check_file(path):
+    problems = check(path)
+    if not problems:         # reading every picture of a film would take as long as watching it
+        raise Fine("Only its length and index were checked, so play it to be sure.")
+    return problems
+
+
 # ---------------------------------------------------------------- finding a reference video
 
 def _picture_track(moov):
@@ -397,7 +404,7 @@ def trim(path, out, info):
             continue
         traks.append((b, stbl, sizes[:n], offsets[:n], descs[0] if descs else 1))
     if not traks:
-        raise Plain("none of the video's frames are in the file")
+        raise Plain("none of its picture or sound is in the file; only the index is")
     # layout: everything before and after the old moov stays; moov is rewritten in place of the old one
     tops = info["tops"]
     def build(delta):
@@ -703,11 +710,11 @@ def rebuild_no_index(path, ref, out, info):
         rmoov = next((bytes(r.mm[s:e]) for t, s, hl, e, c in rinfo_tops if t == b"moov" and c), None)
         rftyp = next((bytes(r.mm[s:e]) for t, s, hl, e, c in rinfo_tops if t == b"ftyp"), None)
     if rmoov is None:
-        raise Plain("the reference video has no index itself, so it can't be used")
+        raise Plain("the good video given has no index itself, so it can't be used")
     traks = [b for t, b in boxes(body(rmoov)) if t == b"trak"]
     vtrak = next((b for b in traks if handler(b) == b"vide"), None)
     if vtrak is None:
-        raise Plain("the reference video has no picture track")
+        raise Plain("the good video given has no picture")
     codec, nls = _codec(vtrak)
     if codec is None:
         raise Plain("this kind of video can only be rebuilt with the free program untrunc")
@@ -721,8 +728,7 @@ def rebuild_no_index(path, ref, out, info):
     with Data(path) as d:
         samples, skipped = walk_nals(d.mm, ms + mhl, info["size"], codec, nls, deadline=time.time() + 1800)
         if len(samples) < 2:
-            raise Plain("no video frames matching the reference video were found (is it from the same camera "
-                        "with the same settings?)")
+            raise Plain("the good video next to it doesn't match. Use one from the same camera with the same settings")
         ftyp = next((bytes(d.mm[s:e]) for t, s, hl, e, c in info["tops"] if t == b"ftyp"), None) or rftyp or b""
         data_start = ms + mhl
         data_len = info["size"] - data_start

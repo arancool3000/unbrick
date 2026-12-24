@@ -520,7 +520,7 @@ def repair_zip(path, out_folder, stem, ext):
         return (pdir, [f"no complete parts survived; the readable start of {len(parts)} part(s) was saved"]) if parts else (None, ["no complete parts survived"])
     seen = set(); out = unique_path(out_folder, f"{stem} (repaired){ext}")
     names = [e["name"] for e in good]
-    is_ooxml = any(n.startswith(("word/", "xl/", "ppt/")) for n in names)
+    is_ooxml = any(e["name"].startswith(("word/", "xl/", "ppt/")) for e in entries)
     with zipfile.ZipFile(out, "w") as z:
         if is_ooxml and "[Content_Types].xml" not in names:
             z.writestr("[Content_Types].xml", content_types(names), zipfile.ZIP_DEFLATED); seen.add("[Content_Types].xml")
@@ -530,7 +530,7 @@ def repair_zip(path, out_folder, stem, ext):
             zi = zipfile.ZipInfo(e["name"], e["date_time"])
             zi.compress_type = zipfile.ZIP_STORED if e["method"] == 0 else zipfile.ZIP_DEFLATED
             z.writestr(zi, e["data"])
-    notes = [f"{len(seen)} parts saved"]
+    notes = [many(len(seen), "part") + " saved"]
     if entries[-1].get("stopped"): notes.append("this file is too big to go through completely here, so parts near its end are NOT in the copy; use 'Repair broken files' for all of it")
     if parts: notes.append(f"the readable start of {len(parts)} cut-off part(s) saved in '{os.path.basename(pdir)}'")
     if bad: notes.append(f"{len(bad)} damaged or cut-off part(s) left out: " + ", ".join(bad[:6]) + ("..." if len(bad) > 6 else ""))
@@ -1737,6 +1737,7 @@ def earlier_versions(s, folders):
                 cmds.append(f"/sbin/mount_apfs -o ro,nobrowse -s {q(info)} {q(vol)} {q(mp)}")
             run(["osascript", "-e", f"do shell script {json.dumps('; '.join(cmds) + '; true', ensure_ascii=False)} with administrator privileges"], 300)
             opened = {k: mp for k, mp in opened.items() if os.path.ismount(mp)}; s.mounts += opened.values()
+            refused += len(tm) - len(opened)                 # also when the password box was closed
         elif tm: s.skipped("earlier versions of your files (needs administrator rights)")
     for label, kind, info in snaps:
         if s.time_left() < 0: break
@@ -1772,7 +1773,7 @@ def earlier_versions(s, folders):
             mp = mount_ro(s, snap, opts)
             if mp: roots.append((label, mp, base))
             else: refused += 1
-    if refused: s.skipped(many(refused, "earlier version") + " that wouldn't open" + (f" ({FDA})" if OS == "Darwin" else ""))
+    if refused: s.skipped(many(refused, "earlier version") + " that wouldn't open" + (f" ({FDA})" if OS == "Darwin" and not REFUSED else ""))
     seen = set(); left = len(roots)
     for label, root, base in roots:
         if s.time_left() < 0: s.skipped(f"the {left} oldest of {len(roots)} earlier versions (time ran out)"); break
@@ -2445,7 +2446,8 @@ def confidence(sc):
     return "very likely" if sc >= 0.9 else "likely" if sc >= 0.75 else "possible"
 
 def plain_name(c):
-    return os.path.basename(re.split(r"[\\/]$", c["original"] or c["file"])[0].replace("\\", "/")) if c.get("here") or c.get("inside") or "$R" in c["file"] else os.path.basename(c["file"])
+    p = (c["original"] or c["file"]) if c.get("here") or c.get("inside") or "$R" in c["file"] else c["file"]
+    return p.replace("\\", "/").rstrip("/").split("/")[-1]
 
 def where_is(s, c):
     """Where the person finds this one, in a few words."""
@@ -2546,8 +2548,8 @@ def save_folder(args, stick, theirs):
 def how_to_save(theirs, what):
     """The one next step when there is nowhere safe to save yet."""
     p = next(iter(places(theirs)), None)
-    return (f'{what}, make a new folder called "{SAVE}" on {p["name"]} ({human(p["free"])} free) and search again. Use a different drive if the file was on that one.' if p else
-            f'{what}, plug in a USB stick or external drive that the file was not on, make a new folder on it called "{SAVE}" and search again.')
+    return (f'{what}, make a new folder called "{SAVE}" on {p["name"]} ({human(p["free"])} free) and try again. Use a different drive if the file was on that one.' if p else
+            f'{what}, plug in a USB stick or external drive that the file was not on, make a new folder on it called "{SAVE}" and try again.')
 
 def cmd_places(args):
     ps = places(searched_drives(homes()))
@@ -2575,7 +2577,7 @@ def finish(s, theirs):
                                   f' and check it{", as part of it is damaged" if b.get("damaged") else ""}. It is in: {os.path.dirname(b["file"])}')
         bin_ = next((x for x in ("Trash", "Recycle Bin") if b["source"].startswith(x)), None)
         if bin_: return say(f'The best match, "{name}" ({sure}), is in the {bin_}. Open the {bin_}, find it there and put it back.')
-        return say(f'Found {many(saved, "copy", "copies")}, the best is "{name}" ({sure}). Nothing was saved yet, because saving on this drive could overwrite what you lost. ' + how_to_save(theirs, "To save them"))
+        return say(f'Found {many(saved, "copy", "copies")}{", the best is" if saved > 1 else ":"} "{name}" ({sure}). Nothing was saved yet, because saving on this drive could overwrite what you lost. ' + how_to_save(theirs, "To save them"))
     if s.found: return say(f"No whole file was found, only pieces of text with your words in them. Read them here: {s.found[0]['file']}")
     if s.redownload:
         r = max(s.redownload, key=lambda x: x[0]); return say(f'No copy was found, but you can download "{r[1]}" again from {r[2]}')
@@ -2590,7 +2592,7 @@ def cmd_search(args):
     except ValueError:
         say("That date wasn't understood. Use a form like 2026-11, 2026-11-15, 'last week' or '3 days ago'."); return 2
     if not want.anything():
-        say("Tell Deep Recovery what you lost: words from the file name (--name), the type (--type) or roughly when (--date)."); return 2
+        say("Type at least two letters of the file's name, so Deep Recovery knows what to look for. (Or give the kind of file with --type, or roughly when with --date.)"); return 2
     where = [os.path.abspath(w) for w in (args.where or []) if w]
     for w in where:
         if not os.path.isdir(w): say(f"The folder {w} wasn't found. Check the name and try again."); return 2

@@ -297,6 +297,11 @@ def _insert_raw(con, table, rows):
 def _sql_copy(work, out):
     """Copy what SQLite itself can read. Returns (schema rows, {table: rows copied}, {table: had errors})."""
     con = _connect(out)
+    try: return _sql_copy_into(con, work)
+    finally: con.close()          # Windows can't delete or replace a file that is still open
+
+
+def _sql_copy_into(con, work):
     con.execute("ATTACH DATABASE ? AS old", (work,))
     schema = con.execute("SELECT type, name, tbl_name, rootpage, sql FROM old.sqlite_master").fetchall()
     copied = {}; errors = {}
@@ -447,11 +452,12 @@ def repair(path, name_for, note=None):
         tabs = [k for k in counts if k != "lost_and_found"]
         msg = "Recovered %d row%s in %d table%s" % (total, "" if total == 1 else "s", len(tabs), "" if len(tabs) == 1 else "s")
         notes = []
-        if lost:
+        if lost and not total:
+            msg = "Recovered %d row%s, but which table they belong to was lost: they are together in one called lost_and_found" % (
+                lost, "" if lost == 1 else "s")
+        elif lost:
             notes.append("%d more row%s whose table couldn't be identified are in a table called lost_and_found"
                          % (lost, "" if lost == 1 else "s"))
-        if how == "sqlite3 .recover":
-            notes.append("rebuilt with SQLite's own recovery tool")
         frac = None
         if expected:
             frac = min(1.0, (total + lost) / float(expected))

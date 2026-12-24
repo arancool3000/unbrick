@@ -52,6 +52,9 @@ sha_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | awk '{print $1}'
   else shasum -a 256 < "$1" | awk '{print $1}'; fi
 }
+sums_of() {   # sums_of FOLDER < names: "fingerprint  name" for each file, in one go (one program per file is slow on a Mac)
+  (cd "$1" 2>/dev/null && tr '\n' '\0' | if command -v sha256sum >/dev/null 2>&1; then xargs -0 sha256sum; else xargs -0 shasum -a 256; fi | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /')
+}
 with_timeout() {   # with_timeout SECONDS command...   (exit 124 or 142 when it ran out of time)
   local s="$1"; shift
   if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
@@ -107,19 +110,23 @@ list_scope() {   # every file in the parts of the stick that auto-start runs
 
 # ---------- staging: copy, check, run from a folder only root can write ----------
 stage_files() {   # stage_files STICK STAGE -> 0 ok, 1 not the trusted stick, 2 couldn't read
-  local line h rel src dst got n=0
+  local line rel src dst n=0
   while IFS= read -r line; do
-    h=${line%%  *}; rel=${line#*  }
+    rel=${line#*  }
     safe_rel "$rel" || return 1
     src="$1/$rel"; dst="$2/$rel"
     if [ ! -f "$src" ] || [ -L "$src" ]; then log "not run: the stick is missing a trusted file ($rel)"; return 1; fi
     mkdir -p "${dst%/*}" || return 2
     cat "$src" > "$dst" 2>/dev/null || { log "not run: a file on the stick couldn't be read ($rel)"; return 2; }
     chmod 755 "$dst"
-    got=$(sha_of "$dst")
-    if [ "$got" != "$h" ]; then log "not run: a file on the stick differs from the trusted copy ($rel)"; return 1; fi
     n=$((n+1))
   done < "$TRUSTED"
+  # the copies are checked, not the stick's own files, and every trusted line has to come back exactly as it was recorded
+  while IFS= read -r line; do printf '%s\n' "${line#*  }"; done < "$TRUSTED" | sums_of "$2" > "$2/.sums"
+  line=$(awk 'NR == FNR { got[$0] = 1; next } !($0 in got) { print; exit }' "$2/.sums" "$TRUSTED") || { log "not run: the stick's files couldn't be checked"; return 1; }
+  rel=${line#*  }
+  if [ ! -s "$2/.sums" ] || [ -n "$line" ]; then log "not run: a file on the stick differs from the trusted copy ($rel)"; return 1; fi
+  rm -f "$2/.sums"
   [ "$n" -gt 0 ] && [ -f "$2/$SCAN" ] || { log "not run: no trusted repair script"; return 1; }
   log "checked $n files against the trusted fingerprints: all match"
   return 0
@@ -198,7 +205,7 @@ process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the comman
   CUR_STAGE=$(mktemp -d "$VAR/stage.XXXXXX") || { log "couldn't make a working folder"; return 0; }
   stage_files "$mnt" "$CUR_STAGE"; rc=$?
   if [ $rc = 1 ]; then cleanup_stage
-    notify "This Unbrick stick isn't the one auto-start was set up with, so nothing was run. To trust it, run autostart-install from this stick."
+    notify "This Unbrick stick isn't the one auto-start was set up with, so nothing was run. If it's yours and you updated it, open Unbrick from it and turn on 'Start when plugged in' again."
     return 0; fi
   if [ $rc != 0 ]; then cleanup_stage; notify "Unbrick couldn't read the stick. Unplug it and plug it in again."; return 0; fi
   link_overlay "$mnt" "$CUR_STAGE" ""
@@ -227,7 +234,8 @@ process_stick() {   # process_stick MOUNTPOINT [remount-command...]  (the comman
   notify "Unbrick is checking and repairing this computer. Leave the stick plugged in; you'll get a message when it's done."
   log "repair started"
   (cd "$CUR_STAGE" || exit 1
-   export MODE=auto PYTHONDONTWRITEBYTECODE=1; [ -n "$home" ] && export HOME="$home"
+   export MODE=auto PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1;   # runs as administrator with the person's HOME: nothing from their own Python folder may load
+   [ -n "$home" ] && export HOME="$home"
    with_timeout 14400 bash "$CUR_STAGE/$SCAN" </dev/null >/dev/null 2>&1); rc=$?
   # the scan's last report line names the folder it ran from, which is unique to this run
   if grep -l -F "Done. Report saved to $CUR_STAGE/" "$mnt"/Reports/*.txt >/dev/null 2>&1; then done_ok=1; log "repair finished: report complete"
@@ -289,6 +297,8 @@ run_mac() {
     for v in /Volumes/*; do
       [ -f "$v/System files/MANIFEST.sha256" ] && v="$v/System files"
       [ -d "$v" ] && [ ! -L "$v" ] && [ -f "$v/MANIFEST.sha256" ] || continue
+      dev=$(df -P "$v" 2>/dev/null | awk 'NR == 2 { print $1 }')      # done already: don't ask about it again every five seconds
+      [ -n "$dev" ] && case "$NL$handled" in *"$NL$dev$NL"*) continue;; esac
       info=$(diskutil info "$(mount_of "$v")" 2>/dev/null) || continue
       name=$(printf '%s\n' "$info" | sed -n 's/^ *Volume Name: *//p' | head -1)
       [ "$(lower "$name")" = "$LABEL" ] || continue
@@ -346,15 +356,18 @@ do_install() {
   fi
   if [ "$(lower "$(stick_label "$stick")")" != "$LABEL" ]; then   # it could never start, so don't pretend to set it up
     say "Auto-start wasn't turned on. This stick has to be named Unbrick first: rename it (on a Mac, click its name in Finder and press Return), then try again."; exit 1; fi
-  fs_ok "$stick" ||
-    say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh."
+  if ! fs_ok "$stick"; then
+    say "Auto-start wasn't turned on. It only works from a stick formatted as FAT32 or exFAT, and this one isn't: make a fresh Unbrick stick, then try again."; exit 1; fi
+  say "Checking this stick's files. This can take a minute."
   tmp=$(mktemp -d) || { say "Couldn't make a temporary folder. Free some disk space and try again."; exit 1; }
   normalize_manifest "$stick/MANIFEST.sha256" > "$tmp/manifest"
   list_scope "$stick" > "$tmp/files"
   : > "$tmp/trusted"
+  sums_of "$stick" < "$tmp/files" > "$tmp/sums"
   while IFS= read -r rel; do
     safe_rel "$rel" && [ -f "$stick/$rel" ] || continue
-    h=$(sha_of "$stick/$rel")
+    h=$(F="$rel" awk 'substr($0, 67) == ENVIRON["F"] { print substr($0, 1, 64); exit }' "$tmp/sums")
+    [ -n "$h" ] || h=$(sha_of "$stick/$rel")       # an odd name
     [ ${#h} = 64 ] || { bad=$((bad+1)); continue; }
     m=$(manifest_hash "$tmp/manifest" "$rel")
     [ -n "$m" ] && [ "$m" != "$h" ] && { bad=$((bad+1)); [ $bad -le 3 ] && differ="$differ${differ:+, }${rel##*/}"; }

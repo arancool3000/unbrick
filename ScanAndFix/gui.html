@@ -47,7 +47,7 @@ svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 #fly{position:fixed;inset:0;pointer-events:none;z-index:15}
 .ev,.say{animation:in .25s ease both}@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .ev{color:var(--ink3);font-size:13.5px;padding:2px 0;overflow-wrap:anywhere}.ev b{color:var(--ink2);font-weight:500}
-.popx{position:fixed;z-index:60;width:260px;background:#fff;color:#222;border:1px solid #d33;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:13px system-ui;overflow:hidden}.popx b.t{display:block;background:#d33;color:#fff;padding:6px 10px;font-size:12px}.popx p{margin:0;padding:10px}
+.gonepops{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 6px}.gonepops span{font-size:12px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:3px 10px;animation:drop .9s ease-in both}@keyframes drop{to{transform:translateY(70px) rotate(8deg);opacity:0}}
 .kickstage{position:fixed;inset:0;pointer-events:none;z-index:70;overflow:hidden}
 .kwifi{position:absolute;right:90px;top:70px;width:64px;height:64px;transition:none}
 .kstash{position:absolute;left:-90px;top:52px;width:84px;height:96px}
@@ -142,7 +142,7 @@ h1 .tag{margin-left:8px}
  .rb{flex-direction:column;gap:3px;padding:6px 2px;text-align:center;font-size:10.5px;line-height:1.2}
  .bar,.side,.detail{grid-column:2}.bar.left{border-right:0}.bar.right{display:none}.side{border-right:0;border-bottom:1px solid var(--line);max-height:52vh}
  .app.fresh{grid-template-rows:44px minmax(0,1fr)}.app.fresh .side,.app.fresh .bar.left{display:none}.app.fresh .bar.right{display:flex}
- .stashy .head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:center}.stashy #stash{width:78px;height:92px;margin:0}.detail{padding:22px 20px}}
+ .stashy .head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:start}.stashy #stash{width:78px;height:92px;margin:0}.detail{padding:22px 20px}}
 @media (max-width:560px){dl{grid-template-columns:128px 1fr}.step .body{margin-left:0}.detail{padding:18px 14px}.tool .h b{flex:1 0 100%}.tbody,.overlay{padding-left:7vw;padding-right:7vw}#tour{padding:0}.overlay .row{flex-wrap:wrap}}
 @media (max-height:640px){.stashy #stash{width:70px;height:82px;margin:0}.stashy .head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;align-items:center}.tbody{justify-content:flex-start;padding-top:56px;overflow:auto}.tbody .em{font-size:40px;margin-bottom:8px}.tstage{height:150px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
@@ -248,7 +248,7 @@ h1 .tag{margin-left:8px}
       <div class="tool"><div class="h"><b>Check only</b><button class="pill" onclick="go('scan')">Run</button></div><p>Finds problems and tells you about them. Changes nothing.</p></div>
       <div class="tool" data-need="live"><div class="h"><b>Live protection</b><button class="pill dark" onclick="go('live')">Start</button></div><p>Watches this computer while Unbrick is open. If a program starts scrambling your files, it freezes that program and, if the attack is serious, cuts the internet. On Linux and Pi it also fixes damaged system files and crashing services.</p></div>
       <div class="tool nix-only" data-need="guardian_unix"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian-unix',{what:'status'})">Status</button><button class="pill" onclick="go('guardian-unix',{what:'uninstall'})">Remove</button><button class="pill dark" onclick="go('guardian-unix',{what:'install'})">Install</button></div><p>Stays on this computer after the stick is unplugged and keeps watch for damage and ransomware. Remove takes it off again.</p></div>
-      <div class="tool win-only"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian')">Install</button></div><p>Stays on this PC after the stick is unplugged and keeps watch for ransomware. Also tightens Microsoft Defender and keeps sample files on the stick that can help unlock files later.</p></div>
+      <div class="tool win-only"><div class="h"><b>Guardian</b><button class="pill" onclick="go('guardian',{what:'status'})">Status</button><button class="pill" onclick="go('guardian',{what:'reconnect'})">Network back on</button><button class="pill" onclick="go('guardian',{what:'uninstall'})">Remove</button><button class="pill dark" onclick="go('guardian',{what:'install'})">Install</button></div><p>Stays on this PC after the stick is unplugged and keeps watch for ransomware. Also tightens Microsoft Defender and keeps sample files on the stick that can help unlock files later. An alarm cuts the network: once the PC is clean, Network back on switches it on again.</p></div>
     </div>
 
     <div class="page view hide" data-v="ransom" data-t="Ransomware">
@@ -359,7 +359,7 @@ h1 .tag{margin-left:8px}
       <div class="tool" data-need="live"><div class="h"><b>Live protection at startup</b><button class="sw" id="swlive" role="switch" aria-checked="false" aria-label="Live protection at startup" onclick="toggleLive()"><i></i></button></div>
         <p>Starts watching this computer and fixing damage as soon as Unbrick opens, right after the automatic repair.</p></div>
       <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Desktop animations</b><button class="sw" id="swscenes" role="switch" aria-checked="true" aria-label="Desktop animations" onclick="saveSetting('desktop_animations',!SET.desktop_animations)"><i></i></button></div>
-        <p>Stash also plays the good moments on your real desktop: recovered files rebuilding, unlocked names unscrambling, fake pop-ups falling away. Only pictures; nothing is changed.</p></div>
+        <p>Stash also plays the good moments on your real desktop: recovered files rebuilding and unlocked names unscrambling. Only pictures; nothing is changed.</p></div>
       <div class="tool mac-only" data-need="scenes" data-why="Mac only"><div class="h"><b>Test the animations</b></div>
         <p>Play any of Stash's desktop scenes now, without anything having to go wrong first.</p><div id="scenetests" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div></div>
       <h2>This stick</h2>
@@ -397,7 +397,8 @@ let moodNow='wave';
 function mood(m){ moodNow=m; try{ if(window.Stash) window.Stash.mood(m); }catch(e){} }
 function stashTo(sel){ const box=q(sel); if(!window.Stash||!box) return; document.body.classList.add('stashy'); const none=()=>document.body.classList.remove('stashy');
   try{ Promise.resolve(window.Stash.mount(box)).then(ok=>{ if(ok===false) none(); },none); window.Stash.mood(moodNow); }catch(e){ none(); } }
-function stashIn(){ stashTo(q('#tour').classList.contains('hide')||!q('#tsw')?'#stash':'#tsw'); setTimeout(()=>{ if(moodNow==='wave') mood('idle'); },3000); }
+function stashIn(){ stashTo(q('#tour').classList.contains('hide')||!q('#tsw')?'#stash':'#tsw'); setTimeout(()=>{ if(moodNow==='wave') mood('idle'); },3000);
+  if(window.Stash&&q('#side').classList.contains('idle')){ q('#voice').textContent='Hello, I\'m Stash.'; q('#next').textContent='Start a check or a repair and I\'ll show you every step here.'; } }
 // a window on top: what is behind it can't be reached by keyboard or screen reader
 function covers(){ const up=!q('#sure').classList.contains('hide'), o=[...document.querySelectorAll('.overlay')]; o.forEach(x=>x.inert=up); q('.app').inert=up||o.some(x=>!x.classList.contains('hide')); }
 function over(id,on){ q(id).classList.toggle('hide',!on); covers(); }
@@ -512,13 +513,15 @@ async function endTour(run, apply){ stashTo('#stash'); if(moodNow==='wave') mood
   if(apply){ await api('/settings',{auto_repair:TS.auto_repair, live_at_startup:TS.live, desktop_animations:TS.scenes}); if(TS.plug) await go('autostart',{what:'install'}); }
   await saveSetting('toured',true); if(apply&&TS.live&&CAN.live&&run==='auto') pendingLive=true; if(run){ while(running) await new Promise(k=>setTimeout(k,300)); go(run); } }   // the set-up finishes first, never cut off halfway
 const ASK={auto:'Repair',scan:'Check only',recover:'Recover deleted files',protect:'Protect this folder',heal:'Heal this folder',
-  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Watch this computer and fix things as they happen',
+  activerepair:'ActiveRepair',migrate:'Move this system to the USB drive',guardian:'Install Guardian',autostart:'Start when plugged in',ransomware:'Check for ransomware',decrypt:'Try to unlock these files',disks:'List drives',live:'Live protection',
   drivetools:'Drive tools','guardian-unix':'Guardian',servermode:'Server mode',selfcheck:'Check the stick',privacy:'Show Unbrick\'s connections'};
 const START={auto:'Starting the repair.',scan:'Checking this computer. Nothing will be changed.',live:'Watching this computer. Leave Unbrick open.'};
 const ASK_SUB={drivetools:{info:'About this drive',health:'Check this drive\'s health',speed:'Test this drive\'s speed',inspect:'Look inside this drive',capacity:'Test this drive\'s real size',fixunreadable:'Fix this unreadable drive',wipe:'Wipe this drive'},
   'guardian-unix':{install:'Install Guardian',uninstall:'Remove Guardian',status:'Is Guardian running?'},servermode:{on:'Turn server mode on',off:'Turn server mode off',status:'Is server mode on?'},
+  guardian:{install:'Install Guardian',uninstall:'Remove Guardian',status:'What has been frozen or cut off?',reconnect:'Network back on','network-on':'Network back on'},
   selfcheck:{verify:'Check the stick is complete',update:'Update the stick'},activerepair:{on:'Turn ActiveRepair on',off:'Turn ActiveRepair off',status:'Is ActiveRepair on?'}};
 const INFO=['disks','tool','activerepair','decrypt','migrate','recover','protect','heal','drivetools','servermode','guardian-unix','selfcheck','autostart','privacy'];   // their output IS the answer
+const isInfo=(a,x)=>INFO.includes(a)||(a==='guardian'&&x.what!=='install'); let curInfo=false;
 let job=null, es=null, cur=null, t0=0, tally={fixed:0,found:0,warn:0}, raw=[], running=false, stoppedByUser=false, failMsg='', lookMsg='', lookState='', errs=0, seen=new Map(), more={}, steps=0, popped=false,
   skipped=[], undecided=[], phase='', verified=false, cameBack=false, livePre=null, stepT=null;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -526,10 +529,10 @@ const atEnd=()=>{ const s=q('#side'); return s.scrollHeight-s.scrollTop-s.client
 function put(node){ const go=atEnd(); q('#feed').append(node); if(go) q('#side').scrollTop=1e9; return node; }
 function ev(html,cls=''){ const d=el('div','ev '+cls); d.innerHTML=html; return put(d); }
 function closeStep(){ clearInterval(stepT); if(cur){ const s=Math.round((Date.now()-cur.t)/1000); cur.el.classList.remove('now'); cur.el.innerHTML=`<b>${esc(cur.verb)}</b>${s>9?' '+howLong(s):''}`+(cur.note?' · '+cur.note:''); cur=null; } }
-function openStep(verb,n,of){ closeStep(); if(++steps>100) return;
-  const e=INFO.includes(curAct)?el('div'):ev(`<b>${esc(verb)}</b><span></span>`,'now'), t=Date.now();      // a tool's own lines already show its steps
+function openStep(verb,n,of){ if(cur&&cur.beat) q('#next').textContent=''; closeStep(); if(++steps>100) return;
+  const e=curInfo?el('div'):ev(`<b>${esc(verb)}</b><span></span>`,'now'), t=Date.now();      // a tool's own lines already show its steps
   cur={verb,t,note:'',el:e};
-  stepT=setInterval(()=>{ const s=Math.round((Date.now()-t)/1000); if(s>9&&e.lastChild) e.lastChild.textContent=' '+howLong(s)+' so far'; },1000);      // a slow step must not look stuck
+  stepT=setInterval(()=>{ const s=Math.round((Date.now()-t)/1000); if(s>9&&e.lastChild) e.lastChild.textContent=' '+howLong(s)+' so far';  },1000);      // a slow step must not look stuck
   if(of>1&&curAct!=='live'){ q('#fstate').textContent=`Step ${n} of ${of}`; progress((n-1)/of); hear(`Step ${n} of ${of}: ${verb}`); } }
 function progress(k){ const p=q('#prog'); p.classList.toggle('hide',k==null); if(k!=null){ q('#prog i').style.width=Math.max(2,k*100)+'%'; p.setAttribute('aria-valuenow',Math.round(k*100)); } }
 function say(text,bad){ put(el('p','say'+(bad?' bad':''),text)); }
@@ -549,8 +552,8 @@ async function go1(action,extra,once){
   await endGuide(); if(es){ es.close(); es=null; } running=false; q('#stopbtn').classList.add('hide');
   const typed=!!once; let r=await api('/run',{action,...extra,...once}); once=null;      // a typed key is sent this one time and then forgotten
   if(r&&r.busy&&!typed&&await SWAP()){ const x=await api('/stop',{job:r.busy}); r=x&&x.stopped?await api('/run',{action,...extra}):{error:SLOWSTOP}; }   // started before this page was reloaded
-  curAct=action; startFeed(action,extra);
-  if(!r||r.error||!r.job){ q('#side').classList.add('done'); answer({h:'That didn\'t start.',p:(r&&r.error)||'Try again.'}); mood('worried'); q('#fstate').textContent='Not started'; return false; }
+  curAct=action; curInfo=isInfo(action,extra); startFeed(action,extra);
+  if(!r||r.error||!r.job){ q('#side').classList.add('done'); answer({h:'That didn\'t start.',p:(r&&r.error)||'Try again.'}); if(typed&&!/can't take/.test(r&&r.error||'')) keyBox('unlock',false); mood('worried'); q('#fstate').textContent='Not started'; return false; }
   job=r.job; running=true; stoppedByUser=false; failMsg=lookMsg=''; errs=0;
   q('#fstate').textContent=action==='live'?'Watching':'Working'; q('#stopbtn').disabled=false; q('#stopbtn').classList.remove('hide'); mood('working');
   es=new EventSource('/stream?t='+T+'&job='+job);
@@ -563,7 +566,7 @@ async function go1(action,extra,once){
 }
 function finish(action,extra,rc){
   es.close(); running=false; closeStep(); progress(null); q('#stopbtn').classList.add('hide');
-  const secs=Math.round((Date.now()-t0)/1000), stopped=stoppedByUser, silent=!raw.some(l=>l.trim()), ok=rc==='0'&&!stopped&&!silent, live=action==='live', info=INFO.includes(action);
+  const secs=Math.round((Date.now()-t0)/1000), stopped=stoppedByUser, silent=!raw.some(l=>l.trim()), ok=rc==='0'&&!stopped&&!silent, live=action==='live', info=isInfo(action,extra);
   if(failMsg) raw=raw.filter(l=>l.trim()!==failMsg);   // said once, at the top, not twice
   q('#fstate').textContent=ok?'Done':(stopped?'Stopped':(lookMsg&&!failMsg?lookState:(rc==='0'?'No result':'Didn\'t finish')));
   const keyed=action==='tool'&&extra.id==='encryption', again=()=>go(action,keyed?{id:'encryption',what:'check'}:extra), trouble=(failMsg||lookMsg||(silent?"It ended without reporting anything, so Unbrick can't say what it found or whether it worked. Try again.":'It stopped before finishing. The lines above show how far it got. Try again.')).replace(/\babove\b/g,'below');
@@ -576,15 +579,24 @@ function finish(action,extra,rc){
       :{h:lookMsg&&!failMsg?(lookState==='Couldn\'t check'?'Unbrick couldn\'t check this.':'This needs you.'):silent?'No result.':'It didn\'t finish.',p:trouble,btns:[!(lookMsg&&!failMsg)&&['Try again',again]]};
     q('#feed').prepend(...allowBoxes(raw)); if(keyed&&!stopped) keyBox(extra.what,ok);
     mood(stopped?'idle':ok?(extra.what==='check'||extra.what==='status'?'idle':'happy'):'worried'); }
-  else if(live){ a={h:'This computer is no longer being watched.',p:stopped?'':trouble,btns:[['Watch again',again]]}; mood(stopped?'idle':'worried'); }
+  else if(live){ a={h:'This computer is no longer being watched.',p:stopped?'':failMsg||lookMsg?trouble:'The watching ended by itself.',btns:[['Watch again',again]]}; mood(stopped?'idle':'worried'); }
   else a=sumUp(action,{ok,stopped,silent,trouble,again,secs});
   q('#side').classList.add('done'); answer(a); q('#side').scrollTop=0;
   if(!info){ const d=el('details'); d.append(el('summary',null,'Full log'),el('pre',null,raw.join('\n').trim())); if(raw.length) q('#feed').append(d); }
   loadFacts(); loadReports();
   if(action==='recover') showRecovered(raw);
-  if(action==='servermode' && extra.what!=='status' && !ok) saveSetting('server_mode', extra.what!=='on');   // it didn't switch: show it as it is
+  if(action==='guardian'&&extra.what==='reconnect'&&!extra.answer&&!stopped) afterAlarm();
+  if(action==='servermode' && ['on','off'].includes(extra.what) && !ok) saveSetting('server_mode', extra.what!=='on');   // it didn't switch: show it as it is
+  if(action==='servermode' && extra.what==='on' && ok && /(?:servermode\.sh|unbrick\-servermode) confirm/.test(raw.join('\n'))) keepServer();
   if(action==='auto' && pendingLive){ pendingLive=false; liveSoon(); }
 }
+async function keepServer(){
+  if(await sure('Can you still reach this computer?','If you use it over the network, check from another device now. The remote login and firewall changes undo themselves in 2 minutes unless you keep them.','Keep the changes','Let them undo')) go('servermode',{what:'confirm'});
+}
+async function afterAlarm(){
+  if(raw.some(l=>/did not cut the network/.test(l))) q('#btns').append(Object.assign(el('button','pill','Turn on what Live protection cut'),{onclick:()=>go('guardian',{what:'network-on'})}));
+  const i=raw.findIndex(l=>/Still frozen since the alarm/.test(l)); if(i<0) return; const who=[]; for(const l of raw.slice(i+1)){ if(!/^\s{4,}\S/.test(l)) break; who.push(l.trim()); }
+  if(who.length&&await sure(who.length>1?'Let these programs run again?':'Let this program run again?',who.join('\n')+'\n\nThe alarm froze it because it looked like ransomware. Only say yes if you know it and trust it.','Let it run','Keep it frozen')) go('guardian',{what:'reconnect',answer:'yes'}); }
 function toolButton(id,label){ const c=q('#morelist [data-id="'+id+'"]'); return c&&[...c.querySelectorAll('button')].find(b=>b.textContent===label); }
 // a tool said Unbrick needs a permission: Stash can stand beside Settings and point at it. The written steps stay where they are.
 const ON=/\b(allow|(turn|switch)( \w+)? on)\b/i, OURS=/\b(Unbrick|Guardian|auto-start|Stash)\b/;
@@ -613,8 +625,12 @@ function keyBox(what,ok){ if(CAN.disk_unlock===false) return;
   go2.onclick=()=>{ if(!inp.value.trim()){ inp.focus(); return; } const once={secret:inp.value}, dev=pick.value; inp.value=''; inp.type='password'; box.remove(); go('tool',{id:'encryption',what:'unlock',name:dev},once); };
   inp.onkeydown=e=>{ if(e.key==='Enter') go2.click(); };
   row.append(go2,see); if(lockedDisks.length>1) lab.append(pick); box.append(lab,inp,row,el('p','note','Unbrick uses it once and doesn\'t save it.')); q('#feed').prepend(box); }
-// a tool's own closing sentence is the answer: the first sentence big, the rest under it
-function lastWord(lines){ const l=lines.map(x=>x.trim()).filter(Boolean); let s=l[l.length-1]||'', p='';
+// a tool's own closing line is the answer: what it found big, what to do under it. Most say so: "Result: ... Next: ..."
+function closing(lines){ const l=lines.map(x=>x.trim()).filter(Boolean); let i=l.length-1; while(i>=0&&!/^(Result|Summary):/i.test(l[i])) i--; if(i<0) return {h:'',p:''};
+  const s=(l[i]+' '+l.slice(i+1).filter(x=>/^Next:/.test(x)).join(' ')).replace(/^\w+:\s*/,'').trim(), cap=x=>x.charAt(0).toUpperCase()+x.slice(1), k=s.search(/\b(Do this( first| next)?|Next): /), first=k>=0?s.slice(0,k).trim():s, rest=k>=0?s.slice(k):'';
+  const m=first.match(/^(.{4,140}?[.?]) +(["'A-Z0-9].*)$/); return {h:cap(m?m[1]:first),p:((m?m[2]+' ':'')+rest).trim()}; }
+function lastWord(lines){ const c=closing(lines); if(c.h) return c;
+  const l=lines.map(x=>x.trim()).filter(Boolean); let s=l[l.length-1]||'', p='';
   if(/^(best )?next( step)?:/i.test(s)&&l.length>1){ p=s; s=l[l.length-2]; }
   if(s.length>320||!/^["'A-Z0-9].*[.?]["')]?$/.test(s)||/^(full )?(report|log|saved)\b/i.test(s)) return {h:'',p:''};
   const m=s.match(/^(.{12,140}?[.?]) +(["'A-Z].*)$/); return m?{h:m[1],p:(m[2]+' '+p).trim()}:{h:s,p}; }
@@ -635,17 +651,18 @@ function sumUp(action,{ok,stopped,silent,trouble,again,secs}){
   list(scan?'Found':'Needs you',left); list('Left alone, because only you can decide',undecided,'wa'); list('Fixed',done); list('Found, and no longer there at the second check',past,'ok'); list('Couldn\'t be checked',skipped,'un');
   if(rows.length){ const d=el('details'), n=rows.filter(r=>r.querySelector('b')).length; d.open=!ok; d.append(el('summary',null,n?`Every step (${n})`:'Every step')); rows.forEach(r=>d.append(r)); top.append(d); }
   top.insertBefore(allowBoxes(raw).reduce((f,b)=>(f.append(b),f),document.createDocumentFragment()),top.querySelector('details')); feed.prepend(top);
-  const unsure=skipped.length?` ${plural(skipped.length,'thing','things')} couldn't be checked, listed below.`:'', step=NEXT.find(n=>left.length&&n[0].test(left[0].txt)), need=left.length+undecided.length;
+  const said=closing(raw), calm=/nothing wrong|no problems|all good/i.test(said.h), own=said.h&&!(calm&&left.length)?said:{h:'',p:''};      // its own words, unless they are rosier than what it listed
+  const unsure=skipped.length&&!/not checked/i.test(own.h+own.p)?` ${plural(skipped.length,'thing','things')} couldn't be checked, listed below.`:'', step=NEXT.find(n=>left.length&&n[0].test(left[0].txt)), need=left.length+undecided.length;
   mood(stopped?'idle':ok&&!need?'happy':'worried');
   if(stopped) return {h:'Stopped before finishing.',p:fixed?`${plural(fixed,'thing was','things were')} fixed before it stopped.`:'',btns:[['Start again',again]]};
   if(!ok) return {h:silent?'No result.':scan?'The check didn\'t finish, so I can\'t say how this computer is doing.':'It didn\'t finish.',p:trouble,btns:[step&&step[0]===DYING?[step[2],step[3]]:null,['Try again',again]]};
-  if(scan){ if(!left.length) return {h:'I didn\'t find anything wrong.',p:'Nothing was changed.'+unsure+took};
-    const h='I found '+[bad&&plural(bad,'problem','problems'),look&&plural(look,'thing','things')+' worth a look'].filter(Boolean).join(' and ')+'.', repair=['Repair',()=>go('auto')];
-    return step&&(step[0]===DYING||left.every(x=>NEXT.some(n=>n[0].test(x.txt))))?{h,p:step[1]+unsure,btns:[[step[2],step[3]],step[0]!==DYING&&repair]}      // nothing here a repair could mend by itself
-      :{h,p:'Nothing was changed. Best next step: Repair. It fixes what is safe to fix and tells you what is left.'+unsure,btns:[repair]}; }
+  if(scan){ if(!left.length) return {h:'I didn\'t find anything wrong.',p:'Nothing was changed.'+unsure+took,...(own.h?{h:own.h,p:((own.p||'Nothing was changed.')+unsure+took).trim()}:{})};
+    const h=own.h||'I found '+[bad&&plural(bad,'problem','problems'),look&&plural(look,'thing','things')+' worth a look'].filter(Boolean).join(' and ')+'.', todo=own.p&&!(step&&step[0]===DYING)?own.p:'', repair=['Repair',()=>go('auto')];
+    return step&&(step[0]===DYING||left.every(x=>NEXT.some(n=>n[0].test(x.txt))))?{h,p:(todo||step[1])+unsure,btns:[[step[2],step[3]],step[0]!==DYING&&repair]}      // nothing here a repair could mend by itself
+      :{h,p:(todo||'Nothing was changed. Best next step: Repair. It fixes what is safe to fix and tells you what is left.')+unsure,btns:[repair]}; }
   if(action!=='auto'){ const s=lastWord(raw); return need?{h:plural(need,'thing needs you.','things need you.'),p:step?step[1]:'Start with the first one below.',btns:[step&&[step[2],step[3]]]}:{h:s.h||'Finished.',p:s.p+unsure}; }
   const restart=RESCUE&&['Restart',()=>power('reboot')], h=(fixed?`Fixed ${plural(fixed,'thing','things')}.`:'')+(need?` ${fixed?need+' still need'+(need===1?'s':''):plural(need,'thing needs','things need')} you.`:'');
-  if(need) return {h:h.trim(),p:(cameBack?'Some of it came back, so this is as far as it is safe to go by itself. ':'')+(step?step[1]:'Start with the first one below.')+unsure,btns:[step&&[step[2],step[3]],restart]};
+  if(need) return {h:h.trim(),p:(cameBack?'Some of it came back, so this is as far as it is safe to go by itself. ':'')+(own.p&&!(step&&step[0]===DYING)?own.p:step?step[1]:'Start with the first one below.')+unsure,btns:[step&&[step[2],step[3]],restart]};
   return {h:fixed?h:'I didn\'t find anything that needs repair.',p:((fixed&&verified?'I checked again afterwards and found nothing more to fix.':'')+(RESCUE?' Take the stick out and restart to see if the computer starts.':'')+unsure+took).trim(),btns:[restart]};
 }
 // Live protection starts by itself after the repair; what the repair found stays readable underneath
@@ -653,8 +670,10 @@ function liveSoon(){ setTimeout(async()=>{ if(running) return; const h=q('#voice
   if(await go('live')){ const d=el('details'); d.open=true; d.append(el('summary',null,'The repair before this: '+h),el('p','say',p),...old); q('#feed').prepend(d); } },1500); }
 function line(t){
   const s=t.trim(); if(narrate(s)) return; raw.push(t); if(raw.length>200000) raw.splice(0,50000,'(the start of this very long log was left out)'); let m;
-  if(INFO.includes(curAct)&&(livePre||s)){ const end=atEnd(); if(!livePre) livePre=put(el('pre','out')); livePre.textContent=raw.slice(-300).join('\n'); if(end) q('#side').scrollTop=1e9; }      // their output is the answer, so it shows as it comes
+  if(curInfo&&(livePre||s)){ const end=atEnd(); if(!livePre) livePre=put(el('pre','out')); livePre.textContent=raw.slice(-300).join('\n'); if(end) q('#side').scrollTop=1e9; }      // their output is the answer, so it shows as it comes
   if((m=s.match(/^\[(\d+)\/(\d+)\]\s*(.*)$/))||(m=s.match(/^\[(extra|guardian|ransomware|pop-ups)\]()\s*(.*)$/))){ openStep(m[3],+m[1],+m[2]); return; }
+  if(/^still (scanning|checking|looking|working)\b/i.test(s)){ if(cur) cur.beat=s; if(curAct!=='live') q('#next').textContent=s.charAt(0).toUpperCase()+s.slice(1).replace(/[.,]*$/,'.'); return; }      // a long scan that says it is alive
+  if(/^(Result|Summary|Next):/i.test(s)) return;      // the closing line: finish() puts it at the top
   const add=(cls,txt,k)=>{ const plain=txt.replace(/^\d\d:\d\d:\d\d /,''), key=k+plain, live=curAct==='live';
     if(live) txt=esc(txt);
     else { const old=seen.get(key); if(old){ if(phase==='verify') old.again=true; return; }         // the check after a repair repeats the same lines
@@ -663,25 +682,23 @@ function line(t){
     ev(`<span class="${cls}">${txt}</span>`);
     if(live){ const old=q('#feed').querySelectorAll(':scope > .ev'); if(old.length>200) old[0].remove(); } };
   const guard=curAct==='live'||curAct==='auto';
-  if(guard&&!popped){ if(/locked in quarantine|quarantined/i.test(s)&&!/\b(not|no|nothing|never) /i.test(s)) popped=popDrop(2)||true;
-    else if((m=s.match(/(\d+) (website|site)\(s\).*notifications/i))) popped=popDrop(+m[1])||true; }
-  if(guard&&/(LOCKDOWN:|network (was )?(cut|switched off)|cut the network)/i.test(s)) kickWifi();
+  if(guard&&/(LOCKDOWN:|network (was )?(cut|switched off)|cut the network)/i.test(s)&&!/\b(not|no|never)\b/i.test(s)) kickWifi();
   if((m=s.match(/^unlocked '(.+?)'/))){ if(++tally.fixed<=8) fileBack(m[1]); return; }
   if((m=s.match(/^ransom note '(.+?)' removed/))){ if(++tally.fixed<=8) noteGone(m[1]); return; }
-  if(INFO.includes(curAct)) return;     // shown as they are, not picked apart
+  if(curInfo) return;     // shown as they are, not picked apart
   const undone=/\b(not|nothing|never|unable|would)\b|could ?n[o']t|cannot|can't/i.test(s);     // "not repaired", "could not be restored": the opposite of fixed
   if(/FOUND:/.test(s)) add('no',s.replace(/^FOUND:\s*/,'Suspect: '),'found');
   else if(/health.*result:\s*FAILED|FAILING_NOW/i.test(s)) add('no','This disk reports that it is FAILING: '+s.split(':')[0],'found');
   else if((m=s.match(/^(.*?)\s*-> (left for you to decide|left as it is|not done automatically)/))){ if(curAct==='auto'&&!undecided.includes(m[1])) undecided.push(m[1]); }
   else if(/^BROKEN:/.test(s)) add('no',s.replace(/^BROKEN:\s*/,'Problem: '),'found');
   else if(/reinstalling: (.*)/.test(s)) ev(`<span>${esc('Reinstalling '+s.split(': ')[1])}</span>`);      // started, not yet done
-  else if(/^(\d\d:\d\d:\d\d )?FIXED\b/.test(s)) add('ok',s.replace(/^(\S+ )?FIXED:? /,'$1'),'fixed');
+  else if(/^(\d\d:\d\d:\d\d )?FIXED\b/.test(s)) { add('ok',s.replace(/^(\S+ )?FIXED:? /,'$1'),'fixed'); if(guard&&!popped&&(m=s.match(/(\d+) (?:website|site)\(s\).*notifications/i))){ popped=true; popDrop(+m[1]); } }
   else if(/^\d\d:\d\d:\d\d (WARNING|ALERT)/.test(s)) add(/ALERT/.test(s)?'no':'wa',s.replace(/^(\S+) (WARNING|ALERT) /,'$1 '),/ALERT/.test(s)?'found':'warn');
   else if(/(keeps crashing|WARNING|ALERT|incomplete|still differ|under-voltage|no internet|could not unlock|has errors|errors remain)/i.test(s) && !/\b(no|0) (warnings|alerts)\b/i.test(s)) add('wa',s,'warn');
   else if(undone&&/(repaired|restored|healed|decrypted)/i.test(s)){ if(!/^nothing\b/i.test(s)) add('wa',s,'warn'); }
   else if(/all system files match/i.test(s)) ev(`<span class="ok">${esc(s)}</span>`);
   else if(!undone&&!/where needed|already/i.test(s)&&/(repaired|running again|Healed|restored|locked in quarantine|decrypted \d+|files unlocked|switched .* off)/i.test(s)) add('ok',s.replace(/\s*\(.*?\)\s*$/,''),'fixed');
-  else if(!INFO.includes(curAct)&&/\bnot checked\b|(couldn't|could not) (finish|check|be checked)\b/i.test(s)){ const x=(cur&&cur.verb?cur.verb.replace(/\s*\(.*/,'')+': ':'')+s; if(!skipped.includes(x)) skipped.push(x); }
+  else if(!curInfo&&/\bnot checked\b|(couldn't|could not) (finish|check|be checked)\b/i.test(s)){ const x=(cur&&cur.verb?cur.verb.replace(/\s*\(.*/,'')+': ':'')+s; if(!skipped.includes(x)) skipped.push(x); }
   else if(cur && /(debsums: (missing|changed) file|EXT4-fs error)/.test(s)) cur.note='problems found';
 }
 
@@ -827,7 +844,7 @@ const MORE=[
  ['nopower','Laptop won\'t turn on','No lights, black screen: what to try, in order, with the maker\'s own reset buttons. Read it on this computer, do it on the dead one.',['Show steps'],null,'maker'],
  ['louder','Louder speakers','Boosts the laptop\'s own speakers to 125%. Macs from macOS 14.2 use Unbrick Boost, which stops crackling. Windows and older Macs need a free sound driver: Fix downloads it from its maker and opens it, and you choose whether to install.',['Check','Fix','Undo']],
  ['morememory','Stretch the memory','Squeezes what programs aren\'t using, so the same memory holds more before the computer slows down. It adds no real memory.',['Check','Fix','Undo']],
- ['audio','Audio doctor','No sound, or the microphone doesn\'t work. Fix unmutes, turns up a volume that is at zero and restarts the sound service.',['Check','Fix']],
+ ['audio','Audio doctor','No sound, or the microphone doesn\'t work. Fix unmutes, turns up a volume that is at zero and restarts the sound service.',['Check','Fix','Undo']],
  ['bluetooth','Bluetooth doctor','Headphones, keyboard or mouse won\'t connect. Fix restarts Bluetooth; nothing is unpaired.',['Check','Fix']],
  ['display','Display doctor','Blurry or tiny picture, a second screen that isn\'t seen, odd colours. Shows the exact steps to put it right.',['Check']],
  ['startup','Start-up cleaner','Lists every program that starts with the computer and says what each one is. Type a name and Fix switches off just that one; Undo puts it back.',['Check','Fix','Undo'],null,'startup'],
@@ -855,15 +872,15 @@ const MORE=[
  ['drivers','Missing drivers','After a reinstall or on a new PC: finds devices with no driver, says what each one is, gets Wi-Fi and Ethernet working first, then installs the rest from Windows Update or the stick.',['Check','Fix','Undo']],
  ['shield','Defender shield','Stops viruses switching Microsoft Defender off or hiding from it, and puts back sneaky changes.',['Check','Fix','Undo'],'win'],
  ['scamcheck','Scam and spying check','Remote-control programs scammers install, hijacked web settings, planted certificates and forced browser extensions.',['Check','Fix','Undo']],
- ['diskhealth','Disk health','Is this computer\'s disk healthy, worn or failing? Checked before any heavy repair.',['Check']],
+ ['diskhealth','Disk health','Is this computer\'s disk healthy, worn or failing? Reads the disk\'s own health report and the errors logged about it, or does a short read test if it keeps no report. If it is failing, copy your files off before any repair.',['Check']],
  ['grab','Copy my files off','For a failing disk: copies Documents, Desktop, Pictures, email and bookmarks onto the stick, newest first, skipping damaged spots.',['Start']],
- ['encryption','Encrypted disks','Shows which disks are locked with BitLocker, FileVault or LUKS. No keys are read or kept.',['Check']],
+ ['encryption','Encrypted disks','Shows which disks are locked with BitLocker, FileVault or LUKS. No keys are kept.',['Check']],
  ['undo','Undo the last change','"It worked yesterday." Finds the update, driver or app that started the trouble and rolls it back. Undo can\'t bring back a removed Windows update or reverse a System Restore.',['Check','Fix','Undo']],
  ['apps','Everyday fixes','Browsers, Windows Update, printers, sound, Bluetooth, Wi-Fi, search and slow start-up.',['Check','Fix','Undo']],
- ['hardware','Hardware workarounds','Screen dropping out, memory errors, a worn battery, overheating, a dead clock battery.',['Check']],
+ ['hardware','Hardware workarounds','Screen dropping out, memory errors, a worn battery, overheating, a dead clock battery. Undo takes back the last workarounds it set.',['Check','Undo']],
  ['gadgets','Gadget memory cards','Switch, GoPro, dash cam and drone cards, 3D printer cards, Steam Deck.',['Check','Fix']],
  ['selfhosted','Home server fixes','Websites, certificates, containers, databases, full disks and bad deploys on a server or Pi.',['Check','Fix','Undo'],'linux'],
- ['brokenfiles','Repair broken files','Documents, PDFs, photos, cut-off videos, zips and databases. Originals are never changed.',['Check','Fix']],
+ ['brokenfiles','Repair broken files','Documents, PDFs, photos, cut-off videos, zips and databases. Originals are never changed. Undo sets the repaired copies aside.',['Check','Fix','Undo']],
  ['deeprecover','Deep Recovery','Looks everywhere a lost file could still be: earlier versions, cloud and app copies, previews, memory, free space.',['Search'],null,'name'],
  ['kindle','Kindle and e-readers','Copies your books off first, then checks the drive and clears what makes it crash. "Put on Kindle" adds Unbrick to a jailbroken Kindle\'s KUAL menu, so it can check itself.',['Check','Fix','Put on Kindle']],
  ['phones','Phones','iPhone and Android: the official recovery and restore steps, from this computer.',['Start'],'nix'],
@@ -955,17 +972,10 @@ function assemble(name, trayId){
   });
 }
 
-// ---- the scary pop-ups a virus brought: they show up once more, then gravity takes them, one by one ----
-const SCARES=['<b>5 viruses</b> found on your PC!','Your PC is <b>infected</b>. Call support now.','<b>Trojan</b> detected. Bank details at risk.','Click <b>Clean now</b> to remove 3 threats','Your subscription has <b>expired</b>!','<b>WARNING</b>: system damaged (2 errors)'];
-let dropped=0;
-function popDrop(n){ if(CALM) return; n=Math.max(1,Math.min(6,n)); const pops=[];
-  for(let i=0;i<n;i++){ const d=el('div','popx'); d.setAttribute('aria-hidden','true'); d.innerHTML=`<b class="t">\u26a0 Fake alert, thrown out</b><p>${SCARES[(dropped+i)%SCARES.length]}</p>`;
-    d.style.left=(innerWidth*.25+Math.random()*innerWidth*.4)+'px'; d.style.top=(60+Math.random()*innerHeight*.4)+'px'; document.body.append(d); pops.push(d); }
-  dropped+=n;
-  setTimeout(()=>pops.forEach((p,k)=>setTimeout(()=>{ const r=p.getBoundingClientRect(); let v=0,y=0,a=0; const spin=(Math.random()<.5?-1:1)*(1.5+Math.random()*2);
-    p.style.transformOrigin=(Math.random()<.5?'left':'right')+' top';
-    (function fall(){ v+=1.1; y+=v; a+=spin; p.style.transform=`translateY(${y}px) rotate(${Math.max(-75,Math.min(75,a))}deg)`;
-      if(r.top+y<innerHeight+200) requestAnimationFrame(fall); else p.remove(); })(); }, k*450)), 900); }
+// ---- website pop-ups that were really switched off: plain labels under that line, which drop away. Never over the page, never worded like a warning ----
+function popDrop(n){ if(CALM) return; const row=el('div','gonepops'); row.setAttribute('aria-hidden','true');
+  for(let i=0;i<Math.max(1,Math.min(6,n));i++){ const c=el('span',null,'Website pop-ups: off'); c.style.animationDelay=(.8+i*.25)+'s'; row.append(c); }
+  put(row); setTimeout(()=>row.remove(),3600); }
 
 
 // ---- network cut: Stash walks over and boots the Wi-Fi icon off the screen ----

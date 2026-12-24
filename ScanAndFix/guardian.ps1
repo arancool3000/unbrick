@@ -448,7 +448,8 @@ if ($Action -eq 'uninstall') {
       }
     }
     if (-not $before) { Say "  No record of Defender's earlier settings was found, so they were left as they are. Check Windows Security if you want to change them." }
-    elseif ($ok) { Say "  Defender settings put back as they were before Guardian" } else { Say "  Some Defender settings could not be put back (Tamper Protection may block it). Check Windows Security." }
+    elseif ($ok) { Say "  Defender settings put back as they were before Guardian"
+      if ($before.WasOff) { Say "  Except one: real-time protection was off before Guardian, and it was left on, because it keeps this PC safe. The switch is in Windows Security > Virus & threat protection > Manage settings." } } else { Say "  Some Defender settings could not be put back (Tamper Protection may block it). Check Windows Security." }
   }
   # after Defender, because its ransomware shield stops files in Documents being deleted
   # bait files are Guardian's own (fixed name), never anyone's documents
@@ -509,6 +510,7 @@ if (-not (Defender-On)) {
     try {
       $o = [ordered]@{}
       foreach ($k in $MpKeys) { $o[$k] = $pref.$k }
+      $o['WasOff'] = [bool]($pref.DisableRealtimeMonitoring -or $pref.DisableBehaviorMonitoring -or $pref.DisableIOAVProtection)
       $o['AsrIds'] = $ids; $o['AsrActs'] = $acts
       (New-Object psobject -Property $o) | ConvertTo-Json | Set-Content -LiteralPath $bj -Encoding UTF8
     } catch {}

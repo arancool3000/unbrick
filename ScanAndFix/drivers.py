@@ -31,10 +31,14 @@ def run(cmd, t=60):
         return r.returncode, r.stdout
     except Exception as e: log(f"$ {cmd} failed: {e}"); return -1, ""
 def result(what, todo): say(""); say(f"Result: {what}. Next: {todo}.")
+def this_pc():   # undo belongs to one computer, and the stick moves between them ("" = can't tell)
+    try: sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import slowpc; return slowpc.this_pc()
+    except Exception: return ""
+def undo_file(): return "-".join(filter(None, (UNDO[:-len("-undo.json")], this_pc(), "undo.json"))) if UNDO.endswith("-undo.json") else UNDO
 def note_undo(d):
     try:
         os.makedirs(REP, exist_ok=True)
-        with open(UNDO, "w") as f: json.dump(d, f)
+        with open(undo_file(), "w") as f: json.dump(d, f)
         return True
     except OSError: return False
 def ps(script, t=120): return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], t)
@@ -270,7 +274,7 @@ def linux(fix):
     else: say("  " + (f"{len(debs)} firmware packages on the stick." if debs else "None on the stick (put .deb firmware files in Tools/Drivers/Linux)."))
     if done:
         try:      # an earlier run that was not undone still counts
-            with open(UNDO) as f: old = json.load(f)
+            with open(undo_file()) as f: old = json.load(f)
             if old.get("os") == "Linux": done = old.get("done", []) + done
         except (OSError, ValueError): pass
         if not note_undo({"os": "Linux", "done": done}): say("  The undo notes couldn't be saved (is the stick full or write-protected?).")
@@ -281,9 +285,11 @@ def linux(fix):
     result("nothing could be installed", "connect to the internet by cable or phone and press Fix again" if pkgs and d and not online() else "note the device names above and look for them on your computer maker's support page"); return 1
 
 def undo():
+    own = undo_file() if os.path.isfile(undo_file()) else UNDO   # UNDO: saved by older versions
     try:
-        with open(UNDO) as f: u = json.load(f)
+        with open(own) as f: u = json.load(f)
     except (OSError, ValueError): say("Nothing to undo."); return 0
+    if u.get("os") and u["os"] != {"Darwin": "Mac"}.get(OS, OS): say("That change was made on another computer, so nothing was touched. Run Undo there."); return 1
     if u.get("os") == "Windows":
         if u.get("point") is False: say("Windows made no restore point that time. Put a driver back by hand: Device Manager > the device > Properties > Driver > Roll Back or Uninstall."); return 1
         say("Open System Restore (rstrui.exe) and pick the 'Unbrick drivers' restore point."); run(["rstrui.exe"]); return 0
@@ -292,7 +298,7 @@ def undo():
         if step[0] == "modprobe": run(["modprobe", "-r", step[1]])
         elif len(step) > 1 and run(["apt-get", "remove", "-y", *step[1:]], 900)[0] != 0: bad += 1; say(f"  Couldn't remove: {' '.join(step[1:])}")
     if bad: say("Undo is not finished. Run it again as administrator."); return 1
-    os.remove(UNDO); say("Undone: the drivers and packages this tool added were removed."); return 0
+    os.remove(own); say("Undone: the drivers and packages this tool added were removed."); return 0
 
 def main():
     if sys.argv[1:2] == ["undo"]: return undo()

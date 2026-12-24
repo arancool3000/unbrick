@@ -11,6 +11,7 @@ It can't add memory, and it never pretends to: the computer still reports its re
   Mac      compression is built in and always on: this shows how well it's doing
 """
 import glob, os, re, shutil, sys
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 from slowpc import this_pc
 
@@ -126,7 +127,7 @@ def windows():
     else:
         problem("memory compression is switched off in Windows (some 'speed-up' tools do this)", "Fix switches it back on.")
         if wants_fix():
-            try: save_undo(undo_name(), ["windows-compression"])   # first: no way back, no change
+            try: save_undo(undo_name(), ["windows-compression"] + (["sysmain-disabled"] if off else []))   # first: no way back, no change. (Windows switches SysMain on with it)
             except OSError: say("  The notes Undo needs couldn't be saved on the stick (is it full or write-protected?), so nothing was changed."); return 2
             ps("Enable-MMAgent -MemoryCompression")
             if ps("(Get-MMAgent).MemoryCompression").strip().lower() == "true":
@@ -143,6 +144,8 @@ def windows_undo():
     if "windows-compression" not in load_undo(un): say("  Nothing to undo: Unbrick hasn't changed the memory settings here."); return 0
     ps("Disable-MMAgent -MemoryCompression")
     if ps("(Get-MMAgent).MemoryCompression").strip().lower() != "false": say("  Windows refused; nothing changed."); return 2
+    if "sysmain-disabled" in load_undo(un) and ps("Stop-Service SysMain -Force -ErrorAction SilentlyContinue; Set-Service SysMain -StartupType Disabled; [string](Get-Service SysMain).StartType").strip().lower() != "disabled":
+        say("  WARNING: memory compression is off again, but Windows left its service, SysMain, switched on. Press Undo again as administrator."); return 2
     save_undo(un, []); fixed("memory compression is off again, as it was; restart Windows to finish"); return 0
 
 # ---------------- what's using it ----------------

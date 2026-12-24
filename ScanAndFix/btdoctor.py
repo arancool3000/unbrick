@@ -7,6 +7,7 @@ MODE=auto (Fix) restarts the Bluetooth service (Mac bluetoothd, Windows bthserv)
 nothing to undo; a restart only drops connections for a few seconds.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 STOPPED = "the part of the system that runs Bluetooth has stopped"

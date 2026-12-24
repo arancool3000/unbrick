@@ -10,6 +10,7 @@
 #     powershell -File encryption.ps1 -Gate -Volume C: -RepairKind boot [-Mode auto|ask|scan] [-KeyStdin] [-Json] [-Confirmed]
 #         exit 0 = proceed, 10 = skip, 11 = unlocked. -KeyStdin: the key comes on standard input (the app's key field).
 #         -Confirmed: the person already said on the app's screen that they have their recovery key saved.
+#         UNBRICK_KEY_STDIN_ONLY=1 in the environment (the app sets it): never hand the key to another program, not even manage-bde.
 #     powershell -File encryption.ps1 -Status
 #
 # Repair kinds: fs (chkdsk)  boot (bootrec, bcdboot, Startup Repair)  firmware (BIOS/UEFI updates, Secure Boot)
@@ -227,7 +228,8 @@ function Unlock-UbBitLocker([string]$Volume, [string]$Key, [bool]$Numeric) {
       if ($r.ReturnValue -eq 0) { return '' }
       return "That key didn't unlock it."
     }
-  } catch { Write-UbNote "unlock cim $Volume : $($_.Exception.Message)" }
+  } catch { Write-UbNote "unlock cim $Volume : $($_.Exception.GetType().Name)" }   # (the message could repeat what was typed)
+  if ($env:UNBRICK_KEY_STDIN_ONLY) { return "Windows didn't let Unbrick unlock it privately, so the key was not used. Open the drive in File Explorer and type the key there." }
   if (-not $Numeric) { return "This system can only unlock with the 48-digit recovery key. Type that instead." }
   # last resort (Windows PE without the WMI class): manage-bde takes the key on its command line for a moment
   $r = Invoke-UbNative (Join-Path $env:SystemRoot 'System32\manage-bde.exe') @('-unlock', $Volume, '-RecoveryPassword', $Key)
@@ -241,8 +243,9 @@ function Read-UbKey([string]$Mode, [bool]$FromStdin) {
   if ($FromStdin) {
     if ($script:UbStdinUsed) { return $null }
     $script:UbStdinUsed = $true
-    try { $k = [Console]::In.ReadLine() } catch { $k = $null }
-    if ($k) { return $k.Trim() } else { return $null }
+    # as UTF-8, which is how it is sent: Windows' own console letters would spoil a password like "cafe" with an accent
+    try { $k = (New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding($false)))).ReadLine() } catch { $k = $null }
+    if ("$k".Trim()) { return $k } else { return $null }
   }
   try { if ([Console]::IsInputRedirected) { return $null } } catch { return $null }
   if ($Mode -eq 'auto') {
@@ -347,6 +350,7 @@ function Invoke-UbGateCore([string]$Volume, [string]$RepairKind, [string]$Mode, 
       Show-UbLines @($problem) $Quiet
     }
     if (-not $typedKey) {
+      if ($KeyStdin -and $problem) { return (New-UbGate 'skip' "$vol is still locked. $problem Your files are untouched." $vol 'bitlocker' @() $true $script:UbKeyHelp) }
       return (New-UbGate 'skip' ("$vol is locked with BitLocker, so the $words was skipped. " + $(if ($problem) { "$problem " } else { '' }) + 'Your files are untouched: run this again once you have the recovery key.') $vol 'bitlocker' @() $true $script:UbKeyHelp)
     }
     [void]$notes.Add("$vol unlocked with the recovery key you typed (the key was not saved).")

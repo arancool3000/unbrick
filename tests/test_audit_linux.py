@@ -81,6 +81,12 @@ class ScanAndFix(Box):
         out, now = self.fstab("UUID=dead-2 /old ext4 defaults 0 2\n")
         self.assertIn("#unbrick-off", now); self.assertIn("dead-2", (self.d / "bk/etc__fstab").read_text() if (self.d / "bk/etc__fstab").exists() else "".join(p.read_text() for p in (self.d / "bk").iterdir()))
 
+    def test_fstab_notes_name_the_folder_in_plain_words(self):
+        self.stub("blkid", "exit 0")
+        self.stub("findmnt", "printf '0 parse errors, 2 errors\\n/mnt\\n   [E] cannot detect on-disk filesystem type (No such file or directory)\\n/gone\\n   [W] unreachable source: /x: No such file or directory\\n   [E] cannot detect on-disk filesystem type (No such file or directory)\\n/a\\n   [E] target is not a directory\\n'; exit 1")
+        (self.d / "etc/fstab").write_text("UUID=a /mnt auto defaults,nofail 0 2\n"); out = self.section('step "Disks the computer mounts')
+        self.assertIn("/mnt: its disk is here, but", out); self.assertIn("/a: target is not a directory", out); self.assertNotIn("/gone", out); self.assertNotIn("on-disk filesystem", out)
+
     def test_left_out_manuals_are_not_damage(self):
         self.stub("dpkg"); self.stub("debsums", 'echo "debsums: missing file /usr/share/man/man1/x.1.gz (from x package)"; echo "debsums: missing file /usr/share/doc/x/README (from x package)"')
         self.assertIn("all system files match", self.section("CHK() {")); self.assertNotIn("apt-get", self.calls())

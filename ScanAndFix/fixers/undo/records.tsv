@@ -9,7 +9,8 @@ Stretch the memory	W	-	{reports}/morememory-{pc}-undo.json
 Stretch the memory	L	-	/etc/systemd/system/unbrick-zram.service
 Slow computer doctor	MW	-	{reports}/slowpc-{pc}-undo.json
 Peripheral doctor	LMW	-	{reports}/peripherals-{pc}-undo.json
-Missing drivers	LW	-	{stick}/Reports/drivers-undo.json
+Audio doctor	LM	-	{reports}/audio-{pc}-undo.json
+Missing drivers	LW	-	{reports}/drivers-{pc}-undo.json
 Life support	LMW	-	{stick}/Undo/lifesupport/applied.json
 Disk space doctor	LMW	-	{home}/Unbrick clean-up/moved.json
 Meeting-room and video-call doctor	LMW	-	{reports}/meetingroom-undo.json
@@ -24,15 +25,15 @@ Card keeper	L	-	/etc/systemd/system/timers.target.wants/unbrick-cardkeeper.timer
 Server mode	L	open Settings and switch Server mode off	/var/lib/unbrick-server/state
 Defender shield	W	-	{programdata}/UnbrickShield/baseline.json
 Kiosk guardian	W	open More tools, "Kiosk guardian", and press Remove	{programdata}/Unbrick/KioskGuard/kioskguard.json
-Hardware workarounds	LM	in a terminal, type: sudo bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo	{stick}/Quarantine/gadgets-hw/*/undo.tsv
-Hardware workarounds	W	in a command window, type: ScanAndFix\fixers\gadgets\gadgets.bat hw undo	{stick}/Quarantine/gadgets-hw/*/undo.jsonl
+Hardware workarounds	LM	-	{stick}/Quarantine/gadgets-hw/*/undo.tsv
+Hardware workarounds	W	-	{stick}/Quarantine/gadgets-hw/*/undo.jsonl
 Boot doctor	L	-	{stick}/Undo/bootdoctor/*/manifest.json
 Windows Recover	LW	start the computer from the stick, open Windows Recover and choose "Undo the last change"	{stick}/Undo/windows-recover/*/files.txt
-Repair	L	copy the old files back from {dir}	/var/backups/unbrick/*/*
+Repair	L	sudo sh {dir}/undo.sh	/var/backups/unbrick/*/undo.sh
 Repair from the stick	Lr	start the computer from the stick and, before anything else uses that disk, type in a terminal: bash ScanAndFix/offline-repair.sh undo	{stick}/Undo/offline-repair/*/*.e2undo
 Repair from the stick	Lr	before anything else uses that disk, type in a terminal: bash ScanAndFix/offline-repair.sh undo	/tmp/unbrick-undo/*/*.e2undo
 Move to a new computer	LMWc	-	{stick}/Reports/migrate-last.json
 Backups	LMWc	-	{reports}/backups-last-restore.json
 Phone backups on the computer	LMWc	-	{stick}/Reports/details/phonebackups-last.json
 Files that won't open	LMWc	-	{stick}/Reports/fileopen-undo.jsonl
-Repair broken files	LMWc	in a terminal, type: python3 ScanAndFix/fixers/brokenfiles/fixfile.py --undo	{stick}/Reports/brokenfiles-undo.jsonl
+Repair broken files	LMWc	-	{stick}/Reports/brokenfiles-undo.jsonl

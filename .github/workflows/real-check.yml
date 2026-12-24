@@ -18,15 +18,22 @@ env:
   PYTHONUTF8: "1"
   CHECK: python .github/scripts/real-check/realcheck.py
 jobs:
-  look:
-    # nothing here may change the computer
-    name: Look (${{ matrix.os }})
+  check:
+    # "look" may not change the computer; "fix" changes it on purpose, then checks that undo puts it back.
+    # A Mac does both in one job: GitHub has few of them, and a job that waits too long for one is cancelled.
+    name: ${{ matrix.part }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - { os: macos-15-intel, part: look and fix }
+          - { os: macos-latest, part: look and fix }
+          - { os: windows-latest, part: look }
+          - { os: windows-latest, part: fix }
+          - { os: ubuntu-latest, part: look }
+          - { os: ubuntu-latest, part: fix }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -35,16 +42,8 @@ jobs:
       - name: Make a stick
         id: stick
         run: $CHECK stick
-      - name: Scripts and unit tests
-        if: ${{ !cancelled() }}
-        timeout-minutes: 30
-        run: $CHECK units
-      - name: The app's server
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
-        timeout-minutes: 10
-        run: $CHECK app
       - name: Pictures of the settings guide and the app's window
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' && runner.os != 'Linux' }}
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'look') && runner.os != 'Linux' }}
         timeout-minutes: 10
         run: |
           pip install -q pywebview==6.2.1
@@ -55,37 +54,27 @@ jobs:
           name: real-check-pictures-${{ matrix.os }}
           path: ${{ env.REALCHECK_PICTURES }}
           if-no-files-found: ignore
+      - name: Scripts and unit tests
+        if: ${{ !cancelled() && contains(matrix.part, 'look') }}
+        timeout-minutes: 30
+        run: $CHECK units
+      - name: The app's server
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'look') }}
+        timeout-minutes: 10
+        run: $CHECK app
       - name: Every tool, looking only, as the app runs it
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'look') }}
         timeout-minutes: 60
         run: $CHECK look
       - name: Every tool, looking only, as an ordinary person
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' && runner.os != 'Windows' }}
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'look') && runner.os != 'Windows' }}
         timeout-minutes: 45
         run: $CHECK person
-
-  fix:
-    # changes a throwaway computer on purpose, then checks that undo puts it back
-    name: Fix and undo (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-latest, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - name: Make a stick
-        id: stick
-        run: $CHECK stick
       - name: Fix, then undo
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'fix') }}
         timeout-minutes: 60
         run: $CHECK fix
       - name: The main repair, automatic
-        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && contains(matrix.part, 'fix') }}
         timeout-minutes: 75
         run: $CHECK auto

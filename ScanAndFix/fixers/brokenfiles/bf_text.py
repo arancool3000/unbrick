@@ -64,7 +64,7 @@ def analyse(b):
         stats["zero_runs"] = len(re.findall("\x00{8,}", t))
         return stats
     stats["zeros"] = b.count(b"\x00")
-    stats["zero_runs"] = len(re.findall(b"\x00{8,}", b))
+    stats["zero_runs"] = len(re.findall(b"\x00{8,}", b)) if stats["zeros"] else 0
     try:
         if not MOJI.search(b.decode("utf-8")):
             return stats               # all of it is ordinary text: no need to look at each line

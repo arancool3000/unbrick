@@ -82,7 +82,7 @@ function Uninstall {
   Unregister-ScheduledTask -TaskName 'Unbrick Defender shield' -Confirm:$false
   if (Get-ScheduledTask -TaskName 'Unbrick Defender shield') { Say 'WARNING: Windows would not remove the watcher, so the shield is still on.'; exit 1 }
   $b = $null; if (Test-Path $Base) { $b = Get-Content $Base -Raw | ConvertFrom-Json }
-  if (-not $b) { Say 'The watcher is off. No saved settings were found, so Defender was left as it is.'; return }
+  if (-not $b) { Remove-Item $ShieldDir -Recurse -Force; Say 'The watcher is off. No saved settings were found, so Defender was left as it is.'; return }
   $old = @{ AttackSurfaceReductionRules_Ids = @($b.asrIds); AttackSurfaceReductionRules_Actions = @($b.asrActs) }; $bad = 0
   foreach ($id in $ASR.Keys) { $a = RuleAction $old $id
     if ($null -eq $a) { Remove-MpPreference -AttackSurfaceReductionRules_Ids $id } else { Add-MpPreference -AttackSurfaceReductionRules_Ids $id -AttackSurfaceReductionRules_Actions $a } }
@@ -90,8 +90,9 @@ function Uninstall {
   if ($null -ne $b.net) { Set-MpPreference -EnableNetworkProtection $b.net }
   $now = Get-MpPreference; foreach ($id in $ASR.Keys) { if ([int](RuleAction $now $id) -ne [int](RuleAction $old $id)) { $bad++ } }
   if ($bad) { Say "WARNING: the watcher is off, but Windows would not put $bad Defender rule(s) back. Check Windows Security."; Note 'uninstall incomplete'; exit 1 }
-  Remove-Item $Base -Force   # the next install remembers the settings of that day
-  Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Defender shield is off; Defender's rules are back as they were."
+  Remove-Item $ShieldDir -Recurse -Force   # its copy, its log and the saved settings: the next install remembers the settings of that day
+  if (Test-Path $ShieldDir) { Remove-Item $Base -Force; Say "The folder $ShieldDir could not be removed. It does nothing by itself, and you can delete it." }
+  Say "$(Get-Date -Format HH:mm:ss) FIXED Defender shield is off; Defender's rules are back as they were."
 }
 if ($Action -ne 'status' -and -not (IsAdmin)) { Say 'The Defender shield needs administrator rights. Open Unbrick as administrator.'; exit 1 }
 try { switch ($Action) { 'install' { Install } 'check' { Check } 'uninstall' { Uninstall } default { Status } } }

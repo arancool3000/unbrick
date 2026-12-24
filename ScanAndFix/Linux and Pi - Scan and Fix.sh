@@ -13,7 +13,7 @@ if [ "$(id -u)" != 0 ]; then
     pkexec env MODE="${MODE:-ask}" UNBRICK_HOME="${UNBRICK_HOME:-$HOME}" bash "$(readlink -f "$0")" "$@" 2>/dev/null; rc=$?
     [ $rc -ne 126 ] && [ $rc -ne 127 ] && exit $rc
   fi
-  [ -n "$askpw" ] && { echo "This check needs administrator rights, and it never opens a password window by itself. Open Unbrick and enter your password there, or type in a terminal: sudo bash \"$0\""; exit 1; }
+  [ -n "$askpw" ] && { echo "This check needs administrator rights, and it never opens a password window by itself. Open Unbrick and enter your password there, or type in a terminal: sudo bash \"$(readlink -f "$0")\""; exit 1; }
   echo "This repair needs administrator rights, and they could not be obtained (sudo may be broken on this computer)."
   echo "Next: log in as root and run it again, or start the computer from the Unbrick stick and pick the rescue system (SystemRescue) in its boot menu."
   exit 1
@@ -97,7 +97,8 @@ undo_() {
   local d; UNDO=""
   for d in "$BK" "$LBK"; do
     mkdir -p "$d" 2>/dev/null || continue
-    [ -s "$d/undo.sh" ] || printf '#!/bin/sh\n# Takes back the changes Unbrick made on %s.  sudo sh this-file\n' "$STAMP" >"$d/undo.sh" 2>/dev/null
+    # (closed with "undone" when it has run, so the one Undo in the app stops offering it)
+    [ -s "$d/undo.sh" ] || printf '#!/bin/sh\n# Takes back the changes Unbrick made on %s.  sudo sh this-file\ncd "$(dirname "$0")" || exit 1; trap "touch UNDONE; echo Done. The earlier settings are back." EXIT\n' "$STAMP" >"$d/undo.sh" 2>/dev/null
     { grep -Fxq -e "$1" "$d/undo.sh" || printf '%s\n' "$1" >>"$d/undo.sh"; } 2>/dev/null && UNDO="$d/undo.sh"
   done; return 0
 }
@@ -296,6 +297,8 @@ for d in $(printf '%s\n' "$KLOG" | grep -o -i -E "ext[234]-fs error \(device [a-
   dev=/dev/$d; case "$d" in dm-*) dev=/dev/mapper/$(cat "/sys/block/$d/dm/name" 2>/dev/null);; esac   # encrypted disks and Ubuntu Server's usual layout
   [ -b "$dev" ] || continue
   case "$d" in loop*|ram*|zram*) say_ "  $dev is a disk image, not a disk: it has errors but was left alone"; continue;; esac
+  st=$(T 30 dumpe2fs -h "$dev" 2>/dev/null)       # (the log keeps old errors until a restart; the disk knows whether they were mended)
+  if printf '%s' "$st" | grep -q -E '^Filesystem state: +clean *$' && ! printf '%s' "$st" | grep -q '^FS Error count:'; then say_ "  $dev had errors, but they have been mended since"; continue; fi
   if findmnt -n -S "$dev" -o TARGET 2>/dev/null | grep -q -x /; then
     if [ "$MODE" = scan ]; then say_ "  WARNING: $dev is the running system's disk and has errors: it needs a full check at a restart (scan only: not scheduled)"; CANFIX=$((CANFIX+1))
     elif touch /forcefsck 2>/dev/null; then say_ "  WARNING: $dev is the running system's disk and has errors: a full check is scheduled for the next restart"; need_ 2 "save your work and restart this computer. It checks and mends its own disk while it starts"
@@ -323,7 +326,7 @@ for d in $(printf '%s\n' "$KLOG" | grep -o -i -E "ext[234]-fs error \(device [a-
     done
     idle_
     if [ $rc -le 2 ]; then say_ "  FIXED: file system on $dev repaired"
-    else say_ "  WARNING: $dev: repair incomplete (code $rc). Copy your files off it before trying more."; need_ 1 "copy your files off $dev. Its file system could not be fully mended"; fi
+    else say_ "  WARNING: $dev could not be fully mended (code $rc). Copy your files off it before trying more."; need_ 1 "copy your files off $dev. Its file system could not be fully mended"; fi
     [ "$tf" != /dev/null ] && rm -f "$tf"
     # by folder first: that way it gets the options set in /etc/fstab
     [ -n "$mp" ] && { { mount "$mp" 2>/dev/null || mount "$dev" "$mp" 2>/dev/null; } && say_ "  remounted at $mp" || { say_ "  WARNING: $dev could not be opened again at $mp. Restart the computer."; need_ 2 "restart this computer. $mp could not be opened again after its repair"; }; }
@@ -401,7 +404,11 @@ else
   fi
   if [ -z "$BADL$ROOTBAD" ]; then [ "$n_ok" -gt 0 ] && say_ "  all $n_ok startup disks are present" || say_ "  no disks are listed there: nothing to check"; fi
   if have findmnt && ! T 30 findmnt --verify --tab-file /etc/fstab >/dev/null 2>&1; then
-    T 30 findmnt --verify --tab-file /etc/fstab 2>&1 | grep -E '^\s*\[E\]' | grep -v -i -E 'unreachable|not found|virtiofs|unknown filesystem type .(virtiofs|9p)' | head -3 | sed 's/^ *\[E\] */  note: /' | tee -a "$REPORT"
+    # each fault with the folder it is about; a disk that isn't here already has its own line above
+    T 30 findmnt --verify --tab-file /etc/fstab 2>&1 | awk '/^[^ \t]/ {t=$0; gone=0; next} /unreachable source/ {gone=1}
+      !/\[E\]/ || gone || /unreachable|not found|virtiofs|unknown filesystem type .9p/ {next}
+      /cannot detect/ {print "  " t ": its disk is here, but this computer can not read what is on it. It may be blank or damaged."; next}
+      {sub(/^ *\[E\] */, ""); print "  " t ": " $0}' | head -3 | tee -a "$REPORT"
   fi
 fi
 
@@ -449,7 +456,8 @@ else
       pkg_reinstall $pk
       left=$(STILLBAD)
       if [ "$left" -eq 0 ]; then say_ "  FIXED: $nb installed file(s) put back. All system files match their packages again"
-      else say_ "  WARNING: $left files still differ (offline? apt needs the internet or a package cache)"; need_ 4 "connect this computer to the internet and run this again. $left damaged system file(s) could not be replaced yet"; fi
+      elif net_ip_ok; then say_ "  WARNING: $left file(s) are still wrong after reinstalling. The disk may be failing, or a program changed them on purpose."; need_ 4 "copy your important files to another drive, to be safe. $left system file(s) are still wrong after reinstalling, which can mean a failing disk (see step 6)"
+      else say_ "  WARNING: $left file(s) could not be replaced yet: that needs the internet, or packages stored on the stick by Prepare"; need_ 4 "connect this computer to the internet and run this again. $left damaged system file(s) could not be replaced yet"; fi
     fi
   fi
 fi
@@ -458,7 +466,8 @@ fi
 step "Permissions on system files and folders"
 if ! have dpkg; then say_ "  not a Debian-family system: skipped"
 elif [ -n "$PY" ]; then
-  PERMS=$(T 900 python3 "$STICK/ScanAndFix/checkfiles.py" --perms --stick "$STICK" 2>/dev/null)
+  say_ "  comparing the access rights of system files with what their packages set (up to a minute)"; busy_ "checking access rights"
+  PERMS=$(T 900 python3 "$STICK/ScanAndFix/checkfiles.py" --perms --stick "$STICK" 2>/dev/null); idle_
   if [ -z "$(printf '%s\n' "$PERMS" | grep -v 'left as it is$')" ] && [ "$(printf '%s\n' "$PERMS" | grep -c 'left as it is$')" -le 20 ]; then
     say_ "  system permissions are as their packages set them"
   else
@@ -471,9 +480,9 @@ elif [ -n "$PY" ]; then
     if printf '%s\n' "$PERMS" | grep -v -q -e 'left as it is$' -e 'needs administrator' -e '^perms: \.\.\.'; then
       if ask "  Put the correct permissions back (the old ones are saved so this can be undone)?" safe; then
         mkdir -p "$BK" 2>/dev/null || BK=$LBK; mkdir -p "$BK" 2>/dev/null
-        dl=""; net_ip_ok && dl=--download
+        dl=""; net_ip_ok && dl=--download; busy_ "putting the access rights back"
         T 1800 python3 "$STICK/ScanAndFix/checkfiles.py" --perms --fix $dl --stick "$STICK" --backup "$BK/permissions-before.sh" 2>/dev/null | grep -v '^perms: ' | sed 's/^/  /' >"$TMPD/perms"
-        show_ 10 <"$TMPD/perms"; n=$(grep -c '^  FIXED: /' "$TMPD/perms"); NFIX=$((NFIX+n)); [ "$n" -gt 0 ] && { cp "$BK/permissions-before.sh" "$LBK/" 2>/dev/null; undo_ 'sh "$(dirname "$0")/permissions-before.sh"'; }
+        idle_; show_ 10 <"$TMPD/perms"; n=$(grep -c '^  FIXED: /' "$TMPD/perms"); NFIX=$((NFIX+n)); [ "$n" -gt 0 ] && { cp "$BK/permissions-before.sh" "$LBK/" 2>/dev/null; undo_ 'sh ./permissions-before.sh'; }
         n=$(grep -c '^  WARNING' "$TMPD/perms"); [ "$n" -gt 0 ] && need_ 5 "start this computer from the Unbrick stick. $n access setting(s) could not be put right while it runs"
       fi
     fi
@@ -838,23 +847,28 @@ if [ -n "$CLAM" ]; then
   [ -n "$CLAMOK" ] && while IFS= read -r line; do
     case "$line" in *" FOUND") ;; *) continue;; esac
     f="${line%: *}"; sig="${line##*: }"; sig="${sig% FOUND}"; NFOUND=$((NFOUND+1))
-    say_ "  FOUND: $sig in $f"
-    # one bad message must not cost someone their whole mailbox or virtual computer; and no zip program means no safe copy
+    # What stays where it is gets its own words, not "FOUND:": the app would run the whole repair again for it, and find it again.
+    # One bad message must not cost someone their whole mailbox or virtual computer, and no zip program means no safe copy.
     case "$(printf '%s' "$f" | tr 'A-Z' 'a-z')" in
       *.pst|*.ost|*.mbox|*.mbx|*/.thunderbird/*|*/mail/*|*/maildir/*|*/evolution/*|*.vdi|*.vmdk|*.vhd|*.vhdx|*.qcow2|*.ova|*.img|*.iso)
-        say_ "    this is a mailbox or a disk image with other things in it, so it was left in place. Delete the bad message or file inside it yourself."; need_ 2 "open the mailbox or disk image listed under step 13 and delete the bad message or file inside it yourself"; continue;; esac
-    if [ "$MODE" != scan ] && ! have zip; then say_ "    left in place: the 'zip' program is missing, so no safe copy could be kept"; need_ 2 "install the program zip (sudo apt install zip) and run this again, so the virus listed under step 13 can be locked away safely"; continue; fi
+        say_ "  WARNING: something bad ($sig) is inside a mailbox or disk image: $f"
+        say_ "    It holds other things too, so it was left in place. Delete the bad message or file from inside it yourself."; need_ 2 "open the mailbox or disk image listed under step 13 and delete the bad message or file inside it yourself"; continue;; esac
+    case "$MODE:$sig" in ask:*) ;; *:Heuristics.*|*:PUA.*)
+      say_ "  WARNING: $f looks suspicious ($sig), but that is only a guess by the scanner, so it was left in place"; need_ 7 "look up the suspicious file listed under step 13, and delete it if you don't know it"; continue;; esac
+    if ! have zip; then say_ "  ALERT: a virus ($sig) is in $f. It was left in place: the 'zip' program is missing, so no safe copy could be kept"; need_ 2 "install the program zip (sudo apt install zip) and run this again, so the virus listed under step 13 can be locked away safely"; continue; fi
+    say_ "  FOUND: $sig in $f"
     if [ "$MODE" = ask ] && { : </dev/tty; } 2>/dev/null; then bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/tty 2>/dev/tty
     else bash "$STICK/ScanAndFix/quarantine.sh" "$f" "$sig" "$QDIR" "$REPORT" </dev/null; fi
     if [ ! -e "$f" ]; then NFIX=$((NFIX+1)); elif [ "$MODE" = scan ]; then CANFIX=$((CANFIX+1)); else need_ 2 "look up the suspicious file listed under step 13 and delete it if you don't know it: it was left in place"; fi
   done < <(T 7200 nice -n 19 "$CLAM" "${DBA[@]}" -r -i --no-summary --exclude-dir=Quarantine "${SCAN_DIRS[@]}" 2>"$QDIR/scan-errors.txt"; echo $? >"$RCF")
   idle_; crc=$(cat "$RCF" 2>/dev/null)
+  # (none of these lines starts with "the virus scan": the app would run the whole repair again, which can't help here)
   if [ -z "$CLAMOK" ]; then :
-  elif [ "$crc" = 124 ]; then say_ "  WARNING: the virus scan was stopped after 2 hours, so not everything was checked"; missed_ "some files for viruses"
-  elif [ "${crc:-0}" -gt 2 ]; then say_ "  WARNING: the virus scan stopped early (code $crc), so not everything was checked"; missed_ "some files for viruses"
+  elif [ "$crc" = 124 ]; then say_ "  WARNING: not everything was checked for viruses: the scan was stopped after 2 hours"; missed_ "some files for viruses"
+  elif [ "${crc:-0}" -gt 2 ]; then say_ "  WARNING: not everything was checked for viruses: the scanner stopped early (code $crc)"; missed_ "some files for viruses"
   elif grep -q -E "Error|ERROR|Broken" "$QDIR/scan-errors.txt" 2>/dev/null; then
     cat "$QDIR/scan-errors.txt" >&2
-    say_ "  WARNING: the virus scan could not run properly (its virus list may be missing or out of date). Run Prepare with the internet on to refresh it."; missed_ "viruses (the virus list needs a refresh)"
+    say_ "  WARNING: viruses could not be looked for properly (the scanner's virus list may be missing or out of date). Run Prepare with the internet on to refresh it."; missed_ "viruses (the virus list needs a refresh)"
   elif [ "$NFOUND" = 0 ]; then say_ "  nothing found"; fi
   rmdir "$QDIR" 2>/dev/null; [ -s "$QDIR/scan-errors.txt" ] || rm -f "$QDIR/scan-errors.txt" 2>/dev/null; rmdir "$QDIR" 2>/dev/null
 else say_ "  no virus scanner for $(uname -m 2>/dev/null) on this stick"; missed_ "viruses (no scanner on this stick)"; fi
@@ -889,7 +903,7 @@ else
 fi
 
 # =====================================================================================================
-if [ -n "$UNDO" ] && grep -q -v '^#' "$UNDO"; then say_ ""; say_ "[undo] Taking these changes back"; say_ "  To undo: sudo sh '$UNDO'"; fi
+if [ -n "$UNDO" ] && [ "$(grep -c -v '^#' "$UNDO")" -gt 1 ]; then say_ ""; say_ "[undo] Taking these changes back"; say_ "  To undo: sudo sh '$UNDO'"; fi
 say_ ""; say_ "Done. Report saved to $REPORT"
 [ -d "$BK" ] && say_ "Copies of every system file that was changed: $BK (and $LBK on this computer)"
 # the last line: what was found, and the one thing to do next

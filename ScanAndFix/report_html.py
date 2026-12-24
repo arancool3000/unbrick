@@ -51,7 +51,7 @@ CLEAR = re.compile(r"^(?:ClamAV: |Defender: )?nothing found\b", re.I)
 UNDO_CMD = re.compile(r"(?:to undo(?: later)?(?: run)?|To undo)\s*:\s*(.+?)\)?\s*$")
 OFF = re.compile(r"FIXED:? switched (\S+) off .*rename it back to undo")
 BACKUPS = re.compile(r"^Copies of every system file that was changed: (.+?)(?: \(and (.+?) on this computer\))?\s*$")
-QUAR = re.compile(r"locked in quarantine: (.+\.zip)\s*$")
+QUAR = re.compile(r"locked in quarantine: (.+\.(?:zip|7z))\s*$")
 
 
 class Check:

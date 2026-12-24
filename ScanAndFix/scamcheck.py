@@ -38,8 +38,14 @@ def run(cmd, timeout=20):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace").stdout
     except Exception: return ""
 def backup_name(path): return os.path.join(UNDO, STAMP, path.replace("/", "__").replace("\\", "__").replace(":", ""))
+def this_pc():   # undo belongs to one computer, and the stick moves between them ("" = can't tell)
+    try: sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import slowpc; return slowpc.this_pc()
+    except Exception: return ""
+def mark(d):   # whose undo this is
+    if this_pc():
+        with open(os.path.join(d, "pc.txt"), "w") as f: f.write(this_pc())
 def backup(path):
-    d = os.path.join(UNDO, STAMP); os.makedirs(d, exist_ok=True)
+    d = os.path.join(UNDO, STAMP); os.makedirs(d, exist_ok=True); mark(d)
     shutil.copyfile(path, backup_name(path))
     with open(os.path.join(d, "files.json"), "a") as f: f.write(json.dumps(path) + "\n")
 
@@ -91,7 +97,7 @@ def remote_tools():
     else: say(f"  Left as it is, because many people and workplaces use these on purpose. If you don't want one, {bye}.")
 
 def note(name, line):   # remember what was switched off, for undo
-    d = os.path.join(UNDO, STAMP); os.makedirs(d, exist_ok=True)
+    d = os.path.join(UNDO, STAMP); os.makedirs(d, exist_ok=True); mark(d)
     with open(os.path.join(d, name), "a", encoding="utf-8") as f: f.write(line + "\n")
 
 def can_undo():   # no place for the undo copy, no change
@@ -327,6 +333,12 @@ def defender():
 
 def undo():
     runs = sorted(d for d in (os.listdir(UNDO) if os.path.isdir(UNDO) else []) if re.match(r"\d{8}-\d{6}", d) and os.path.isdir(os.path.join(UNDO, d)) and os.listdir(os.path.join(UNDO, d)))   # not the hidden files a Mac leaves on sticks
+    def pc(r):
+        try: return open(os.path.join(UNDO, r, "pc.txt")).read().strip()
+        except OSError: return ""
+    here = [r for r in runs if not pc(r) or not this_pc() or pc(r) == this_pc()]
+    if runs and not here: say("Undo: the saved changes were made on another computer, so nothing was touched. Run Undo there."); return 0
+    runs = here
     if not runs: say("Undo: there is nothing to put back."); return 0
     d = os.path.join(UNDO, runs[-1]); left = 0
     def lines(name):

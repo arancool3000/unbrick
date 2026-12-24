@@ -202,8 +202,7 @@ def repair(path, name_for, note=None):
         header_ok, why = _7z_header(h, size) if kind == "7z" else (True, "")
     tool = _tool(kind)
     if kind == "rar" and not tool:
-        raise Plain("RAR archives need 7-Zip or unrar, which are not on this stick or computer "
-                    "(it is free, from 7-zip.org)")
+        raise Plain("RAR archives need the program 7-Zip, which isn't on this computer (it is free, from 7-zip.org)")
     extracted = 0
     if tool and header_ok:
         base = os.path.basename(tool).lower()
@@ -225,10 +224,13 @@ def repair(path, name_for, note=None):
             msg = "Extracted %d file%s (%s)" % (extracted, "" if extracted == 1 else "s", human(bytes_out))
             if listed and listed > extracted:
                 msg += " of the %d the archive lists" % listed
-            return Outcome("partial", msg + "; files after the damage could not be read.", frac, [folder],
-                           ["damaged files may be incomplete"])
+            if listed and extracted >= listed:
+                msg += ", but at least one of them is damaged"
+            else:
+                msg += "; files after the damage could not be read"
+            return Outcome("partial", msg + ".", frac, [folder])
         if _locked(out + err, path):
-            raise Plain("the archive is password-protected; it can only be repaired with the password")
+            raise Plain("the archive is password-protected; it can only be opened with its password")
     if kind == "7z":
         # the file list is gone (or no tool): unpack the raw data and look for known files inside
         with Data(path) as d:
@@ -246,7 +248,5 @@ def repair(path, name_for, note=None):
         if found:
             msg += " and %d file%s (photos, PDFs, documents) were found inside" % (len(found), "" if len(found) == 1 else "s")
         notes = ["the unpacked data is all files of the archive joined together; text files can be opened with a text editor"]
-        if not header_ok:
-            notes.append("why: " + why)
         return Outcome("partial", msg + ".", None, [folder], notes)
     raise Plain("nothing could be extracted from this archive")

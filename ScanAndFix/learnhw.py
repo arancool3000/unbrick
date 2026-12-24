@@ -23,6 +23,7 @@ one line per case, the same file and fields learn.sh writes (old cases without h
 Standard library only; exit code 3 means "could not do it" so learn.sh can fall back to its own jq path.
 """
 import functools, json, os, platform, re, socket, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OS = platform.system()      # Linux / Darwin / Windows

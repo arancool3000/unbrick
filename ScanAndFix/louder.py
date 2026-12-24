@@ -14,6 +14,7 @@ You install the drivers yourself: they ask for your password and Unbrick never d
 speakers: too loud in headphones damages hearing. 125% is a careful amount, not a guarantee: if it crackles, press Undo.
 """
 import glob, os, re, shutil, sys, time
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 from slowpc import this_pc
 

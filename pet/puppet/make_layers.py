@@ -69,8 +69,6 @@ off = (wm > 0) & (opened < 120); ALPHA = np.where(off, opened / 255., ALPHA).ast
 sat = SRC.max(2) - SRC.min(2); lum = SRC.mean(2)
 
 # ---------------- eyes: the hair that lies over them, and what is under it ----------------
-muzzle_top = np.zeros((H, W), np.float32)
-furry = np.clip((sat - 45) / 60, 0, 1)                                       # orange hair is colourful; white, black and grey are not
 known = (1 - blur((eye_zone > .01).astype(np.float32), 1.0) * 1.0); known[eye_zone > .01] = 0
 for e in EYES:                                                               # solid muzzle hair also counts as known
     known = np.maximum(known, poly(e["muzzle"]) * (blur((lum > 165).astype(np.float32), 1.5) > .97))
@@ -134,6 +132,7 @@ r = np.hypot(X - 352, Y - 74); tuft = fringe((96 - r) / 50, np.arctan2(Y - 74, X
 earm = np.maximum(np.where(X < 352, smooth(Y, -4, 6), 0), np.maximum(tuft, poly([(200, 90), (384, 90), (404, 108), (440, 150), (440, 190), (200, 260)], 3)))
 head_soft = np.maximum(head_soft, earm * (X < 446) * (Y < 215))
 in_ear = (X < 446) & (Y < 60); HEAD = np.where(in_ear[..., None], ear_c, nocurl); HEAD_A = np.where(in_ear, np.minimum(ear_a, 1), ALPHA) * head_soft
+_, lab, st, _ = cv2.connectedComponentsWithStats((HEAD_A > .1).astype(np.uint8)); HEAD_A *= cv2.dilate((lab == 1 + st[1:, 4].argmax()).astype(np.float32), np.ones((7, 7)))      # no crumbs
 
 # ---------------- tail: carried on behind the head, ear and body ----------------
 dx, dy = X - TAILQ[0], Y - TAILQ[1]; th, r = np.arctan2(dy, dx), np.hypot(dx, dy); L, R_ = math.radians(-121.5), math.radians(-42)      # between these angles his own hair shows
@@ -147,30 +146,31 @@ disc = np.hypot(X - 577, Y - 108); solid = np.maximum(inside(disc - 128, 12), np
 TAIL_A = np.where(Y < 330, np.maximum(np.clip(tail_a2, 0, 1) * (r2 > top + 2) * np.where(t2 == np.where(th > 1.4, th - 2 * math.pi, th), 1, fringe((172 - disc) / 44, th * 170, 41)) * smooth(178 - disc, 0, 6) * (1 - smooth(X, 730, 736) * (Y < 104)), solid), np.maximum(ALPHA * behind, poly([(690, 470), (742, 520), (760, 600), (772, 690), (764, 748), (690, 760)], 6)))
 
 # ---------------- body, arm, paper ----------------
-PAPER = [(287, 691), (292, 686), (552, 698), (556, 702), (577, 1036), (317, 1036 - 24)]
+PAPER = [(287, 691), (292, 686), (552, 698), (556, 702), (575.5, 1022), (316.5, 1000)]      # its lower edge brought into the picture, so it stays an edge when he lifts it
 paper_m = poly(PAPER, .5); ghost = inside(ell(338, 903, 42, 40), 4) * (X > 296)
 pk = (blur(paper_m, 2) > .97) & (ghost < .02) & (sat < 26); PAPERC = lay(SRC, spread(SRC, pk.astype(np.float32)), np.clip(ghost * 1.5, 0, 1))
 PAPERC = lay(PAPERC, np.array((222, 185, 152), np.float32), poly([(350, 874.5), (384, 877), (384, 886.5), (350, 884)], .5) * (ghost > .02))
 ARM = [(630, 676), (652, 676), (672, 684), (695, 710), (708, 755), (711, 810), (703, 860), (690, 900), (671, 933), (647, 943), (623, 931), (611, 890), (601, 840), (590, 795), (589, 750), (598, 710), (612, 686)]
-aarc = np.arctan2((Y - 810) / 1.1, (X - 650) / .5) * 105; arm_m = np.clip((blur(poly(ARM), 3.5) + ((noise1(aarc / 2 + 5000, 31) - .5) * 9 + (noise1(aarc / 6 + 5000, 32) - .5) * 5) / 24 - .5) * 2.2 + .5, 0, 1)
+aarc = np.arctan2((Y - 810) / 1.1, (X - 650) / .5) * 105; arm_m = np.clip((blur(poly(ARM), 3.5) + ((noise1(aarc / 2 + 5000, 31) - .5) * 9 + (noise1(aarc / 6 + 5000, 32) - .5) * 5) / 24 - .5) * 2.2 + .5, 0, 1) * smooth(blur(poly(ARM), 3.5), .02, .15)
 core = blur(poly(ARM), 3) > .93; ARMC = lay(spread(SRC, core.astype(np.float32)) * detail(-14, 0, 6), SRC, smooth(blur(core.astype(np.float32), 1.5), .4, .95))
 grown = cv2.dilate(np.maximum(poly(ARM), np.maximum(paper_m, np.maximum(np.maximum(poly([(280, 500), (720, 500), (712, 562), (290, 562)]), inside(ell(445, 490, 184, 136), 1)), np.maximum(inside(ell(586, 893, 32, 58), 1), poly([(550, 696), (604, 696), (604, 900), (560, 900)]))))), np.ones((15, 15), np.uint8))
 hidden = np.clip(blur(grown, 3), 0, 1); low_b = spread(SRC, ((grown < .02) & (ALPHA > .9)).astype(np.float32))
 t = np.mod(712 - X, 136); fx = 722 + np.where(t < 68, t, 136 - t); side = cv2.remap(SRC, fx.astype(np.float32), (Y + PT).astype(np.float32), cv2.INTER_LINEAR); sd_ = np.clip(side / np.maximum(blur(side, 8), 1), .6, 1.4)
-tuft_ = np.where((Y > 650)[..., None], sd_, detail(0, 60, 8)); cream = 1 - smooth(ell(468, 885, 178, 226) + (tuft_.mean(2) - 1) * 70, -22, 16)     # the edge of his pale tummy, under paper and arm
+tuft_ = np.where((Y > 650)[..., None], sd_, detail(0, 60, 8)); ta = np.arctan2(Y - 885, X - 468) * 200; cream = 1 - smooth(ell(468, 885, 178, 226) + (tuft_.mean(2) - 1) * 60 + (noise1(ta / 1.9 + 900, 71) - .5) * 40 + (noise1(ta / 6 + 900, 72) - .5) * 22, -20, 14)     # the edge of his pale tummy, under paper and arm
 low_o = spread(SRC, ((grown < .02) & (ALPHA > .9) & (sat > 75) & (X > 716) & (Y > 660)).astype(np.float32)); low_c = np.array((206, 193, 180), np.float32) * (1 - .10 * smooth(np.hypot(X - 455, Y - 830), 60, 190))[..., None]
 low_b = np.where((Y > 650)[..., None], lay(low_o, low_c, cream), low_b); tuft_ = lay(tuft_, np.clip(tuft_.mean(2, keepdims=True), .78, 1.12), np.where(Y > 650, cream, 0)); BODY = lay(SRC, low_b * tuft_, hidden)
+lift = blur(cv2.dilate(poly(ARM), np.ones((31, 31), np.uint8)), 12) * np.where(Y > 650, 1 - cream, 0); BODY *= 1 + lift[..., None] * np.array((.13, .17, .22), np.float32)      # the arm's own shade: stash.js puts it back while the arm is down
 bodym = poly([(713, 606), (745, 640), (770, 690), (784, 735), (900, 760), (900, 1030), (100, 1030), (100, 700), (297, 611), (345, 555), (672, 552)], 1.5)
 BODY_A = np.where(Y > 606, ALPHA, 1) * bodym
 
-# ---------------- paw: he has hands, but the paper hides them. A ball of his own hair (from an ear's tip), in his arm's colour ----------------
-def paw(size=128, rad=44.0):
-    y, x = np.mgrid[0:size, 0:size].astype(np.float32); x = x - size / 2 + .5; y = y - size / 2 + .5; k = 88 / rad
-    a = np.arctan2(y, x); q = np.hypot(x, y); a2 = np.abs(np.mod(a + math.radians(38) + math.pi, 2 * math.pi) - math.pi); a2 = np.where(a2 > 1.35, 2.7 - a2, a2) - math.radians(38)
-    mx, my = (820 + q * k * np.cos(a2)).astype(np.float32), (152 + q * k * np.sin(a2) + PT).astype(np.float32)
-    im = cv2.remap(blur(SRC, .8), mx, my, cv2.INTER_LINEAR); al = cv2.remap(blur(ALPHA, .8), mx, my, cv2.INTER_LINEAR); lo = blur(im, 10)
-    d = np.clip(im / np.maximum(lo, 1), .7, 1.35); d = 1 + (d.mean(2, keepdims=True) - 1) * 1.1; light = 1.06 - .30 * smooth((y * .8 + x * .35) / rad, -.7, 1.0) - .12 * smooth(q / rad, .5, 1.0)
-    return np.clip(d * np.array((206, 136, 96), np.float32) * light[..., None], 0, 255), np.clip(al * 1.9 - .15, 0, 1) * inside(q - rad * 1.1, 4)
+# ---------------- paw: he has hands, but the paper hides them. A ball of the fur at the end of his own arm ----------------
+def paw(size=128, rad=45.0):
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32); x = x - size / 2 + .5; y = y - size / 2 + .5; a, q = np.arctan2(y, x), np.hypot(x, y); lean = noise1(a * 3.2 + 40, 61) * 5
+    u = np.mod((a - math.pi / 2) * rad * .62 + 400 * 44 + 22 + lean, 88); u = np.where(u < 44, u, 88 - u) - 22                                      # round the ball = back and forth across the arm
+    g = lambda im, mx, my: cv2.remap(im, mx.astype(np.float32), (my + PT).astype(np.float32), cv2.INTER_CUBIC)
+    rim = g(SRC, 648 + u, 944 - (rad - q) * 1.05 - u * u * .012); al = g(arm_m, 648 + u, 944 - (rad - q) * 1.05 - u * u * .012); mid = g(SRC, 664 + x * .9, 830 + y * .9); k = smooth(q / rad, .25, .62)[..., None]
+    im = mid * (1 - k) + rim * k; d = np.clip(im / np.maximum(blur(im, 7), 1), .68, 1.4); light = 1.08 - .30 * smooth((y * .8 + x * .35) / rad, -.7, 1.0) - .10 * smooth(q / rad, .5, 1.0)
+    return np.clip(d * np.array((199, 134, 97), np.float32) * light[..., None], 0, 255), np.clip(al, 0, 1) * inside(q - rad * 1.12, 3)
 PAW, PAW_A = paw()
 
 # ---------------- eyes: white, black, window reflections, two bright spots, and a lid of his own hair ----------------

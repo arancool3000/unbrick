@@ -362,7 +362,8 @@ def windows(fix):
     if isinstance(errs, dict): errs = [errs]
     stuck = []
     for e in errs:
-        code = e.get("ConfigManagerErrorCode"); name = e.get("Name") or e.get("PNPDeviceID")
+        code = e.get("ConfigManagerErrorCode"); name = e.get("Name") or "A device Windows has no name for"
+        if not e.get("Name"): log(f"unnamed: {e.get('PNPDeviceID')}")
         if code == 45: continue   # just a memory of an unplugged device
         if code == 22: note(f"{name} was switched off in Device Manager. If that wasn't on purpose: open Device Manager, right-click it, Enable device"); continue   # someone's choice: never undone
         problem(f"{name} [{e.get('PNPClass') or 'device'}, code {code}]: {WIN_CODES.get(code, 'has a problem Windows did not explain')}")

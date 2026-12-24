@@ -34,9 +34,9 @@ def win_check():
     if not edition: say("  WARNING: Windows didn't answer, so the product key couldn't be checked. Note it down yourself before reinstalling.")
     else:
         try:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "windows-key.txt"), "w", encoding="utf-8") as f:
-                f.write(f"{edition} {ver}\nFirmware product key: {key or '(none found in the firmware)'}\n")
+            if key: os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "windows-key.txt") if key else os.devnull, "w", encoding="utf-8") as f:
+                f.write(f"{edition} {ver}\nFirmware product key: {key}\n")
         except OSError: saved = False
         say(f"  {edition} {ver}. " + ("No key in the firmware: most such PCs reactivate by themselves (check Settings > System > Activation says so first)." if not key else
             "Firmware key saved on the stick (Prepared/.../windows-key.txt)." if saved else

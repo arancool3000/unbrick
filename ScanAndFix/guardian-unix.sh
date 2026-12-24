@@ -101,7 +101,8 @@ py_ok() { "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 
 pick_python() {
   local p
   if [ "$KIND" = mac ]; then      # never /usr/bin/python3: without Apple's tools it only pops up an installer
-    set -- /Library/Developer/CommandLineTools/usr/bin/python3 "$(xcode-select -p 2>/dev/null)/usr/bin/python3" /Library/Frameworks/Python.framework/Versions/Current/bin/python3
+    p=$(xcode-select -p 2>/dev/null); case "$p" in /?*) p="$p/usr/bin/python3" ;; *) p="" ;; esac
+    set -- /Library/Developer/CommandLineTools/usr/bin/python3 "$p" /Library/Frameworks/Python.framework/Versions/Current/bin/python3
   else set -- /usr/bin/python3 "$(command -v python3 2>/dev/null)"; fi
   for p in "$@"; do
     if [ -n "$p" ] && [ -x "$p" ] && py_safe "$p" && py_ok "$p"; then PY=$p; return 0; fi
@@ -201,7 +202,7 @@ do_install() {
         q launchctl bootout "system/$LABEL" || q launchctl unload -w "$PLIST"; rm -f "$PLIST"
         warn "the Guardian already on this Mac used a copy of Python that any program could change, which isn't safe, so it has been switched off"
       fi
-      say "  Guardian needs Apple's own copy of Python, and this Mac doesn't have it yet. Any other copy could be changed by any program, which isn't safe for something that always runs as administrator."
+      say "  Guardian needs Apple's own copy of Python, which this Mac doesn't have yet. (Other copies can be changed by any program, which isn't safe for something that always runs as administrator.)"
       say "  It's free: open Terminal, type  xcode-select --install  and press Return. When that has finished, press Install next to Guardian again."
     else
       say "  Python 3 is needed and isn't installed. Install it (for example: sudo apt install python3), then try again."
@@ -255,11 +256,13 @@ do_install() {
   fi
   if [ "$KIND" = linux ] && ! command -v inotifywait >/dev/null 2>&1; then
     say "  installing inotify-tools (needed to watch files)"
+    had=$(dpkg-query -W -f='${Package}\n' 2>/dev/null | sort)
     if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive q timeout 900 apt-get install -y -qq inotify-tools
     elif command -v dnf >/dev/null 2>&1; then q timeout 900 dnf install -y -q inotify-tools
     elif command -v pacman >/dev/null 2>&1; then q timeout 900 pacman -S --noconfirm --needed inotify-tools
     elif command -v zypper >/dev/null 2>&1; then q timeout 900 zypper -n install inotify-tools; fi
-    if command -v inotifywait >/dev/null 2>&1; then touch "$MARK/inotify-ours"
+    if command -v inotifywait >/dev/null 2>&1; then   # what is new, so that Remove can take exactly that away
+      dpkg-query -W -f='${Package}\n' 2>/dev/null | sort | while IFS= read -r p; do printf '%s\n' "$had" | grep -qxF -- "$p" || echo "$p"; done > "$MARK/inotify-ours"
     else warn "inotify-tools couldn't be installed (no internet?). Protection starts once it's installed."; fi
   fi
   chown -R 0:0 "$DEST/ScanAndFix" "$DEST/Tools" "$MARK" 2>/dev/null
@@ -385,7 +388,7 @@ EOF
 # =====================================================================================================
 do_uninstall() {
   need_root
-  local m=4 r stamp saved="" kept="" rel n
+  local m=4 r stamp kept="" rel n stay=0 f
   if [ ! -d "$MARK" ] && [ ! -f "${UNITFILE:-$PLIST}" ]; then
     if ! server_mode && { [ -n "$(ls -A "$DEST/Quarantine" 2>/dev/null)" ] || [ -s "$DEST/Reports/alerts.log" ]; }; then
       move_leftovers; return 0
@@ -412,7 +415,7 @@ do_uninstall() {
     set -- $(refs remove < "$MARK/refs-created")
     if [ "$1" = "?" ]; then say "  left in place (couldn't check them)"
     else
-      say "  removed $4 unchanged reference file(s)"
+      say "  removed $4 unchanged reference file(s)"; stay=$(( ${3:-0} + ${2:-0} ))
       [ "${3:-0}" -gt 0 ] && say "  $3 couldn't be read and were left in place"
       [ "${2:-0}" -gt 0 ] && warn "$2 reference file(s) were changed by something and were left in place (worth a virus scan)"
     fi
@@ -420,9 +423,10 @@ do_uninstall() {
     n=0; r=0
     while IFS= read -r rel; do
       [ -f "$rel" ] && [ ! -L "$rel" ] || continue
-      if cmp -s "$rel" "$DEST"/Vault/*/"$(basename "$rel")" && rm -f "$rel"; then n=$((n + 1)); else r=$((r + 1)); fi
+      for f in "$DEST"/Vault/*; do cmp -s "$rel" "$f/${rel##*/}" && rm -f "$rel" && break; done
+      if [ -e "$rel" ]; then r=$((r + 1)); else n=$((n + 1)); fi
     done < "$MARK/refs-created"
-    say "  removed $n unchanged reference file(s)"
+    say "  removed $n unchanged reference file(s)"; stay=$r
     [ $r -gt 0 ] && say "  $r were changed or couldn't be read, so they were left in place"
   fi
 
@@ -468,8 +472,8 @@ do_uninstall() {
       done < "$MARK/created"
     fi
     rm -rf "$DEST/ScanAndFix/guardian-unix.sh" "$DEST/ScanAndFix/__pycache__"
-    if [ -f "$MARK/inotify-ours" ] && command -v apt-get >/dev/null 2>&1; then
-      DEBIAN_FRONTEND=noninteractive q timeout 600 apt-get remove -y -qq inotify-tools
+    if [ -f "$MARK/inotify-ours" ] && command -v dpkg >/dev/null 2>&1; then   # dpkg refuses if something else needs one by now
+      ours=$(grep -E '^(inotify-tools|libinotifytools0[a-z0-9]*)$' "$MARK/inotify-ours"); for p in inotify-tools $(printf '%s\n' "$ours" | grep -vx inotify-tools); do q dpkg -r "$p"; done
     fi
     rm -rf "$MARK"
     # data folders: the Vault originals can always be made again (the stick keeps its own); what was
@@ -483,6 +487,7 @@ do_uninstall() {
   echo
   if [ -n "$kept" ]; then say "Guardian is removed. What it caught is kept in $DEST/Quarantine until you move it to the stick."
   elif [ -d "$DEST" ]; then say "Guardian is removed. Other Unbrick files in $DEST were left as they were."
+  elif [ "$stay" -gt 0 ]; then say "Guardian is removed. $stay of its reference files stayed where they are: you can delete them (Unbrick reference - do not delete)."
   else say "Guardian is removed: nothing of it is left on this computer."; fi
   return 0
 }
@@ -505,7 +510,7 @@ move_leftovers() {
 
 # =====================================================================================================
 do_status() {
-  local s n c last age on=1 bad="" old="" seen=""
+  local s n c last age on=1 bad="" old="" seen="" unsafe=""
   echo "[1/1] Guardian status"
   if [ ! -d "$DEST/ScanAndFix" ] || [ ! -d "$MARK" ]; then
     echo "Guardian isn't on this computer. To add it, press Install next to Guardian in Unbrick, or run  sudo bash \"$0\" install"; return 0
@@ -522,7 +527,7 @@ do_status() {
     elif [ -f "$PLIST" ]; then on=0; echo "  WARNING: tripwire isn't running"
     else on=0; echo "  WARNING: tripwire isn't set to start"; fi
     if [ -f "$DEST/Reports/tripwire-status.txt" ]; then echo "  last check: $(cut -c1-200 "$DEST/Reports/tripwire-status.txt")"; fi
-    if unsafe_mac && [ -f "$PLIST" ]; then on=0; echo "  WARNING: it runs with a copy of Python that any program can change, which isn't safe"; fi
+    if unsafe_mac; then unsafe=1; echo "  WARNING: it runs with a copy of Python that any program can change, which isn't safe"; fi
   fi
   if pick_python; then
     set -- $(refs count)
@@ -558,6 +563,7 @@ do_status() {
   # one last line: what it comes down to, and the best next step
   if [ -n "$bad" ]; then echo "ALERT a reference file was changed. Only ransomware or a person opening and saving it does that: plug in the stick and run Scan and Fix now."
   elif [ $on = 0 ]; then echo "Guardian isn't protecting this computer. Press Install next to Guardian in Unbrick to set it up again."
+  elif [ -n "$unsafe" ]; then echo "Guardian is on, but has to be set up again to be safe: press Install next to Guardian in Unbrick."
   elif [ "$n" -gt 0 ]; then echo "Guardian is on and has caught something (see above). If you haven't yet, plug in the stick and run Scan and Fix."
   elif [ "$seen" = 0 ]; then echo "Guardian is running, but macOS won't let it see your folders, so it can't protect them. Keep a backup on a drive you unplug afterwards."
   elif [ -n "$old" ] && [ "$KIND" = linux ]; then echo "Guardian is on and has caught nothing, but it knows no viruses newer than $age days. Update the stick, then press Install next to Guardian again."

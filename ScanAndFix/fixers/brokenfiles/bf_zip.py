@@ -796,7 +796,7 @@ def repair(path, name_for, kind_hint=None):
                 if data:
                     fixed = close_xml(data, safe_for(e.name))
                     if fixed:
-                        parts[e.name] = fixed; rescued.append((e, len(data)))
+                        parts[e.name] = fixed; rescued.append((e, min(len(fixed), len(data))))      # what was kept
         all_text_parts = dict(parts)
         for e in partial + bad:
             if e.name not in all_text_parts and e.name.lower().endswith(XML_EXT):
@@ -829,7 +829,9 @@ def repair(path, name_for, kind_hint=None):
                 x = parts["META-INF/manifest.xml"].decode("utf-8", "replace")
                 def k(m):
                     p = m.group(1)
-                    return m.group(0) if (p == "/" or p.endswith("/") or p in present) else ""
+                    if p == "/" or p.endswith("/") or p in present:
+                        return m.group(0)
+                    lost_refs.append(p); return ""
                 parts["META-INF/manifest.xml"] = re.sub(r'<manifest:file-entry[^>]*manifest:full-path="([^"]*)"[^>]*/>', k, x).encode("utf-8")
 
         out = name_for(ext)
@@ -886,16 +888,16 @@ def repair(path, name_for, kind_hint=None):
             return Outcome(st, msg + ".", saved, outputs)
 
         # documents
-        main_frac = 1.0
+        main_frac = 1.0; kept = dict((e.name, n) for e, n in rescued)
         for e, got in rescued:
             if e.name == main or (fam == "odf" and e.name == "content.xml"):
                 main_frac = got / float(e.usize) if e.usize else None
-        if fam == "xlsx":
-            sheet_es = [e for e in entries if e.name.startswith("xl/worksheets/sheet")]
-            if sheet_es:
-                tot = sum(e.usize or e.got for e in sheet_es)
-                gotb = sum((e.usize if e.status == "good" else e.got) or 0 for e in sheet_es)
-                main_frac = gotb / float(tot) if tot else main_frac
+        pages = {"xlsx": "xl/worksheets/sheet", "pptx": "ppt/slides/slide"}.get(fam)
+        page_es = [e for e in entries if pages and e.name.startswith(pages)]
+        if page_es:
+            tot = sum(e.usize or e.got for e in page_es)
+            gotb = sum((e.usize or e.got) if e.status == "good" else kept.get(e.name, 0) for e in page_es)
+            main_frac = gotb / float(tot) if tot else main_frac
         if not main_ok:
             text = text_of(fam, all_text_parts)
             if text:
@@ -909,18 +911,24 @@ def repair(path, name_for, kind_hint=None):
             _quiet_remove_own(out)
             return Outcome("failed", "The main part of the document is missing or unreadable, and no text could be "
                                      "rescued. Try Deep Recovery to look for an earlier copy or an autosave.")
+        dropped = [e.name for e in bad + partial if e.name not in parts]
         if main_frac is not None and main_frac < 0.999:
             bits.append("about %s of the main %s" % (pct(main_frac), {"docx": "text", "xlsx": "sheet data",
                                                                      "pptx": "slides", "odf": "content"}.get(fam, "content")))
+        elif pages and any(n.startswith(pages) for n in dropped + lost_refs):
+            bits.append("every %s that could be read" % ("sheet" if fam == "xlsx" else "slide"))
         else:
             bits.append("all of the main %s" % {"docx": "text", "xlsx": "sheet data", "pptx": "presentation",
                                                 "odf": "content", "epub": "book"}.get(fam, "content"))
-        dropped = [e.name for e in bad + partial if e.name not in parts]
         if dropped or lost_refs:
             lost = sorted(set(dropped + lost_refs))
             bits.append("%d damaged or missing part%s left out (%s)" % (
                 len(lost), "" if len(lost) == 1 else "s", _describe(lost)))
-        if lost_tail and expected is None:
+        # with the index gone, only the document's own list of parts can tell whether the end of it is missing
+        sure = not lost_tail or fam in MAIN or (fam == "odf" and any(e.name == "META-INF/manifest.xml" for e in good))
+        if rescued and main_frac is not None and main_frac >= 0.999:
+            notes.append("a few words or values may be wrong where the damage was")
+        if not sure:
             notes.append("the end of the file was missing; anything stored there (often settings, document "
                          "properties or the last pictures) is gone")
         # also keep the plain text whenever the text itself was cut
@@ -932,8 +940,8 @@ def repair(path, name_for, kind_hint=None):
                 outputs.append(tout)
                 notes.append("a plain-text copy of everything readable was saved too")
         if problems:
-            notes.append("the rebuilt file still reports: " + "; ".join(problems))
-        whole = main_frac is not None and main_frac >= 0.999 and not dropped and not lost_refs and not problems
+            notes.append("still wrong with it: " + "; ".join(problems))
+        whole = main_frac is not None and main_frac >= 0.999 and not dropped and not lost_refs and not problems and not rescued and sure
         st = "repaired" if whole else "partial"
         return Outcome(st, "Rebuilt the document: " + ", ".join(bits) + ".",
                        main_frac if main_frac is not None else None, outputs, notes)
@@ -980,7 +988,6 @@ def _office_fixups(fam, parts, raw, present, notes, lost_refs):
     if main in present and mrels not in present:
         x, ids = rebuild_main_rels(fam, present)
         parts[mrels] = x; present.add(mrels)
-        notes.append("rebuilt the list of the document's parts")
         if fam == "xlsx" and main in parts:
             # point the workbook's sheets at the rebuilt ids
             sheets = sorted((n for n in ids if n.startswith("xl/worksheets/")), key=lambda n: int(re.sub(r"\D", "", n)))
@@ -1027,7 +1034,6 @@ def _office_fixups(fam, parts, raw, present, notes, lost_refs):
     # 4. top-level relationships
     if "_rels/.rels" not in present:
         parts["_rels/.rels"] = default_rels(fam, present); present.add("_rels/.rels")
-        notes.append("rebuilt the package's table of contents")
     # 5. spreadsheet details that make Excel refuse a file
     if fam == "xlsx":
         ss = parts.get("xl/sharedStrings.xml")
@@ -1134,5 +1140,6 @@ def _pptx_layouts(parts, present, notes):
             parts[rn] = x.encode("utf-8")
         _add_rel(parts, rn, "rId901", "slideLayout", "../slideLayouts/slideLayout901.xml")
         present.add(rn)
-    notes.append("%d slide%s had lost their layout; a plain layout was added so they open"
-                 % (len(orphans), "" if len(orphans) == 1 else "s") if orphans else "the slide master was lost; a plain one was added")
+    notes.append("%d slide%s had lost the design behind %s; a plain one was added" % (
+        len(orphans), "" if len(orphans) == 1 else "s", "it" if len(orphans) == 1 else "them") if orphans else
+        "the design behind the slides was lost; a plain one was added")

@@ -225,7 +225,7 @@ if num "${off#-}"; then
   fi
 else
   yr=$(date +%Y)
-  say_ "  could not check the time online (no internet connection). This Mac says: $(date)"
+  say_ "  could not check the time online. This Mac says: $(date)"
   if num "$yr" && { [ "$yr" -lt 2025 ] || [ "$yr" -gt 2045 ]; }; then
     warn "the year looks wrong ($yr). Set the date in System Settings > General > Date & Time."; fi
 fi
@@ -496,7 +496,7 @@ else
   fi
 fi
 say_ "  To see or change the whole list yourself: Chrome, Edge, Brave: Settings > Privacy and security > Site settings > Notifications. Safari: Settings > Websites > Notifications. Firefox: Settings > Privacy & Security > Notifications."
-say_ "  Tip: when a website asks to 'Allow notifications', choose Block. Real virus warnings never come from a website."
+say_ "  Tip: when a website asks to 'Allow notifications', choose Block. A real virus message never comes from a website."
 
 # ---------- 10. battery, network, hardware ----------
 say_ ""; say_ "[10/$N] Battery, network, hardware test"
@@ -522,7 +522,7 @@ else say_ "  no battery (desktop Mac)"; fi
 online() { ping -c1 -t3 1.1.1.1 >/dev/null 2>&1 || curl -sI --max-time 6 https://www.apple.com >/dev/null 2>&1 || curl -skI --max-time 6 https://www.apple.com >/dev/null 2>&1; }
 if [ "$NET_REACHED" = yes ] || online; then say_ "  internet OK"
 else
-  say_ "  no internet connection"
+  warn "no internet connection. Check that Wi-Fi is on, then restart the router."
   if ask "  Refresh the network (clear the DNS cache and ask the router for a new address)?"; then
     ok=yes
     as_root dscacheutil -flushcache >/dev/null 2>&1 || ok=no
@@ -534,7 +534,7 @@ else
     if [ "$ok" = no ]; then say_ "  could not refresh the network: it needs admin rights. Restart the Mac and the router instead."
     else
       i=0; while [ $i -lt 10 ] && ! online; do sleep 2; i=$(( i + 1 )); done
-      if online; then fixed "network refreshed: the internet works again"
+      if online; then fixed "network refreshed: the internet works again"; done_with "no internet connection"
       else say_ "  still no internet. Check Wi-Fi is on and connected, then restart the router."; fi
     fi
   fi
@@ -692,6 +692,7 @@ while IFS='#' read -r what todo; do
 done <<'FIRST'
 it is FAILING#copy your files to another drive today, because this disk says it is about to fail.
 very little free space#free some space, because the Mac can freeze when it is this full. Empty the Bin, then look in Downloads.
+no internet connection#get the internet back: check that Wi-Fi is on, then restart the router.
 file system errors#run First Aid from Recovery Mode, as step 2 describes.
 downloads or hides what it runs#look at the start-up item named in step 7, and get it checked if you didn't set it up.
 runs an unsigned#look at the start-up item named in step 7, and get it checked if you don't know it.
@@ -723,7 +724,7 @@ else answer="all good. Nothing here needs your attention."; fi
 [ -n "$UNSURE" ] && answer="$answer Not checked: $UNSURE (the steps above say why)."
 say_ ""; say_ "Done. Report saved to $REPORT"
 say_ "Result: $answer"
-[ -n "$TMPBASE" ] && [ "$IS_ROOT" = yes ] && num "$TUID" && chown -R "$TUID" "$TMPBASE"      # the person has to be able to open their own report
+case "$TMPBASE" in */Unbrick-files.??????|*/unbrick.??????) [ "$IS_ROOT" = yes ] && num "$TUID" && chown -R "$TUID" "$TMPBASE";; esac   # so the person can open their own report
 if [ "$MODE" = ask ] && [ "$TTY_OK" = yes ]; then
   printf 'Ask an AI (Claude or ChatGPT) to help fix what was found? [y/N] '; a=""; read -r a </dev/tty
   case "$a" in [yY]*) bash "$STICK/ScanAndFix/ai-help.sh" "$REPORT" </dev/tty 2>/dev/tty;; esac

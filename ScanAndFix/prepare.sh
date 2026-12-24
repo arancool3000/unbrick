@@ -62,6 +62,7 @@ else
   to_get_ >"$L/get"; get=$(awk '{print $2}' "$L/get"); need=$(awk '{s+=$1} END{printf "%d", s}' "$L/get")
   need=$(( (need+1048575)/1048576 )); have_mb=$(free_mb); have_mb=${have_mb:-0}; n=$(printf '%s\n' "$pk" | grep -c .)
   if [ -z "$get" ] && [ -s "$L/wanted" ]; then say_ "  all $n packages are already stored"
+  elif [ ! -s "$L/wanted" ]; then PART=1; say_ "  WARNING: this computer has no up-to-date list of packages, so none were fetched. Type: sudo apt update   then run this again"
   else
     say_ "  $n packages, $(echo $get | wc -w) of them still to fetch: about ${need} MB, with ${have_mb} MB free on the stick"
     busy_ "downloading"

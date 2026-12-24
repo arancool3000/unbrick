@@ -8,6 +8,7 @@ MODE=scan explains only. MODE=auto (Fix) asks the computer to look for screens a
 switches to Duplicate (Win+P) so the picture shows on the projector. Undo: press Win+P and pick the old mode.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 def mac_screens():

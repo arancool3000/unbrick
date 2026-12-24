@@ -4,6 +4,7 @@ Mac (ioreg, pmset), Windows (powercfg /batteryreport, /requests) and Linux (the 
 Read-only: says what to change.
 """
 import re, glob
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 POWER = "/sys/class/power_supply"

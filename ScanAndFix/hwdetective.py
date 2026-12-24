@@ -217,7 +217,8 @@ def memory_slots():
         for r in ps_json(r"Get-CimInstance Win32_PhysicalMemory | Select-Object DeviceLocator,BankLabel,Capacity,Speed,Manufacturer,PartNumber | ConvertTo-Json -Compress"):
             if isinstance(r, dict):
                 gb = f"{int(r.get('Capacity') or 0) // 2**30} GB"
-                sticks.append((f"{r.get('BankLabel') or ''} {r.get('DeviceLocator') or ''}".strip(), gb, f"{r.get('Speed') or ''} MHz {r.get('Manufacturer') or ''} {r.get('PartNumber') or ''}".strip()))
+                told = lambda *k: " ".join(v for v in (str(r.get(x) or "").strip() for x in k) if v and not re.fullmatch(r"(?i)none|0|unknown|undefined|not specified|to be filled.*", v))      # makers leave these blank in odd ways
+                sticks.append((told("BankLabel", "DeviceLocator") or "Memory", gb, " ".join(x for x in (f"{r['Speed']} MHz" if r.get("Speed") else "", told("Manufacturer", "PartNumber")) if x)))
     else:
         try: j = json.loads(run(["system_profiler", "SPMemoryDataType", "-json"], 60) or "{}")
         except ValueError: j = {}

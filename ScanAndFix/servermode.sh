@@ -76,9 +76,12 @@ ask() {   # MODE=auto: yes. MODE=scan: no. Otherwise ask on the terminal.
     scan) return 1;;
   esac
   local a=""
-  if { printf '  %s [y/N] ' "$1" >/dev/tty; } 2>/dev/null && read -r a </dev/tty 2>/dev/null; then
-    case $a in y|Y|yes|Yes|YES) return 0;; esac
-  else say "  (no one to answer: run it with MODE=auto to go ahead without questions)"; fi
+  # (started from the app there is no keyboard to answer with: reading from it would wait for ever)
+  case "$(ps -o stat= -p $$ 2>/dev/null || echo +)" in *+*)
+    if { printf '  %s [y/N] ' "$1" >/dev/tty; } 2>/dev/null && read -r a </dev/tty 2>/dev/null; then
+      case $a in y|Y|yes|Yes|YES) return 0;; esac; return 1; fi;; esac
+  say "  This needs your yes, because it changes who can connect to this computer. Open a terminal and type:"
+  say "    sudo bash \"$SELF\" on"
   return 1
 }
 backup_file() {   # keep the ORIGINAL copy of a file we change (the first one only)
@@ -578,7 +581,7 @@ plan() {
   command -v apt-get >/dev/null 2>&1 && say "  4. install security updates automatically" || say "  4. (no apt: automatic updates skipped)"
   if [ "$KEY_USERS" -gt 0 ]; then say "  5. SSH: key-only login ($KEY_USERS account(s) have a key), no root login"
   else say "  5. SSH: no root login; password login stays on (no account has an SSH key)"; fi
-  local sp lp; sp=$(ssh_ports); lp=$(listen_ports)
+  local sp lp; sp=$(ssh_ports); [ -n "$sp" ] || sp=22; lp=$(listen_ports)
   say "  6. firewall ($(fw_kind)): keep open replies, SSH (${sp% }) and what is listening (${lp% }); block other incoming"
   say "  7. watch outbound connections; cut unknown programs off if the tripwire fires"
   say "  SSH and firewall changes undo themselves after 2 minutes unless confirmed."
@@ -586,7 +589,7 @@ plan() {
 do_on() {
   if [ "${MODE:-ask}" = scan ]; then plan; return 0; fi
   if [ "$SRC" = "$OPT" ] && [ ! -f "$OPT/ScanAndFix/live.py" ]; then say "Run this from the Unbrick stick."; return 1; fi
-  ask "Turn on server mode? (SSH and firewall changes undo themselves after 2 minutes unless you confirm)" || { say "Nothing changed."; return 0; }
+  ask "Turn on server mode? (SSH and firewall changes undo themselves after 2 minutes unless you confirm)" || { say "Nothing was changed."; return 1; }
   trap '' HUP PIPE      # a dropped SSH connection must not stop it half-way (the safety timer covers the rest)
   mkdir -p "$BK"; chmod 700 "$BK"; [ -n "$(getst on)" ] || setst on "$(date '+%F %T')"
   say "[1/7] ActiveRepair (SD card care)"; ar_on
@@ -606,7 +609,8 @@ do_on() {
   if [ -z "$(getst ssh_method)" ] && [ -z "$(getst fw)" ]; then guard_clear; fi
   if [ -f "$ST/pending" ]; then
     say "Server mode is ON ($WARN warning(s))."
-    say "IMPORTANT: within 2 minutes, open a NEW SSH window and check you can still log in. Then run:"
+    if command -v sshd >/dev/null 2>&1; then say "IMPORTANT: within 2 minutes, open a NEW SSH window and check you can still log in. Then run:"
+    else say "IMPORTANT: within 2 minutes, check that others can still reach what this computer offers. Then run:"; fi
     say "    $(me_cmd) confirm"
     say "If you don't, the SSH and firewall changes undo themselves (everything else stays on)."
   else
@@ -700,16 +704,16 @@ if command -v flock >/dev/null 2>&1 && exec 9>>"$ST/lock"; then
     *) flock -w 5 9 || { echo "Server mode is busy with another change right now. Wait a minute and try again."; exit 1; } ;;
   esac
 fi
-case $ACT in
-  on) do_on;;
+case $ACT in      # the app reads the exit code: anything but 0 means it did not happen
+  on) do_on; exit $?;;
   off) do_off;;
   status) do_status;;
   confirm) do_confirm;;
   rollback) do_rollback;;
   nightly) do_nightly;;
-  allow-network) netguard allow;;
+  allow-network) netguard allow; exit $?;;
   block)
     if [ -z "$ARG" ]; then echo "Say which program to cut off, for example: $(me_cmd) block /tmp/suspicious"; exit 1; fi
-    netguard block "$ARG";;
+    netguard block "$ARG"; exit $?;;
 esac
 exit 0

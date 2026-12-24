@@ -12,8 +12,9 @@ encrypted PC ask for its recovery key at the next start. So, before the repair:
   - BitLocker seen from outside Windows        -> boot/firmware changes only after the person confirms they have
                                                   the recovery key
   - looks like VeraCrypt (or unformatted)      -> left untouched
-Recovery keys and passphrases are only ever passed to the unlock tool through its standard input (never on a
-command line where possible, never in a file, a report or a log).
+Recovery keys and passphrases only ever reach the unlock tool through its standard input or its own prompt: never on a
+command line (other programs can read those), in a file, a report or a log. UNBRICK_KEY_STDIN_ONLY, set by the app, makes
+encryption.ps1 keep to that too: by hand in Windows PE it may otherwise fall back to manage-bde, which can't.
 
   python3 encryption.py gate <volume> <repair_kind> [--mode auto|ask|scan] [--key-stdin] [--json] [--confirmed]
       --key-stdin  the key comes on standard input (from the app's own key field), one line
@@ -573,6 +574,26 @@ def _map_name(dev):
     return "unbrick-" + re.sub(r"[^A-Za-z0-9_-]", "", os.path.basename(dev))[:40]
 
 
+# dislocker asks for a recovery key only on a terminal of its own, so this small separate program gives it one: the key comes in
+# on standard input and is typed when dislocker asks. What dislocker prints is thrown away, because it repeats the key.
+TYPE_KEY = r"""
+import os, pty, select, sys
+key = sys.stdin.buffer.read(); pid, fd = pty.fork()
+if pid == 0:
+    try: os.execvp(sys.argv[1], sys.argv[1:])
+    except OSError: os._exit(127)
+seen = b""
+while True:
+    try: got = os.read(fd, 4096)
+    except OSError: break
+    if not got: break
+    if key:
+        seen += got
+        if b"password" in seen.lower(): os.write(fd, key); key = b""
+s = os.waitpid(pid, 0)[1]; sys.exit(os.WEXITSTATUS(s) if os.WIFEXITED(s) else 1)
+"""
+
+
 def unlock(v, key, run=run, os_name=None):
     """Try to unlock with this key. Returns (device to repair, "") or ("", plain-English problem)."""
     s, dev = v["scheme"], v["device"]
@@ -593,17 +614,19 @@ def unlock(v, key, run=run, os_name=None):
             if rc == 0:
                 undo_note(f"{dev} (BitLocker) unlocked as /dev/mapper/{name} for a repair", f"sudo cryptsetup close {name}")
                 return "/dev/mapper/" + name, ""
-        if have("dislocker"):                    # older rescue systems: dislocker takes the key on its command line
+            if rc == 2: return "", "That key didn't unlock it."
+        if have("dislocker"):                    # older rescue systems. -p and -u with nothing after them: it asks for the key
             m = _dislocker_dir(dev)
             try: os.makedirs(m, mode=0o700, exist_ok=True)
             except OSError: return "", "It couldn't be unlocked right now."
-            flag = "-p" + key if re.fullmatch(r"[\d-]{48,55}", key) else "-u" + key
-            rc, _, _ = run(["dislocker", "-V", dev, flag, "--", m], secret=key, timeout=180,
-                           shown=f"dislocker -V {dev} *** -- {m}")
+            if re.fullmatch(r"[\d-]{48,55}", key):
+                rc, _, _ = run([sys.executable or "python3", "-I", "-S", "-c", TYPE_KEY, "dislocker", "-V", dev, "-p", "--", m],
+                               data=data, secret=key, timeout=180, shown=f"dislocker -V {dev} -p -- {m}")
+            else: rc, _, _ = run(["dislocker", "-V", dev, "-u", "--", m], data=data + b"\n", secret=key, timeout=180)
             if rc == 0 and os.path.isfile(os.path.join(m, "dislocker-file")):
                 undo_note(f"{dev} (BitLocker) unlocked at {m} for a repair", f"sudo umount {m}")
                 return os.path.join(m, "dislocker-file"), ""
-            return "", "That key didn't unlock it."
+            return "", "It couldn't be unlocked right now." if rc in (124, 126, 127) else "That key didn't unlock it."
         return "", "this system has no BitLocker unlock tool (cryptsetup 2.3 or newer, or dislocker)"
     if s in ("filevault", "apfs-encrypted"):
         base = ["diskutil", "apfs", "unlockVolume", dev, "-nomount", "-stdinpassphrase"]
@@ -795,6 +818,8 @@ def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read,
             notes.append(f"{dev} unlocked with the key you typed (the key was not saved).")
             return G(UNLOCKED, device=out)
         talk.tell(problem)
+    if key_stdin and problem:                    # the person is looking at the app's key box: just say why
+        return G(SKIP, f"{dev} is still locked. {problem} Your files are untouched.", needs_key=True, help_=help_)
     return G(SKIP, f"{dev} is locked ({name}), so the {WORDS[kind]} was skipped. "
                    + (problem + " " if problem else "") + "Your files are untouched: run this again once you have the key.",
              needs_key=True, help_=help_)

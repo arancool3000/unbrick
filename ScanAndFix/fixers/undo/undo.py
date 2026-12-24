@@ -1215,7 +1215,7 @@ def rollback_set(ctx, s, include_new=False):
             "sudo python3 '%s' rollback N --include-new" % (names(new), os.path.abspath(__file__)))
         return "nothing"
     if not want and not (include_new and new):
-        say("  Nothing to put back in that change: the packages are already at their earlier versions.")
+        say("  Nothing to put back in that change: the software is already at its earlier version, or no longer installed.")
         return "nothing"
     before = {k: installed_version(ctx, k) for k in want}
     entry = new_entry(ctx, "packages", "put %s back to the versions from before %s" % (names(sorted(want) or new), when_l(s["when"])))

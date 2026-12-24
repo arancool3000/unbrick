@@ -110,7 +110,7 @@ def put_back(p, plain, q, how):
             try: shutil.copystat(p, out)
             except OSError: pass
             try: os.chown(out, os.stat(p).st_uid, os.stat(p).st_gid)
-            except OSError: pass
+            except (OSError, AttributeError): pass              # Windows has no such thing: without this, nothing could ever be unlocked there
         shutil.move(p, unique(os.path.join(q, os.path.basename(p))))
     except OSError:
         note("write", f"  WARNING: could not write the unlocked copy of '{os.path.basename(p)}' (disk full or read-only?): left as it is")

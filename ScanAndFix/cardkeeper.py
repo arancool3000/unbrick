@@ -285,8 +285,10 @@ def run():
     db = fingerprint(load()); card_health(); last = os.path.join(STATE, "last-scrub")
     try: due = time.time() - os.path.getmtime(last) > 6.5 * 86400      # not "on Sundays": it may be switched off then
     except OSError: due = True
-    if due or os.environ.get("CARDKEEPER_SCRUB"): db, _ = scrub(db); open(last, "w").close()
+    due = due or bool(os.environ.get("CARDKEEPER_SCRUB"))
+    if due: db, _ = scrub(db)
     db = refresh(db); save(db)
+    if due: open(last, "w").close()
 
 def status():
     on = timer_on()

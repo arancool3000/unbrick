@@ -12,12 +12,13 @@ SRC, load, quiet = A.SRC, A.load, A.quiet
 UNDO = os.path.join(SRC, "fixers", "undo")
 TOOLS = {   # card -> (file, what in it names the record)
     "Start-up cleaner": ("startupcleaner.py", lambda m: m.undo_file(m.undo_name())), "Louder speakers": ("louder.py", lambda m: m.undo_file(m.undo_name())),
-    "Slow computer doctor": ("slowpc.py", lambda m: m.undo_path()), "Peripheral doctor": ("peripherals.py", lambda m: m.UNDO), "Missing drivers": ("drivers.py", lambda m: m.UNDO),
+    "Slow computer doctor": ("slowpc.py", lambda m: m.undo_path()), "Peripheral doctor": ("peripherals.py", lambda m: m.UNDO), "Missing drivers": ("drivers.py", lambda m: m.undo_file()),
     "Life support": ("lifesupport.py", lambda m: m.LOG), "Disk space doctor": ("diskspace.py", lambda m: m.MANIFEST), "Printer doctor (paper)": ("paperprinter.py", lambda m: os.path.join(m.SAVE, "last-readd.json")),
     "Scam and spying check": ("scamcheck.py", lambda m: os.path.join(m.UNDO, "20261224-101010", "files.json")), "Outbreak fixes": ("outbreak.py", lambda m: m.STATE),
     "Boot doctor": ("bootdoctor.py", lambda m: os.path.join(m.UNDO_ROOT, "20261224-101010", "manifest.json")), "Move to a new computer": ("migrate.py", lambda m: m.LAST),
     "Backups": ("backups.py", lambda m: m.MANIFEST), "Phone backups on the computer": ("phonebackups.py", lambda m: m.STATE), "Files that won't open": ("fileopen.py", lambda m: m.UNDO),
     "Meeting-room and video-call doctor": ("meetingroom.py", lambda m: m.undo_file("meetingroom")),
+    "Audio doctor": ("audiodoctor.py", lambda m: m.undo_file(m.undo_name())),
     "Repair broken files": ("fixers/brokenfiles/fixfile.py", lambda m: m.UNDO_LOG)}
 SCRIPTS = {   # card -> (file, the folder as it is written there)
     "Everyday fixes": ("fixers/apps/apps-common.sh", "$STICK/Quarantine/apps"), "Repair from the stick": ("offline-repair.sh", "$STICK/Undo/offline-repair"),

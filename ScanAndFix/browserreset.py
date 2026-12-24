@@ -4,6 +4,7 @@ Chrome, Edge, Brave, Firefox and Safari, on Mac and Windows. Read-only: lists th
 engine of every profile, flags likely hijacks, and gives the exact reset steps for each browser.
 """
 import re, glob, sys, os, json
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 HOME = os.environ.get("UNBRICK_HOME") or HOME   # as admin, "~" can be somebody else's
 

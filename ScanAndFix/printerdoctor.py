@@ -382,14 +382,31 @@ class Serial:
             else: os.close(self.fd)
         except Exception: pass
 
+def built_in_ports():
+    """Windows: the serial ports that are part of the PC itself (often COM1). Nothing on a USB cable ever shows up as one of those."""
+    out = set()
+    try:
+        import winreg
+        def keys(k): return [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+        top = r"SYSTEM\CurrentControlSet\Enum\ACPI"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, top) as k: found = [n for n in keys(k) if re.search(r"PNP050|DEV_050", n, re.I)]
+        for n in found:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{top}\\{n}") as k: each = keys(k)
+            for e in each:
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{top}\\{n}\\{e}\\Device Parameters") as k: out.add(str(winreg.QueryValueEx(k, "PortName")[0]).upper())
+                except OSError: pass
+    except (ImportError, OSError): pass
+    return out
+
 def candidate_ports():
     if OS == "Darwin": pats = ["/dev/cu.usbserial*", "/dev/cu.usbmodem*", "/dev/cu.wchusbserial*", "/dev/cu.SLAB*"]
     elif OS == "Linux": pats = ["/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*"]
     else:
         import ctypes
-        out = []; b = ctypes.create_unicode_buffer(256)
+        out = []; b = ctypes.create_unicode_buffer(256); own = built_in_ports()
         for i in range(1, 64):
-            if ctypes.windll.kernel32.QueryDosDeviceW(f"COM{i}", b, 256): out.append(f"COM{i}")
+            if f"COM{i}" not in own and ctypes.windll.kernel32.QueryDosDeviceW(f"COM{i}", b, 256): out.append(f"COM{i}")
         return out
     seen, out = set(), []
     for p in pats:

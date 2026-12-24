@@ -54,7 +54,9 @@ try {
   switch ($Action) {
     'install'   { Install }
     'run'       { exit (RunCheck) }
-    'uninstall' { Unregister-ScheduledTask -TaskName $Task -Confirm:$false; if (Get-ScheduledTask -TaskName $Task) { Say 'WARNING: Windows would not remove the self-repair schedule.'; exit 1 }; Note 'uninstalled'; Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair schedule removed." }
+    'uninstall' { Unregister-ScheduledTask -TaskName $Task -Confirm:$false; if (Get-ScheduledTask -TaskName $Task) { Say 'WARNING: Windows would not remove the self-repair schedule.'; exit 1 }
+                  Remove-Item $Dir -Recurse -Force; if (Test-Path $Dir) { Say "The folder $Dir could not be removed. It does nothing by itself, and you can delete it." }      # its copy and its log
+                  Say "$(Get-Date -Format HH:mm:ss) FIXED Self-repair schedule removed." }
     default     { $t = Get-ScheduledTask -TaskName $Task; Say ("Self-repair: " + $(if ($t) { 'on' } else { 'off' }))
                   if (Test-Path $Log) { Say ('Last result: ' + (Get-Content $Log -Tail 1)) } }
   }

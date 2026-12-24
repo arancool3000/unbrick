@@ -8,7 +8,7 @@ FILES = ["windows-scan-fix.ps1", "behaviour-windows.ps1", "guardian.ps1", "defen
 PWSH = os.environ.get("UNBRICK_PWSH") or shutil.which("pwsh")
 need = unittest.skipUnless(PWSH, "PowerShell is not installed")
 def src(n):
-    with open(os.path.join(SAF, n), encoding="utf-8", newline="") as f: return f.read()
+    with open(os.path.join(SAF, n), encoding="utf-8") as f: return f.read()
 def noise(seed, n): return random.Random(seed).randbytes(n)
 
 class Static(unittest.TestCase):
@@ -122,7 +122,10 @@ $av = $true
     def test_shield_install_twice_then_undo(self):
         s = self.script("defender-shield.ps1")
         o = self.ps(self.SHIELD + f"& '{s}' install; & '{s}' install; & '{s}' uninstall; \"END $($pref.ids.Count) $($pref.acts -join ',') $($pref.pua) $($pref.net)\"")
-        self.assertIn("END 1 2 2 0", o); self.assertIn("8 of 8", o)
+        self.assertIn("END 1 2 2 0", o); self.assertIn("8 of 8", o); self.assertFalse(os.path.exists(self.p("pd", "UnbrickShield")), "its folder stays behind")
+    def test_self_repair_leaves_nothing_behind(self):
+        s = self.script("selfheal-windows.ps1"); self.put("pd/UnbrickSelfHeal/selfheal.log", "x installed")
+        o = self.ps(self.SHIELD + f"function Get-ScheduledTask {{}}; & '{s}' uninstall"); self.assertIn("FIXED Self-repair schedule removed", o); self.assertFalse(os.path.exists(self.p("pd", "UnbrickSelfHeal")))
     def test_shield_honest_when_it_cannot(self):
         s = self.script("defender-shield.ps1")
         self.assertNotIn("FIXED", self.ps(self.SHIELD + f"$av = $false; & '{s}' install")); self.assertNotIn("FIXED", self.ps(self.SHIELD + f"$deny = $true; & '{s}' install"))

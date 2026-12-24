@@ -5,7 +5,7 @@ OS = {"Linux": "linux", "Darwin": "mac", "Windows": "win"}[__import__("platform"
 
 # what the person would type in the app's box, for tools that need it
 TYPED = {"fixhelper": {"name": "laptop will not connect to wifi"}, "deeprecover": {"name": "holiday budget"}, "nopower": {"name": "dell"},
-         "tvrescue": {"name": "samsung UE55TU7100"}, "consolerescue": {"name": "ps5"}, "biosrescue": {"name": "dell 7XQ1234"}}
+         "settingsguide": {"what": "status", "permission": "full-disk"}, "tvrescue": {"name": "samsung UE55TU7100"}, "consolerescue": {"name": "ps5"}, "biosrescue": {"name": "dell 7XQ1234"}}
 # seconds before a look counts as hung (everything else: 120)
 LIMITS = {"apps": 240, "diskspace": 300, "deeprecover": 300, "explain": 240, "revive": 420, "lifesupport": 420, "slowpc": 180, "hwdetective": 180, "peripherals": 180, "migrate": 240,
           "brokenfiles": 240, "undo": 180, "phonebackups": 180, "drivers": 240, "backups": 180, "hardware": 180}
@@ -22,7 +22,7 @@ MORE = {
     "safety precheck": ("all", ["PY", "safety.py", "precheck", "--no-ask"], 60),
     "safety names": ("all", ["PY", "safety.py", "names", "HOME/Downloads"], 60),
     "outbreak list": ("all", ["PY", "outbreak.py", "list"], 30),
-    "settings guide status": ("all", ["PY", "settingsguide.py", "status", "full-disk"], 60),
+
     "status light": ("all", ["PY", "brain.py", "ping"], 30),
     "share preview": ("all", ["PY", "community.py", "share", "REPORT", "--show"], 60),
     "hide names in report": ("all", ["PY", "redact.py", "REPORT", "--summary", "-o", "TMP/clean.txt", "--force"], 60),
@@ -44,7 +44,7 @@ MORE = {
     "behaviour watch (dry run, win)": ("win", ["PS", "behaviour-windows.ps1", "-Stick", "STICK", "-DryRun", "-Seconds", "25", "-Watch", "TMP"], 150),
     "behaviour status (win)": ("win", ["PS", "behaviour-windows.ps1", "status"], 60),
     "encryption status": ("win", ["PS", "encryption.ps1", "-Status"], 60),
-    "disk guard": ("win", ["PS", "diskguard.ps1", "gate", "a test"], 120),
+    "disk guard": ("win", ["PS", "diskguard.ps1", "check"], 120),      # (its "gate" says nothing when all is well, on purpose)
 }
 
 # files that are never run on their own here, and why. A file in neither place is reported, so a new tool isn't forgotten.
@@ -84,6 +84,7 @@ def write(p, data):
 class Trip:
     """name, systems, fix and undo commands; plant() sets the fault up, fixed()/back() return None or what's wrong, clean() removes the fault."""
     systems = "linux mac win"; seconds = 300; env = {}; undo = None; same = True      # same: after undo the computer must be exactly as before the fix
+    told = ()      # (change, words): a change that may stay after undo, but only if the tool said so in these words
     def plant(self, x): pass
     def fixed(self, x): return None
     def back(self, x): return None
@@ -169,7 +170,8 @@ def simple(name, systems, fix, undo=None, seconds=300, same=True, **more):
 TRIPS = [
     Hosts(), Startup(), FileOpen(), BrokenFile(),
     simple("guardian: install, remove", "linux mac", [["SH", "guardian-unix.sh", "install"], ["SH", "guardian-unix.sh", "status"]], [["SH", "guardian-unix.sh", "uninstall"]], 420),
-    simple("guardian: install, remove (win)", "win", [["PS", "guardian.ps1", "install"]], [["PS", "guardian.ps1", "uninstall"]], 420),
+    simple("guardian: install, remove (win)", "win", [["PS", "guardian.ps1", "install"]], [["PS", "guardian.ps1", "uninstall"]], 420,
+           told=[(r"Windows Defender\\Real-Time Protection\\Disable\w+: 1 -> 0", r"real-time protection was off before Guardian, and it was left on")]),
     simple("auto-start: on, off", "linux mac", [["SH", "autostart-install.sh", "install", "--yes"], ["SH", "autostart-install.sh", "status"]], [["SH", "autostart-install.sh", "uninstall"]]),
     simple("auto-start: on, off (win)", "win", [["PS", "autostart-install.ps1", "install", "-Yes"], ["PS", "autostart-install.ps1", "status"]], [["PS", "autostart-install.ps1", "uninstall"]]),
     simple("Defender shield: on, off", "win", [["PS", "defender-shield.ps1", "install"], ["PS", "defender-shield.ps1", "status"]], [["PS", "defender-shield.ps1", "uninstall"]]),
@@ -182,7 +184,7 @@ TRIPS = [
     simple("slow computer", "linux mac win", [["PY", "slowpc.py"]], [["PY", "slowpc.py", "undo"]], 420),
     simple("life support", "linux mac win", [["PY", "lifesupport.py"]], [["PY", "lifesupport.py", "undo"]], 600),
     simple("plugged-in things", "linux mac win", [["PY", "peripherals.py"]], [["PY", "peripherals.py", "undo"]]),
-    simple("sound", "linux mac win", [["PY", "audiodoctor.py"]]),
+    simple("sound", "linux mac win", [["PY", "audiodoctor.py"]], [["PY", "audiodoctor.py", "undo"]]),
     simple("bluetooth", "linux mac win", [["PY", "btdoctor.py"]]),
     simple("meeting room", "linux mac win", [["PY", "meetingroom.py"]]),
 ]

@@ -166,6 +166,23 @@ def written(pid):
     return None
 
 
+def ended_children(pid):
+    """A counter that rises whenever a program this one started has ended (None if unknown)."""
+    if LIBPROC is not None:
+        ru = RUsage()
+        try:
+            if LIBPROC.proc_pid_rusage(int(pid), 2, ctypes.byref(ru)) == 0:
+                return ru.child_user_time + ru.child_system_time
+        except Exception:
+            pass
+        return None
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[8])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def exe_path(pid):
     if LIBPROC is not None:
         buf = ctypes.create_string_buffer(4096)
@@ -238,12 +255,13 @@ def system_process(name, path):
 def find_culprit(roots, again=True):
     """(pid, name, binary path, why) of the program writing most into the users' folders now, or None."""
     at_first = processes(); procs = dict(at_first)
-    before = {p: written(p) for p in procs}
+    before = {p: written(p) for p in procs}; ended = {p: ended_children(p) for p in procs}
     looks, parents, helpers = [], {}, {}
     t_end = time.time() + SAMPLE
     while len(looks) < 2 or time.time() < t_end:    # a few looks: files are opened and closed fast
-        for _ in range(8 if looks else 0):
-            one_file_helpers(roots, at_first, helpers); time.sleep(0.03)
+        until = time.time() + 0.6
+        while looks and time.time() < until:
+            one_file_helpers(roots, at_first, helpers); time.sleep(0.02)
         looks.append(open_in_homes(roots, parents))
         for p, v in processes().items(): procs.setdefault(p, v)
 
@@ -270,8 +288,9 @@ def find_culprit(roots, again=True):
         h = hits.setdefault(blamed(p), [0, 0, 0])
         h[0] += len(moving); h[1] += len(writes) - len(moving); h[2] += len(every) - len(writes)
     scripts = [blamed(p) for p in helpers]
-    for p in {p for p in scripts if p in at_first and scripts.count(p) >= 2}:       # one could be anything
-        hits.setdefault(p, [0, 0, 0])[0] += scripts.count(p)
+    for p in set(scripts) & set(at_first):          # one after the other: seen twice, or once while others came and went
+        if scripts.count(p) >= 2 or (ended_children(p) or 0) > (ended[p] or 0):
+            hits.setdefault(p, [0, 0, 0])[0] += scripts.count(p)
     best = None
     for p, (moving, held, read) in hits.items():
         name, path = procs[p][:2]

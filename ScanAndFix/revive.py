@@ -10,6 +10,7 @@ The order matters: 1 is the disk dying? (then stop: files first)  2 does it star
 A dead part stays dead: this finds which part, and says so.
 """
 import os, re, sys
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 RESCUE = OS == "Linux" and os.environ.get("UNBRICK_RESCUE") == "1"

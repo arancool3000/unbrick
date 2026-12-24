@@ -115,7 +115,7 @@ class BigRepair(Box):
     def test_no_room_for_a_way_back_no_big_repair(self):
         self.stub("e2fsck", "exit 4"); self.stub("df", 'echo h; echo "x 1 1 9 1% /"'); out = self.go("sdz1"); self.assertNotIn("-y", self.calls()); self.assertIn("no room on the stick", out); self.assertIn("NEXT Copy your files off", out)
     def test_a_repair_that_ran_out_of_room_is_finished(self):
-        self.stub("e2fsck", 'case "$*" in *-z*) echo x >"$5"; exit 9;; *-y*) exit 1;; *) exit 4;; esac'); out = self.go("sdz1"); self.assertIn("sdz1: repaired", out); self.assertNotIn("put it back", out)
+        self.stub("e2fsck", 'case "$*" in *-z*) while [ "$1" != -z ]; do shift; done; echo x >"$2"; exit 9;; *-y*) exit 1;; *) exit 4;; esac'); out = self.go("sdz1"); self.assertIn("sdz1: repaired", out); self.assertNotIn("put it back", out)
         self.assertEqual(list((self.d / "stick").rglob("*.e2undo")), [])
     def test_a_disk_that_lost_a_lot_is_left_alone(self):
         self.stub("e2fsck", '''case "$*" in *-y*) for i in $(seq 1 205); do echo "Entry 'f$i' in /d (12) has deleted/unused inode 7.  Clear? yes"; done; exit 1;; *) exit 4;; esac''')

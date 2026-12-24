@@ -105,6 +105,88 @@ $a = $true,$false,'unknown',$true,'cim'; "gate|" + (Invoke-EncryptionGate -Volum
                                     "1|BitLocker is paused", "1|A locked drive is not a fault", "gate|skip")): self.assertTrue(line.startswith(want), line)
 
 
+    def test_the_key_stays_off_every_command_line(self):
+        """encryption.ps1 as the app starts it, the key on standard input. Windows' own unlock (in this process) is the only way used."""
+        (self.d / "t.ps1").write_text(r"""
+. '%s'
+$env:SystemRoot = '%s'; $env:TEMP = $env:ProgramData = '%s'
+function Get-UbStick { $env:TEMP }
+function Get-UbVeraCryptSystem { $false }
+function Get-UbBitLockerState { [pscustomobject]@{ Encrypted = $true; Locked = $true; Protection = 'on'; HasRecovery = $true; Source = 'cim'; OsVolume = $false; RecoveryIds = @() } }
+function Invoke-UbNative($e, $l) { Add-Content '%s' "$e $l"; [pscustomobject]@{ Code = 0; Out = @() } }
+function Get-CimInstance { if ($env:HOW -eq 'nocim') { throw "no class $($env:HOW)" }; [pscustomobject]@{ a = 1 } }
+function Invoke-CimMethod { param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($env:HOW -eq 'throws') { throw "bad value $($Arguments.Values)" }
+  [pscustomobject]@{ ReturnValue = [int]("$($Arguments.Values)" -cne [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:RIGHT))) } }
+$g = Invoke-EncryptionGate -Volume D: -RepairKind fs -Mode ask -KeyStdin -Quiet; "$($g.Verdict)|$($g.Reason)"
+""" % (SF / "encryption.ps1", self.d, self.d, self.d / "native"))
+        import base64
+        good = "-".join(f"{11 * n:06d}" for n in (1234, 5678, 9012, 3456, 7890, 1111, 2222, 3333))
+        def go(key, how="", only="1"):
+            r = subprocess.run([PWSH, "-NoProfile", "-File", str(self.d / "t.ps1")], input=(key + "\n").encode(), capture_output=True, timeout=60,
+                               env={**os.environ, "HOW": how, "RIGHT": base64.b64encode(key.encode() if how != "wrong" else b"x").decode(), "UNBRICK_KEY_STDIN_ONLY": only})
+            left = "".join(f.read_text(errors="replace") for f in self.d.rglob("*") if f.name != "t.ps1" and f.is_file())
+            out = (r.stdout + r.stderr).decode("utf-8", "replace")
+            if only: self.assertNotIn(key, out + left); self.assertFalse((self.d / "native").exists())
+            return out.strip(), left
+        for key in (good, "caf\u00e9 au lait"): self.assertRegex(go(key)[0], r"^unlocked\|")
+        self.assertIn("still locked. That key didn't unlock it.", go(good, "wrong")[0])
+        for how in ("nocim", "throws"):
+            for key in (good, "caf\u00e9 au lait"): self.assertIn("the key was not used", go(key, how)[0])
+        self.assertIn("-unlock D:", go(good, "nocim", "")[1])       # by hand in Windows PE the old last resort is still there
+
+
+@unittest.skipUnless(LINUX, "Linux")
+class BitLockerOnLinux(Temp):
+    """The real encryption.py with a stand-in dislocker that asks the way the real one does (its source: a recovery key on /dev/tty, printing it
+    back as it is typed; a password on standard input), while every command line on the computer is watched."""
+    KEY = "-".join(f"{11 * n:06d}" for n in (1234, 5678, 9012, 3456, 7890, 1111, 2222, 3333))
+    DISLOCKER = """#!%s
+import os, select, sys, termios, time
+a = sys.argv[1:]; m = a[a.index("--") + 1]; want = os.environ["WANT"]
+open(os.environ["SEEN"], "a").write(" ".join(open("/proc/%%d/cmdline" %% p).read().replace(chr(0), " ") for p in (os.getpid(), os.getppid())) + "|".join(k + "=" + v for k, v in os.environ.items() if k != "WANT"))
+if "-p" in a:
+    fd = os.open("/dev/tty", os.O_RDONLY | os.O_NONBLOCK); t = termios.tcgetattr(fd); t[3] &= ~(termios.ICANON | termios.ECHO); termios.tcsetattr(fd, termios.TCSANOW, t)
+    print("\\rEnter the recovery password: ", end="", flush=True); got = ""
+    while len(got) < 48:
+        select.select([fd], [], []); c = os.read(fd, 1).decode()
+        if c.isdigit(): got += c; print("\\rEnter the recovery password: " + got, end="", flush=True)
+    print("Valid password format, continuing."); time.sleep(.2)
+else: got = sys.stdin.readline().rstrip("\\n")
+if got != want: print("can't decrypt", got, file=sys.stderr); sys.exit(1)
+open(m + "/dislocker-file", "w").close()
+"""
+
+    def go(self, key, want=None, crypt=None):
+        b = self.d / "bin"; shutil.rmtree(b, ignore_errors=True); b.mkdir(); (self.d / "m").mkdir(exist_ok=True)
+        for f in (self.d / "m").iterdir(): f.unlink()
+        tools = {"lsblk": "echo 'zz9 part BitLocker'", "blkid": "echo TYPE=BitLocker", "dislocker-metadata": "exit 1",
+                 "cryptsetup": f"cat > /dev/null; [ $1 = bitlkOpen ] && exit {crypt}; exit 1"}
+        if crypt is None: tools["cryptsetup"] = "exit 1"
+        for n, t in tools.items(): (b / n).write_text("#!/bin/bash\n" + t + "\n")
+        (b / "dislocker").write_text(self.DISLOCKER % sys.executable)
+        for f in b.iterdir(): f.chmod(0o755)
+        code = f"import sys; sys.path.insert(0, {str(SF)!r}); import encryption as E; E._dislocker_dir = lambda d: {str(self.d / 'm')!r}; sys.exit(E.main(sys.argv[1:]))"
+        r = subprocess.run([sys.executable, "-B", "-c", code, "gate", "/dev/zz9", "fs", "--mode", "ask", "--key-stdin"], input=(key + "\n").encode(), capture_output=True, timeout=25, start_new_session=True,
+                           env={"PATH": f"{b}:/usr/bin:/bin", "SEEN": str(self.d / "seen"), "WANT": want if want is not None else key.replace("-", "") if key == self.KEY else key,
+                                "UNBRICK_STICK": str(self.d / "stick"), "UNBRICK_KEY_STDIN_ONLY": "1", "LANG": "C.UTF-8"})
+        out = (r.stdout + r.stderr).decode(); left = "".join(f.read_text(errors="replace") for f in self.d.rglob("*") if f.is_file() and f.parent != b)
+        for secret in (key, key.replace("-", "")): self.assertNotIn(secret, out + left)
+        return r.returncode, out
+
+    def test_unlocks_without_showing_the_key(self):
+        for key in (self.KEY, "caf\u00e9 au lait"):
+            rc, out = self.go(key); self.assertEqual((rc, out.splitlines()[-1]), (11, str(self.d / "m/dislocker-file")), out)
+            self.assertIn("dislocker", (self.d / "seen").read_text())
+
+    def test_wrong_key(self):
+        for key in (self.KEY, "not this one"):
+            rc, out = self.go(key, "something else"); self.assertEqual(rc, 10); self.assertIn("still locked. That key didn't unlock it.", out)
+
+    def test_cryptsetups_no_is_final(self):
+        rc, out = self.go(self.KEY, crypt=2); self.assertEqual(rc, 10); self.assertFalse((self.d / "seen").exists())
+
+
 @unittest.skipUnless(LINUX, "Linux")
 class GateWithoutPython(Temp):
     def gate(self, kind, typ, dump=""):
@@ -126,6 +208,16 @@ class GateWithoutPython(Temp):
         self.assertEqual(self.gate("boot", "ext4")[:2], (0, "/dev/zz\n"))
         rc, out, copies = self.gate("boot", "crypto_LUKS")
         self.assertEqual((rc, out.splitlines()[-1], len(copies)), (0, "/dev/zz", 1), out)
+
+
+class App(unittest.TestCase):
+    def test_the_app_now_takes_a_bitlocker_key(self):
+        """gui.py with the real encryption tools: allowed, and the key is only in what goes to standard input."""
+        import gui
+        for o, name in (("Windows", "D:"), ("Linux", "/dev/zz9")):
+            with mock.patch.object(gui, "OS", o), mock.patch.object(gui.subprocess, "run", return_value=types.SimpleNamespace(stdout="BitLocker\n")):
+                cmd, env, stdin = gui.tool_cmd("encryption", "unlock", {"name": name, "secret": "s3cret words"})
+            self.assertEqual((env["UNBRICK_KEY_STDIN_ONLY"], stdin), ("1", ["s3cret words\n"])); self.assertNotIn("s3cret", str(cmd) + str(env))
 
 
 class Unlock(Temp):

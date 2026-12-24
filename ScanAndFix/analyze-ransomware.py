@@ -94,7 +94,7 @@ def main():
     elif e_all < 6.5: say("  -> low entropy: this is NOT strong encryption. Likely XOR or simple scrambling (breakable).")
     else: say("  -> high entropy everywhere: strong encryption, unless the steps below find a weakness.")
 
-    weak = False
+    weak = same = False; ok = 0; out = ""
     if o.original:
         org = open(o.original, "rb").read()
         say(f"\n== Known-plaintext attack using the original from the Vault: {o.original}")
@@ -109,12 +109,13 @@ def main():
             say(f"  PARTIAL: only the first {r['encrypted_prefix']:,} bytes were changed; the rest is untouched.")
         say(f"  bytes left unchanged: {r['identical_fraction']*100:.1f}%")
         if r["identical_fraction"] == 1:
-            say("  The two files match, so this file is not locked. Pick a locked file and its original."); o.decrypt_dir = None
+            say("  The two files match, so this file is not locked. Pick a locked file and its original."); o.decrypt_dir = None; same = True
         elif not weak:
             save("keystream.bin", r["keystream"])
-            say("  No repeating key. Testing whether the SAME keystream was reused for every file...")
+            say("  No repeating key. Testing whether the SAME keystream was reused for every file..." if o.decrypt_dir else
+                "  No repeating key. Give the folder of locked files too, to test whether what was learned here opens them.")
         if o.decrypt_dir:
-            out = o.decrypt_dir.rstrip("/\\") + "-decrypted"; os.makedirs(out, exist_ok=True); ok = 0
+            out = o.decrypt_dir.rstrip("/\\") + "-decrypted"; os.makedirs(out, exist_ok=True)
             bad = 0
             for root, _, fs in os.walk(o.decrypt_dir):
                 for f in fs:
@@ -142,13 +143,18 @@ def main():
     if o.binary: analyse_binary(o.binary)
 
     say("\n== What to do next")
-    if weak: say("  A weakness was found. Use the decrypted files above, and check a few open correctly before trusting all.")
     say("  1. No More Ransom (free official decryptors): https://www.nomoreransom.org/crypto-sheriff.php")
     say("     Upload the ransom note plus this encrypted file. Many decryptors also need this original/encrypted pair.")
     say("  2. ID Ransomware (names the family): https://id-ransomware.malwarehunterteam.com")
     say("  3. Recovery without the key: Windows Previous Versions, deleted originals (menu: Recover deleted files),")
     say("     cloud version history, and the stick's Protected folders (menu: Protect / heal).")
     say("  Keep all encrypted files: a decryptor may be released later.")
+    say("\nResult: " + ("this file is not locked." if same else
+        f"{ok} file(s) unlocked into {out}. Open a few to check them before you trust the rest." if ok else
+        "this lock is weak. Run this again with the folder of locked files to unlock them." if weak and not o.decrypt_dir else
+        "only part of each file was changed. Try step 1 above, then a file repair tool for this kind of file." if weak else
+        "no way in was found without the key. Try step 1 above first: it's free." if o.original else
+        "not enough to go on yet. Add the original of this file (from the stick's Vault folder) and run this again."))
 
 if __name__ == "__main__":
     try: main()

@@ -114,7 +114,7 @@ def cpu_times():
         out[int(m.group(1))] = (d * 86400 + h * 3600 + mi * 60 + s, os.path.basename(m.group(6).strip()))
     return out
 
-SAMPLED = {}
+SAMPLED = {}; INDEXED = [0]; STUCK = 8 * 3600   # processor seconds the file indexer has used since it started; a healthy one needs minutes a day
 def busy(): return sum(SAMPLED.values()) / (os.cpu_count() or 1)
 # parts of the system: nobody can just quit these, so say what they are doing instead
 SYSTEM_HOGS = ((r"^(WindowServer|dwm|Xorg|Xwayland|gnome-shell|kwin_\w+|plasmashell)$", "drawing the screen", "Close windows you don't need, above all ones playing video, and unplug extra screens to see if that helps. If it stays like this, restart the computer."),
@@ -129,7 +129,7 @@ def step_cpu():
     cores = os.cpu_count() or 1; use = {}
     for pid, (t, name) in b.items():
         if pid != os.getpid() and name not in ("Idle", "idle") and pid in a and a[pid][1] == name and t >= a[pid][0]: use[name] = use.get(name, 0) + (t - a[pid][0]) / dt * 100
-    SAMPLED.update(use)
+    SAMPLED.update(use); INDEXED[0] = max([t for t, name in b.values() if re.search(INDEXER.get(OS, "^$"), name, re.I)] or [0])
     top = sorted(use.items(), key=lambda x: -x[1])[:5]; total = busy()
     say(f"  processor busy: about {total:.0f}% in all")
     for n, p in top:
@@ -331,7 +331,8 @@ def step_startup():
     elif OS == "Linux":
         how("the system notes how many seconds each part of the last start-up took.")
         tot = run(["systemd-analyze"]).strip().splitlines()[:1]
-        if tot: say("  " + tot[0])
+        if tot: say("  " + tot[0].strip())
+        m = re.search(r"= (?:(\d+)h )?(?:(\d+)min )?([\d.]+)s", tot[0] if tot else ""); whole = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3)) if m else 0
         bl = []
         for l in run(["systemd-analyze", "blame"]).splitlines()[:40]:
             m = re.match(r"\s*(?:(\d+)min )?([\d.]+)(ms|s)\s+(\S+)", l)
@@ -344,6 +345,7 @@ def step_startup():
         say(f"  {len(auto)} desktop programs start when you log in")
         if slow: cause(40, f"start-up services take long: {', '.join(f'{u} ({s:.0f} s)' for s, u in slow[:3])}", "If you don't use them, ask someone who knows Linux to switch them off.")
         elif len(auto) > 10: cause(30, f"{len(auto)} programs start when you log in", "Open Startup Applications and switch off the ones you don't need.")
+        elif whole >= 60: say(f"  the whole start-up took {whole:.0f} seconds, but no single part of it stands out")
         else: ok("start-up is reasonable")
     else:
         how("Windows notes how long each start-up took and which program held it up.")
@@ -443,9 +445,10 @@ def step_indexing():
     how("the computer reads every file once so that searching is quick. We measured how busy that is in step 1.")
     if not SAMPLED: skip("couldn't measure it, because step 1 couldn't run"); return 0
     use = sum(v for k, v in SAMPLED.items() if re.search(INDEXER.get(OS, "^$"), k, re.I))
-    if use >= 50:
-        cause(45, f"file search indexing is busy ({use:.0f}% of a core)",
-              "Normal for a while after an update or after copying many files; if it lasts more than a day it is stuck, and Fix restarts it.", "indexer")
+    if use >= 50 and INDEXED[0] < STUCK:   # restarting an index that is getting on with it makes it begin again
+        cause(45, f"file search indexing is busy ({use:.0f}% of a core)", "Normal after an update or after copying many files. Leave the computer switched on and plugged in, and it finishes by itself.")
+    elif use >= 50:
+        cause(45, f"file search indexing looks stuck: it has worked for {INDEXED[0] / 3600:.0f} hours and is still busy ({use:.0f}% of a core)", "Press Fix to restart it.", "indexer")
     else: ok("indexing is quiet")
     return use
 
@@ -532,7 +535,10 @@ def do_undo():
             if k == "mac-agent":
                 if os.path.exists(u["to"]) and not os.path.exists(u["from"]):
                     os.makedirs(os.path.dirname(u["from"]), exist_ok=True)
-                    shutil.move(u["to"], u["from"]); run(as_user(["launchctl", "bootstrap", f"gui/{person() or os.getuid()}", u["from"]])); say(f"  put back {os.path.basename(u['from'])}")
+                    shutil.move(u["to"], u["from"])
+                    try: os.rmdir(os.path.dirname(u["to"]))   # Unbrick made this folder; it only goes when it's empty
+                    except OSError: pass
+                    run(as_user(["launchctl", "bootstrap", f"gui/{person() or os.getuid()}", u["from"]])); say(f"  put back {os.path.basename(u['from'])}")
                 else: say(f"  {os.path.basename(u['from'])} is already back, or its file is gone; left alone")
             elif k == "win-startup" and ":" in u["key"]:   # older versions wrote the key without its colon, and changed nothing
                 n = u["name"].replace("'", "''")

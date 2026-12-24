@@ -11,10 +11,15 @@ import hashlib, json, os, platform, re, subprocess, sys
 OS = platform.system()
 IGNORE = re.compile("|".join((
     r"\.DS_Store$", r"/\.(config|cache|local)$", r"\.localized$", r"/etc/(mtab|\.pwd\.lock|ld\.so\.cache|adjtime|cups/(subscriptions|ppd)|resolv\.conf\.tmp|\.updated)", r"\.sw[a-z]$",
+    r"/etc/cups/certs(/|$)",      # the print service makes a new key each time it starts, and takes it away when it stops
+    r"\.photoslibrary/(database|private|resources|scopes|external)",      # Photos' own bookkeeping; the photos themselves are still watched
     r"/etc/(krb5\.keytab|aliases\.db|ntp_opendirectory\.conf|asl\.log)", r"\.(bash|zsh|python|node_repl)_history", r"\.lesshst$|\.viminfo$|\.zcompdump|\.zsh_sessions",
     r"(Dhcp|Lease|LastUsed|LastWrite|LastKnownGood)", r"\\(T1|T2|AddressType|IsServerNapAware)$",
     r"Services\\(bam|W32Time\\SecureTimeLimits|WinDefend|wuauserv|UsoSvc|TrustedInstaller|MpKsl\w*|edgeupdate\w*|MicrosoftEdgeElevation\w*)\b",
     r"Windows Defender\\(Signature|Scan|Diagnostics|Miscellaneous|Reporting)", r"Internet Settings\\(5\.0|Connections|Cache|ZoneMap)",
+    r"ConsentStore\\[^\\]+\\[^\\]+_[0-9a-z]{13}\\",      # a Store app that Windows updated in the background; the switches for the PC, the person and desktop programs still count
+    r"\\ntuser\.(dat|ini|pol)", r"PushNotifications\\Backup\\",      # Windows' own notes about each app's messages
+    r"Notifications\\Settings\\Windows\.SystemToast\.StartupApp",      # written the first time Windows says "a program was added to start-up"
     r"NtpClient|SpecialPoll", r"SMB[A-Z0-9]*\\", r"Lsa\\(Kerberos|FipsAlgorithmPolicy)",
 )), re.I)
 
@@ -25,7 +30,9 @@ def cmd(name, *argv, keep=None, drop=None, t=25):
     out = [l.rstrip() for l in (r.stdout + r.stderr).decode("utf-8", "replace").splitlines() if l.strip()]
     if keep: out = [l for l in out if re.search(keep, l)]
     if drop: out = [l for l in out if not re.search(drop, l)]
-    return {f"setting: {name}": "\n".join(out)[:20000]}
+    text = "\n".join(out)
+    if len(text) > 200000: text = text[:200000] + "\n(cut)"      # never cut a list that can fit: what moves past the end would look like a change
+    return {f"setting: {name}": text}
 
 def one(p, contents=True):
     try: s = os.lstat(p)
@@ -48,7 +55,7 @@ def tree(root, depth=20, contents=True):
         except OSError: return
         for e in es:
             if IGNORE.search(e.path): continue
-            try: folder = e.is_dir(follow_symlinks=False)
+            try: folder = e.is_dir(follow_symlinks=False) and not getattr(e, "is_junction", lambda: False)()      # Windows: "My Pictures" in Documents leads to Pictures
             except OSError: continue
             out[f"file: {e.path}"] = one(e.path, contents)
             if folder and n > 1: walk(e.path, n - 1)
@@ -100,9 +107,12 @@ def mac(home):
               ("switched-off system services", "launchctl", "print-disabled", "system"), ("switched-off personal services", "launchctl", "print-disabled", f"gui/{uid}"),
               ("programs from others kept running", "launchctl", "list")): out.update(cmd(*a, drop=r"\tcom\.apple\.|^PID|\tapplication\.|\[0x") if a[1] == "launchctl" and a[-1] == "list" else cmd(*a))
     out["setting: programs from others kept running"] = "\n".join(sorted(l.split("\t")[-1] for l in out["setting: programs from others kept running"].splitlines()))
+    out.update(cmd("mounted disks", "mount", drop=r"^(map |devfs)|/private/var/folders|/Library/Developer|\(.*nobrowse.*\)"))
     out.update(cmd("start-up settings (nvram)", "nvram", "-p", drop=r"^(LocationServicesEnabled|SystemAudioVolume|bluetooth|fmm|prev-lang|_kdp|IONVRAM|boot-(image|breadcrumbs)|BOSCatalog|AutoBootOnce)"))
     for d in ("-g", "com.apple.dock", "com.apple.finder", "com.apple.universalaccess", "com.apple.menuextra.clock", "com.apple.screensaver", "com.apple.symbolichotkeys", "com.apple.controlcenter"):
-        out.update(cmd(f"preferences {d}", *me, "defaults", "read", d, drop=r"(?i)date|time|token|recent|count|bookmark|window|position|bounds|state|AKLast|= *\{|^\s*[(){}]"))
+        # Finder also keeps the look and place of every window it has opened, one level down: only its own settings count
+        out.update(cmd(f"preferences {d}", *me, "defaults", "read", d, keep=r"^    \S" if d == "com.apple.finder" else None,
+                       drop=r"(?i)date|time|token|recent|count|bookmark|window|position|bounds|state|AKLast|= *[{(]|^\s*[(){}]"))
     for f in ("com.apple.loginwindow", "com.apple.SoftwareUpdate", "com.apple.TimeMachine", "com.apple.Bluetooth", "com.apple.commerce"):
         out.update(cmd(f"preferences /Library {f}", "defaults", "read", "/Library/Preferences/" + f, keep=r"Automatic|AutoBackup|AutoUpdate|Critical|ConfigData|Controller|LoginwindowText|GuestEnabled|autoLogin|SHOWFULL|DisableConsole"))
     return out
@@ -111,7 +121,8 @@ def windows(home):
     import winreg
     out = {}
     HK = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
-    def val(v):
+    def val(key, v):
+        if "Windows Defender\\MpEngine\\" in key and v == 0: return None      # 0 is the same as not being there: Windows' own setting
         if isinstance(v, bytes): return hashlib.sha256(v).hexdigest()[:12] if len(v) > 24 else v.hex()
         return str(v)[:300]
     def reg(hive, path, deep=True, only=None, names=False):
@@ -123,7 +134,7 @@ def windows(home):
                 try: n, v, _ = winreg.EnumValue(k, i)
                 except OSError: break
                 i += 1; key = f"registry: {hive}\\{path}\\{n or '(default)'}"
-                if (not only or n in only) and not IGNORE.search(key): out[key] = val(v)
+                if (not only or n in only) and not IGNORE.search(key) and val(key, v) is not None: out[key] = val(key, v)
             i = 0
             while deep or names:
                 try: s = winreg.EnumKey(k, i)

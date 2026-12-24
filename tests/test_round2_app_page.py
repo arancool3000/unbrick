@@ -30,7 +30,8 @@ class Words(unittest.TestCase):
         for x in b: self.assertRegex(x, r"<span>[^<]+</span>$")
     def test_plain_dashes_only(self):
         self.assertIsNone(re.search("[\u2013\u2014]", HTML))
-    def test_fake_alerts_say_so(self): self.assertNotIn("Security Alert", HTML)
+    def test_nothing_on_the_page_looks_like_a_virus_alert(self):      # the owner met one out of nowhere and took it for a scam
+        for w in ("Security Alert", "infected", "Call support", "Trojan", "viruses</b>", "Clean now"): self.assertNotIn(w, HTML)
 
 
 class Stub(http.server.BaseHTTPRequestHandler):
@@ -73,6 +74,12 @@ const {chromium}=require('playwright'), B=process.argv[2], out={}, bad=[];
  await open({lines:A([],0)}); out.fixed=await job('auto'); await open({lines:A(['  FOUND: Bad.B in /tmp/b'],1)}); out.back=await job('auto');
  await open({lines:['[[pass 1]]','[1/1] Start-up','  Remove the odd job? -> left for you to decide (run again in ask mode)','[[pass-result 1 0]]','[[finished]]']}); out.yours=await job('auto');
  await open({lines:['Names: not working.','The broken link is names. Press Fix to mend it.','[[look It ended with something that needs you.]]'],rc:1}); out.tool=await job('tool',{id:'network',what:'check'});
+ const R='Result: 2 things to look at. Do this first: make a backup.';
+ await open({lines:['[1/1] Disk','  still scanning: 1 minute so far','  10:01:02 WARNING your last backup was 9 days ago',R]}); out.result=await job('scan');
+ await open({lines:['[1/1] Disk','  10:01:02 WARNING your last backup was 9 days ago','Result: no problems found. There is nothing you need to do.']}); out.rosy=await job('scan');
+ await open({lines:['Checking.','Result: no hijacker was found. Next: nothing to do.','Report saved to X']}); out.said=await job('tool',{id:'browser',what:'check'});
+ await open({}); out.beat=await p.evaluate(()=>{ curAct='scan'; curInfo=false; line('[1/2] Virus scan'); line('  still scanning: 5 minutes so far'); const r=[q('#next').textContent,seen.size,skipped.length]; closeStep(); return r; });
+ out.pops=await p.evaluate(()=>{ curAct='auto'; popped=false; q('#feed').innerHTML=''; line('  locked in quarantine: x.dmg'); line("  WARNING: 3 website(s) that look like scams can send notifications."); const a=document.querySelectorAll('.gonepops').length; line('  10:00:01 FIXED Chrome: 3 website(s) can no longer send notifications'); return [a,document.querySelectorAll('.gonepops span').length,getComputedStyle(q('.gonepops')).position]; });
  const E={lines:['Data (disk5s1): FileVault, locked','A locked disk is not a fault.']}, enc={id:'encryption',what:'check'};
  await open(E); await job('tool',enc); out.box=await p.getAttribute('#diskkey','type'); await p.fill('#diskkey','sesame-1'); await post('/set',{rc:10,lines:['Still locked.']}); await p.click('.keybox .dark'); await p.waitForFunction(()=>!running&&curAct==='tool'&&q('#voice').textContent==='It is still locked.');
  out.sent=(await post('/runs')).runs; out.kept=await p.evaluate(()=>JSON.stringify([document.documentElement.outerHTML,raw,location.href,{...localStorage},{...sessionStorage},[...document.querySelectorAll('input')].map(i=>i.value)])).then(s=>s.includes('sesame-1'));
@@ -81,6 +88,9 @@ const {chromium}=require('playwright'), B=process.argv[2], out={}, bad=[];
  const F={lines:['  Allow Unbrick in System Settings > Privacy & Security > Full Disk Access.','  In Chrome open Settings > Site settings > Notifications.',"  Don't give python3 Full Disk Access."]};
  await open(F); await job('tool',{id:'phonebackups',what:'check'}); out.allow=await p.locator('.allow label').allTextContents(); await p.click('.allow button'); await p.waitForTimeout(200); out.guide=(await post('/runs')).runs.pop();
  await open({...F,osname:'Linux'}); await job('tool',{id:'phonebackups',what:'check'}); out.linux=await p.locator('.allow').count();
+ const G={osname:'Windows',lines:['[guardian] Turning the network back on',"  10:00:01 FIXED network adapter 'Wi-Fi' switched back on",'  Still frozen since the alarm:','    oddapp  C:\\\\Temp\\\\oddapp.exe','  Left frozen. It closes when you restart the PC.']};
+ await open(G); await p.evaluate(()=>show('repair')); await p.click('.win-only button:has-text("Network back on")'); await p.waitForSelector('#sure:not(.hide)'); out.frozen=await p.textContent('#surep'); out.keep=await p.evaluate(()=>document.activeElement.id); await p.keyboard.press('Enter'); await p.waitForTimeout(150); out.no=(await post('/runs')).runs.length;
+ await p.click('.win-only button:has-text("Network back on")'); await p.waitForSelector('#sure:not(.hide)'); await p.click('#sureyes'); await p.waitForTimeout(400); out.yes=(await post('/runs')).runs;
  await open({rescue:'1',toured:false,osname:'Linux'}); await p.waitForSelector('#count:not(.hide)'); out.rescue=await p.isVisible('#tour'); await p.keyboard.press('x'); out.stopped=!await p.isVisible('#count');
  await p.click('.rb:has-text("Switch off")'); out.asks=await p.isVisible('#sure'); out.focus=await p.evaluate(()=>document.activeElement.id); await p.keyboard.press('Escape'); out.closed=!await p.isVisible('#sure');
  out.wide={}; for(const w of [390,760,820,1180]){ await p.setViewportSize({width:w,height:700}); out.wide[w]=await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth); }
@@ -103,7 +113,7 @@ class Browser(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "drive.js")
             with open(f, "w", encoding="utf-8") as h: h.write(DRIVE)
-            r = subprocess.run([b[0], f, "http://127.0.0.1:%d" % srv.server_port], env=b[1], capture_output=True, text=True, timeout=90)
+            r = subprocess.run([b[0], f, "http://127.0.0.1:%d" % srv.server_port], env=b[1], capture_output=True, text=True, timeout=150)
         srv.shutdown(); srv.server_close()
         if r.returncode: raise AssertionError(r.stderr[-1500:])
         cls.o = json.loads(r.stdout)
@@ -123,12 +133,21 @@ class Browser(unittest.TestCase):
     def test_risky_steps_left_alone_are_listed(self): self.assertEqual(self.o["yours"]["h"], "1 thing needs you."); self.assertIn("Remove the odd job?", self.o["yours"]["feed"])
     def test_a_tools_last_line_is_the_answer(self):
         self.assertEqual((self.o["tool"]["h"], self.o["tool"]["b"], self.o["tool"]["top"]), ("The broken link is names.", ["Fix"], 0))
+    def test_the_tools_own_result_line_is_the_headline(self):
+        self.assertEqual((self.o["result"]["h"], self.o["result"]["p"]), ("2 things to look at.", "Do this first: make a backup.")); self.assertNotIn("Result:", self.o["result"]["feed"])
+        self.assertEqual((self.o["said"]["h"], self.o["said"]["p"]), ("No hijacker was found.", "Next: nothing to do."))
+        self.assertEqual(self.o["rosy"]["h"], "I found 1 thing worth a look.", "a closing line rosier than the list is not believed")
+    def test_a_long_scan_says_it_is_alive(self): self.assertEqual(self.o["beat"], ["Still scanning: 5 minutes so far.", 0, 0])
+    def test_pop_up_labels_only_when_sites_were_switched_off(self): self.assertEqual(self.o["pops"], [0, 3, "static"])
     def test_disk_key_goes_out_once(self):
         self.assertEqual(self.o["box"], "password"); self.assertEqual(self.o["nobox"], 0); self.assertFalse(self.o["kept"]); self.assertFalse(self.o["resent"])
         self.assertEqual(self.o["sent"], [{"action": "tool", "id": "encryption", "what": "unlock", "name": "disk5s1", "secret": "sesame-1"}])
     def test_show_me(self):
         self.assertEqual(self.o["allow"], ["Unbrick needs Full Disk Access for part of this."]); self.assertEqual(self.o["linux"], 0)
         self.assertEqual(self.o["guide"], {"action": "tool", "id": "settingsguide", "what": "open", "permission": "full-disk"})
+    def test_network_back_on_asks_about_the_frozen_program_and_defaults_to_no(self):
+        self.assertIn("oddapp", self.o["frozen"]); self.assertEqual((self.o["keep"], self.o["no"]), ("sureno", 1))
+        self.assertEqual([(r["what"], r.get("answer")) for r in self.o["yes"]], [("reconnect", None), ("reconnect", None), ("reconnect", "yes")])
     def test_started_from_the_stick(self):
         self.assertFalse(self.o["rescue"], "set-up must not stand in the way of hands-free repair"); self.assertTrue(self.o["stopped"])
         self.assertTrue(self.o["asks"]); self.assertEqual(self.o["focus"], "sureno"); self.assertTrue(self.o["closed"])

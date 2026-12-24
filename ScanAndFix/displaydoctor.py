@@ -6,6 +6,7 @@
 Read-only: display settings are personal, so this tool only explains and gives exact steps.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 def mac():

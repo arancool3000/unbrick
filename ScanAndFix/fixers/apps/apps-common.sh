@@ -316,7 +316,8 @@ do_undo() {  # do_undo [last|<run id>]
   if [ "$id" = last ]; then
     id=$(ls -1 "$base" 2>/dev/null | grep "^$OS-[0-9]\{8\}-[0-9]\{6\}\(-[0-9]*\)\{0,1\}$" | while read -r x; do [ ! -f "$base/$x/UNDONE" ] && can_undo "$base/$x/restore.log" && echo "$x"; done | sort -t- -k2,3 -k4n | tail -1)
   fi
-  case "$id" in *[!A-Za-z0-9-]*|"") _ln "  WARNING: undo: there is no earlier run to undo."; return 2;; esac
+  [ -n "$id" ] || { _ln "  OK undo: there is no earlier run to undo."; return 0; }       # nothing was changed: no warning
+  case "$id" in *[!A-Za-z0-9-]*) _ln "  WARNING: undo: there is no earlier run to undo."; return 2;; esac
   dir="$base/$id"
   if [ ! -f "$dir/restore.log" ]; then _ln "  WARNING: undo: run $id was not found on this stick."; return 2; fi
   if [ -f "$dir/UNDONE" ]; then _ln "  OK undo: run $id was already undone."; return 0; fi

@@ -4,10 +4,12 @@
   2 input    which microphone is used, input level
   3 service  is the sound service running (coreaudiod / Windows Audio)
 MODE=scan explains only. MODE=auto (Fix) unmutes, raises a zero volume, and restarts the sound service.
-Undo: the old volume is printed before any change; set it back in Sound settings. A service restart needs no undo.
+"audiodoctor.py undo" puts the volume, the microphone level and the mute back. A service restart needs no undo.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
+from slowpc import this_pc
 
 MUTED, SILENT, MIC0, STOPPED = "the sound is muted", "the volume is at zero", "the microphone level is at zero", "the part of the system that plays sound has stopped"
 
@@ -46,6 +48,8 @@ def mac():
             run(["osascript", "-e", cmd])
             if re.search(now, run(["osascript", "-e", "get volume settings"])): fixed(msg, cures)
             else: say("  macOS didn't change it: use System Settings > Sound.")
+        old = {k: x for k, x, on in (("muted", True, muted), ("out", 0, vol and vol.group(1) == "0"), ("mic", 0, inp and iv and iv.group(1) == "0")) if on}
+        if old: note(old)
         if muted: setvol("set volume output muted false", r"output muted:false", "unmuted the sound", MUTED)
         if vol and vol.group(1) == "0": setvol("set volume output volume 50", r"output volume:[1-9]", "volume set to 50", SILENT)
         if inp and iv and iv.group(1) == "0": setvol("set volume input volume 75", r"input volume:[1-9]", "microphone level set to 75", MIC0)
@@ -81,10 +85,31 @@ def lin():
     if "yes" in o: problem(MUTED, "press the mute key, or press Fix.")
     if v and v.group(1) == "0": problem(SILENT, "turn it up with the volume keys, or in Settings > Sound.")
     if wants_fix() and "yes" in o:
-        run(P + ["set-sink-mute", "@DEFAULT_SINK@", "0"])
+        note({"muted": True}); run(P + ["set-sink-mute", "@DEFAULT_SINK@", "0"])
         if "no" in run(P + ["get-sink-mute", "@DEFAULT_SINK@"]): fixed("unmuted the sound", MUTED)
         else: say("  The sound system didn't unmute. Try the mute key.")
 
+def undo_name(): return "-".join(filter(None, ("audio", this_pc())))   # one record per computer: the stick moves between them
+def note(old):
+    """What was there before, written down before it changes. The first record of a setting is the original."""
+    was = load_undo(undo_name()); save_undo(undo_name(), {**old, **(was if isinstance(was, dict) else {})})
+def undo():
+    was = load_undo(undo_name()); left = {}
+    if not was: say("Nothing to undo: the audio doctor hasn't changed the sound here."); return 0
+    settings = lambda: run(["osascript", "-e", "get volume settings"])
+    for k, x in was.items():
+        if OS == "Linux":
+            run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"]); back = "yes" in run(["env", "LC_ALL=C", "pactl", "get-sink-mute", "@DEFAULT_SINK@"])
+        else:
+            cmd, now = {"muted": ("output muted true", "output muted:true"), "out": ("output volume 0", "output volume:0"), "mic": ("input volume 0", "input volume:0")}[k]
+            run(["osascript", "-e", "set volume " + cmd]); back = now in settings()
+        what = {"muted": "muted the sound again", "out": "put the volume back at zero", "mic": "put the microphone level back at zero"}[k]
+        if back: fixed(what)
+        else: left[k] = x; say(f"  WARNING: couldn't do this: {what}")
+    save_undo(undo_name(), left or []); say("")
+    say("Summary: " + ("some of it couldn't be put back. Use the volume keys, or Sound in the settings." if left else "done. The sound is as it was.")); return 2 if left else 0
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")   # a device name Windows can't print must not stop the tool
+    if sys.argv[1:] == ["undo"]: say("Unbrick audio doctor: putting the sound back"); sys.exit(undo())
     header("audio doctor"); {"Darwin": mac, "Windows": win}.get(OS, lin)(); finish()

@@ -7,7 +7,7 @@ PWSH = os.environ.get("UNBRICK_PWSH") or shutil.which("pwsh")
 # the words the app repeats a whole repair for (gui.py PROBLEM), read from there so the two can't drift apart
 with open(os.path.join(SAF, "gui.py"), encoding="utf-8") as f: PROBLEM = re.compile(re.search(r'^PROBLEM = re\.compile\(r"(.+)", re\.I\)', f.read(), re.M).group(1), re.I)
 def src(n):
-    with open(os.path.join(SAF, n), encoding="utf-8", newline="") as f: return f.read()
+    with open(os.path.join(SAF, n), encoding="utf-8") as f: return f.read()
 def noise(seed, n): return random.Random(seed).randbytes(n)
 
 # PhotoRec's own rule (menu_photorec): it stops at the first file type it doesn't know, saves nothing and still ends with code 0
@@ -134,6 +134,12 @@ class WholeScan(unittest.TestCase):
         o = subprocess.run([PWSH, "-NoProfile", "-File", f], capture_output=True, text=True, timeout=60, env=dict(os.environ, HOME=self.p("tmp"))).stdout
         self.assertRegex(o, r"--exclude-dir=\^.*OneDrive/Work\\ \[\^\\\\\]\+\$"); self.assertNotIn("Home", o)
 
+    def test_self_repair_is_honest_about_other_languages(self):      # PowerShell runs here without a language, so this is "not English"
+        self.put("stick/ScanAndFix/selfheal-windows.ps1", src("selfheal-windows.ps1").replace("(IsAdmin)", "($true)"))
+        f = self.put("run.ps1", "function Register-ScheduledTask { 'SCHEDULED' }\n& '%s' install" % self.p("stick", "ScanAndFix", "selfheal-windows.ps1"))
+        o = subprocess.run([PWSH, "-NoProfile", "-File", f], capture_output=True, text=True, timeout=60, env=dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1", HOME=self.p("tmp"), ProgramData=self.p("pd"))).stdout
+        self.assertIn("WARNING: self-repair can only read", o); self.assertNotIn("SCHEDULED", o); self.assertNotIn("FIXED", o)
+
     # ---- pop-ups
     def test_scam_popups_are_said_and_removed(self):
         f = self.put("Users/Jo/AppData/Local/Google/Chrome/User Data/Default/Preferences", '{"x":{"y":[1,2]},"profile":{"content_settings":{"exceptions":{"notifications":{"https://virus-alert.live:443,*":{"setting":1},"https://www.bbc.co.uk:443,*":{"setting":1}}}}}}')
@@ -156,11 +162,16 @@ class WholeScan(unittest.TestCase):
         self.assertIn("ransom note 'readme.txt' appears in 4 folders", self.rans("scan"))
     def test_compressed_and_signed_files_are_not_ransomware(self):
         for i in range(60): self.put(f"Users/Jo/web/m{i}.js.br", noise(i, 6000)); self.put(f"Users/Jo/post/m{i}.pdf.p7m", b"\x30\x82\x01" + noise(i, 6000)); self.put(f"Users/Jo/data/m{i}.bin", noise(i, 6000))
-        o = self.rans("scan"); self.assertIn("No signs of ransomware.", o); self.assertIn("Result: none of the files", self.result(o))
+        o = self.rans("scan"); self.assertIn("No signs of ransomware.", o); self.assertIn("Result: no sign of locked files", self.result(o))
     def test_deleted_originals_really_come_back(self):
         self.attack(); o = self.rans(); self.assertIn("FIXED 3 recovered files", o); self.assertNotIn("may be more", o)
         with open(self.p("stick", "Recovered", "PC-ransomware", "photorec.log")) as f: self.assertNotRegex(f.read(), "Syntax|whole disk")
         self.assertLess(o.index("ransomware shield"), o.index("Deleted originals")); self.assertIn("Files recovered earlier", self.rans())
+    def test_never_recovers_onto_the_disk_being_searched(self):
+        self.attack(); f = self.p("stick", "ScanAndFix", "ransomware.ps1")
+        with open(f, encoding="utf-8") as h: t = h.read()
+        self.put("stick/ScanAndFix/ransomware.ps1", t.replace("$stickRoot = [IO.Path]::GetPathRoot($Stick)", "$stickRoot = \"$env:SystemDrive\\\""))
+        self.assertIn("would overwrite the files you want back", self.rans()); self.assertFalse(os.path.exists(self.p("stick", "Recovered")))
     def test_full_stick_stops_the_search(self):
         self.attack(); t = "$global:asked = 0; function Get-CimInstance($ClassName, $Filter) { if ($Filter -like 'DeviceID*') { [pscustomobject]@{ FreeSpace = $(if ($global:asked++) { 100MB } else { 50GB }) } } }"
         o = self.rans(setup=t, PHOTOREC_SECONDS="25"); self.assertIn("because the stick is nearly full", o); self.assertIn("FIXED 3 recovered files", o)

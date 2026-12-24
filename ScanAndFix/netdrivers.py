@@ -7,6 +7,7 @@ MODE=scan (Check) only reports; MODE=auto (Fix) installs with pnputil. Windows o
 Testing: NETDRIVERS_FAKE=<devices.json> uses a fake device list and never installs anything.
 (drivers.py covers every missing driver; this is the focused "get online first" rescue with its own indexed pack.)"""
 import os, re, json, glob, subprocess, time
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import OS, STICK, say, ok, how, problem, fixed, run, ps, wants_fix, header
 
 PACK = os.environ.get("NETDRIVERS_PACK") or os.path.join(STICK, "Tools", "netdrivers")

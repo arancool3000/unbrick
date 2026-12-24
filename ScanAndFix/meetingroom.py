@@ -10,6 +10,7 @@ renamed where they are, never deleted or copied to the stick, because they can h
 service on Mac. "meetingroom.py undo" puts the caches back.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 ROOMGEAR = r"logitech (rally|meetup|group|conferencecam|brio|c9\d\d)|poly|polycom|jabra|yealink|owl|aver|huddly|neat|bose videobar|epos|sennheiser|shure|cisco|crestron|ptz|speak ?\d|conference"
@@ -20,6 +21,9 @@ CACHES_WIN = [r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microso
 
 VIDEO = {"Zoom": r"\bzoom(\.us)?\b", "Teams": r"\b(ms-?)?teams\b", "Webex": r"\bwebex", "FaceTime": r"\bfacetime\b", "Photo Booth": r"\bphoto booth\b", "OBS": r"\bobs(64)?\b",
          "Skype": r"\bskype\b", "Discord": r"\bdiscord\b", "Slack": r"\bslack\b", "Chrome": r"\b(google )?chrome\b", "Firefox": r"\bfirefox\b"}
+def programs(p):
+    """Mac: the programs that are open. macOS keeps small parts of FaceTime and others running all the time, and those hold no camera."""
+    return "\n".join(l.strip().rsplit("/", 1)[-1] for l in p.splitlines() if re.search(r"\.app/Contents/MacOS/[^/]+$", l.strip()) and not re.search(r"\.(appex|framework|xpc|bundle)/", l))
 def busy_procs(p): return [n for n, rx in VIDEO.items() if re.search(rx, p, re.I)]
 GEAR = []
 def gear(names):
@@ -33,13 +37,13 @@ def mac():
     aud = [str(d.get("_name")) for x in au or [] if isinstance(x, dict) for d in x.get("_items") or [] if d.get("_name")]
     if co is None: unchecked("the Mac didn't give its device list, so the camera was NOT checked")
     else: say(f"  Cameras: {', '.join(cams) or 'none'}")
-    if aud: say(f"  Sound devices: {', '.join(aud)}")
+    if aud: say(f"  Sound devices: {', '.join(dict.fromkeys(aud))}")      # the Mac lists one that both plays and hears twice
     gear(cams + aud)
     if co is not None and not cams: problem("no camera found", "plug in the USB camera (try another port, not a hub), or check for a cover over the lens.")
     say("[2/4] Permissions")
     say("  Each call app needs Camera and Microphone switched on in System Settings > Privacy & Security. Quit and reopen the app after changing it.")
     say("[3/4] Who is using the camera")
-    p = run(["ps", "-axo", "comm"]); users = busy_procs(p)
+    p = run(["ps", "-axo", "comm"]); users = busy_procs(programs(p))
     say(f"  Video apps running now: {', '.join(users) or 'none'}")
     if len(users) > 1: say("  If one of them shows a black camera, quit the others and try again.")
     say("[4/4] Call apps")
@@ -58,13 +62,14 @@ def windows():
     j = next((x for x in ps_json(PS_ALL, 90) if isinstance(x, dict)), {}); devs = j.get("Devs") or []       # one question: starting PowerShell is the slow part
     paper = lambda d: d.get("Class") == "Image" and re.search(r"scan|print|laserjet|officejet|deskjet|envy|epson|canon|brother", d.get("FriendlyName") or "", re.I)
     cams = [d for d in devs if d.get("Class") in ("Camera", "Image") and not paper(d)]
-    if not devs: unchecked("Windows didn't answer, so cameras and sound devices were NOT checked")
+    if not j: unchecked("Windows didn't answer, so cameras and sound devices were NOT checked")
     else: say(f"  Cameras: {', '.join(d.get('FriendlyName') or '?' for d in cams) or 'none'}")
     for d in devs:
         n = d.get("FriendlyName") or "?"
         if d.get("Status") != "OK" and d.get("Class") != "AudioEndpoint" and not paper(d): problem(f"{n} has a problem (status {d.get('Status')})", "unplug it and plug it back in; if that fails, use Missing drivers in Unbrick.")
     gear([d.get("FriendlyName") or "" for d in devs if d.get("Status") == "OK"])
-    if devs and not cams: problem("no camera found", "plug the camera in, open the cover over its lens, and look for a camera key (F8 or F10 on many laptops).")
+    if j and not any(d.get("Class") in ("AudioEndpoint", "MEDIA") for d in devs): problem("no speakers or microphone found", "plug the headset or speakers in, or use Missing drivers in Unbrick if they are built in.")
+    if j and not cams: problem("no camera found", "plug the camera in, open the cover over its lens, and look for a camera key (F8 or F10 on many laptops).")
     say("[2/4] Privacy switches")
     for kind, name in (("webcam", "Camera"), ("microphone", "Microphone")):
         v = [str(x or "") for x in j.get(kind) or []]; where = f"Settings > Privacy & security > {name}"
@@ -108,7 +113,7 @@ def caches(paths, procs=""):
             new.append({"from": c, "to": aside}); save_undo("meetingroom", done + new)
             fixed(f"set {app_of(c)} temporary files aside; it makes fresh ones when it opens", big)
         if new: say("  Open the app again; you may have to sign in. The old files are kept beside the new ones, and Undo puts them back.")
-    if OS == "Darwin" and not busy_procs(procs):
+    if OS == "Darwin" and not busy_procs(programs(procs)):
         if restart("VDCAssistant") or restart("AppleCameraAssistant"): fixed("restarted the camera service")
         else: say("  If the camera is still black, restart the Mac.")
 

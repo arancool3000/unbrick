@@ -623,6 +623,7 @@ def undo(run=None):
     else:
         with open(UNDO, "a") as f:
             f.write(json.dumps(dict(run=r, kind="undone", time=int(time.time()))) + "\n")
+        lines.append("Done: that run is undone.")
     return lines
 
 

@@ -19,7 +19,7 @@ function file(name) { var u = new URL("stash/" + name, here), t = new URL(here).
 
 // ---------------- where each piece sits: [x, y, width, height on the sheet, x, y in the portrait] ----------------
 var MAP = {head: [0,0,740,718,190,-46], body: [744,0,610,479,196,545], paper: [1358,0,304,344,280,680], tail: [1666,0,372,410,394,-80], tail2: [1666,414,120,312,680,452], arm: [30,728,144,290,578,664], curl: [400,760,114,110,418,46], paw: [230,760,108,108,0,0], lid0: [744,484,166,196,248,248], white0: [914,484,166,196,248,248], dark0: [1084,484,166,196,248,248], glint0: [1254,484,166,196,248,248], lid1: [744,690,154,176,476,258], white1: [902,690,154,176,476,258], dark1: [1060,690,154,176,476,258], glint1: [1218,690,154,176,476,258]};
-var SHEET = [2048, 1024], VIEW = [64, -92, 888, 1100];                 // the part of the portrait's space the canvas shows
+var SHEET = [2048, 1024], VIEW = [44, -96, 964, 1100];                 // the part of the portrait's space the canvas shows
 var MOODS = ["idle", "working", "happy", "worried", "wave"];
 
 // ---------------- drawing ----------------
@@ -90,7 +90,7 @@ var PROGRAMS = {
     // lids: two curved edges that meet. uLid = upper, lower, happy, slant
     "  vec2 n=(p-uRing.xy)/uRing.zw; float b=1.-min(n.x*n.x,1.3), up=uLid.x, lo=uLid.y;",
     "  float meet=mix(-.02+.27*b,.20-.44*b,uLid.z);",
-    "  float W=mix(1.12,meet,lo), U=mix(-1.06,W,up)-3.0*b*up*up*(1.-up)+uLid.w*n.x*(1.-up); U=min(U,W);",
+    "  float W=mix(1.12,meet,lo), U=mix(-.02-1.08*sqrt(max(b,0.)),W,up)+uLid.w*n.x*(1.-up); U=min(U,W);",
     "  float pu=(n.y-U)*uRing.w, pl=(n.y-W)*uRing.w;",
     "  col*=1.-(.08+.42*smoothstep(.04,.35,up))*(1.-smoothstep(-2.,mix(12.,28.,up),pu)); col*=1.-.22*smoothstep(-12.,0.,pl);",
     "  float cu=clamp(.5-pu/(1.5*uZ),0.,1.), cl=clamp(.5+pl/(1.5*uZ),0.,1.);",
@@ -146,14 +146,14 @@ function Painter(canvas, soft) {
     var b = gl.createBuffer(), e = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(ix), gl.STATIC_DRAW); return {b: b, e: e, n: ix.length};
   }
-  var fine = grid(56), rough = grid(14), wv = [], wb = gl.createBuffer(), i2, j;
+  var fine = grid(38), rough = grid(10), wv = [], wb = gl.createBuffer(), i2, j;
   for (i2 = 0; i2 < 6; i2++) for (j = 0; j < 12; j++) { var t0 = j / 12, t1 = (j + 1) / 12; wv.push(i2, t0, -1, i2, t1, -1, i2, t0, 1, i2, t1, -1, i2, t1, 1, i2, t0, 1); }
   gl.bindBuffer(gl.ARRAY_BUFFER, wb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(wv), gl.STATIC_DRAW); gl.enableVertexAttribArray(0);
   function texture(unit, img, fmt) {
     var t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.texImage2D(gl.TEXTURE_2D, 0, fmt, fmt, gl.UNSIGNED_BYTE, img); gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    var x = gl.getExtension("EXT_texture_filter_anisotropic"); if (x) gl.texParameterf(gl.TEXTURE_2D, x.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+    var x = !soft && gl.getExtension("EXT_texture_filter_anisotropic"); if (x) gl.texParameterf(gl.TEXTURE_2D, x.TEXTURE_MAX_ANISOTROPY_EXT, 4);
   }
   var cur, S;
   function use(n) { cur = prog[n]; gl.useProgram(cur.p); var u = cur.u; gl.uniform4fv(u.uB, S.B); gl.uniform4fv(u.uH, S.H); gl.uniform4fv(u.uF, S.F); gl.uniform4fv(u.uW, S.W); gl.uniform4fv(u.uV, VIEW); if (u.uC) gl.uniform1i(u.uC, 0); if (u.uM) gl.uniform1i(u.uM, 1); if (u.uZ) gl.uniform1f(u.uZ, S.px); }
@@ -165,13 +165,14 @@ function Painter(canvas, soft) {
     if (shadow) { gl.blendFuncSeparate(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); gl.uniform4f(u.uI, shadow[2], 0, shadow[3], 0); gl.uniform2f(u.uO, shadow[0], shadow[1]); piece(n, rough); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); }
     gl.uniform4f(u.uI, 1, 1, -.4, 0); gl.uniform2f(u.uO, 0, 0); piece(n, rough);
   }
+  var who = gl.getExtension("WEBGL_debug_renderer_info"), by = who && gl.getParameter(who.UNMASKED_RENDERER_WEBGL) || "";
   return {
-    gl: gl,
+    gl: gl, byHand: soft || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(by),
     load: function (c, a) { texture(0, c, gl.RGB); texture(1, a, gl.LUMINANCE); },
     draw: function (s) {
       S = s; gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
       var arm = [s.arm[0], s.arm[1], s.paw[0], s.paw[1]], pawQ = [s.paw[2], s.paw[3], s.shoulder, 0], armQ = [0, 0, s.shoulder, 0], out = s.arm[0] < -.62, u;
-      function drawArm() { if (!out) part("paw", 4, arm, pawQ, [4, 8, .25, 3]); part("arm", 3, arm, armQ, out ? [6, 16, .30, 3.2] : [5, 9, .22, 3]); if (out) part("paw", 4, arm, pawQ, [2, 5, .22, 3]); }
+      function drawArm() { part("arm", 3, arm, armQ, out ? [6, 16, .30, 3.2] : [5, 9, .22, 3]); part("paw", 4, arm, pawQ, [2, 6, .24, 3]); }
       use("part"); part("tail2", 0, s.tail); part("tail", 0, s.tail); part("body", 1);
       if (!out) drawArm();
       part("paper", 2, s.paper, null, [7, 9, .26, 3.4]);
@@ -206,10 +207,10 @@ Spring.prototype.to = function (goal, dt) { this.v += (this.w * this.w * (goal -
 
 //            smile  open  upper lid, lower lid, slant, ears, brows, head down, breaths, tail, mouth width, paper up, eye size
 var FEEL = {
-  idle:    {smile: .10, open: 0,   up: .03, low: .00, slant: 0,   ear: 0,   brow: 0,  dip: 0,  breath: 1,    tail: 1,   wide: 1,   paper: 0,  iris: .965, tongue: 1},
+  idle:    {smile: .10, open: 0,   up: .02, low: .00, slant: 0,   ear: 0,   brow: 0,  dip: 0,  breath: 1,    tail: 1,   wide: 1,   paper: 0,  iris: .965, tongue: 1},
   working: {smile: -.12, open: 0,  up: .07, low: .06, slant: 0,   ear: 3,   brow: -3, dip: 5,  breath: 1,    tail: .8,  wide: .84, paper: 20, iris: .965, tongue: 1.04},
   happy:   {smile: 1,   open: .30, up: .03, low: .46, slant: 0,   ear: 7,   brow: 5,  dip: -7, breath: 1.25, tail: 2.2, wide: 1.05, paper: 3, iris: 1.0,  tongue: 1},
-  worried: {smile: -1,  open: 0,   up: .20, low: .10, slant: .42, ear: -19, brow: 4,  dip: 11, breath: 1.55, tail: .4,  wide: .86, paper: 9,  iris: .93,  tongue: .0}
+  worried: {smile: -1,  open: 0,   up: .15, low: .10, slant: .42, ear: -19, brow: 4,  dip: 11, breath: 1.55, tail: .4,  wide: .86, paper: 9,  iris: .93,  tongue: .0}
 };
 FEEL.wave = Object.assign({}, FEEL.happy, {open: .22, low: .30, tail: 1.6});
 
@@ -217,13 +218,14 @@ function Actor(seed) {
   var rnd = random(seed), R = function (a, b) { return a + (b - a) * rnd(); }, tab = [], i, t = 0, D = Math.PI / 180;
   for (i = 0; i < 1024; i++) tab.push(rnd() * 2 - 1);
   function noise(x, k) { x += k * 97.31; var n = Math.floor(x), f = x - n; f = f * f * f * (f * (6 * f - 15) + 10); return tab[n & 1023] * (1 - f) + tab[n + 1 & 1023] * f; }
+  function restless(k) { return .65 * noise(t * .62, k) + .35 * noise(t * 1.35, k + 7); }
   function drift(k, speed) { return .7 * noise(t * speed, k) + .3 * noise(t * speed * 2.7, k + 13); }
   var sp = {yaw: [1.55, .82], pitch: [1.7, .80], roll: [1.15, .72], gx: [9, .95], gy: [9, .95], sway: [.75, .85], stretch: [2.9, .34], dip: [1.5, .7], earL: [2.7, .30], earR: [2.9, .28], curl: [2.3, .16], tail: [.62, .34], tip: [.95, .26],
     px: [1.6, .5], py: [1.5, .55], pr: [1.35, .42], arm: [1.75, .62], fore: [2.3, .50], wrist: [2.8, .36], pawX: [2.2, .9], smile: [2.4, .82], open: [3.0, .72], up: [3.2, .9], low: [3.2, .85], slant: [2.4, .9], brow: [2.6, .6], wide: [2.4, .9], iris: [1.6, .8],
     tongue: [2.6, .8], ear: [1.7, .5], shoulder: [2.2, .7], wh: [2.6, .25], joy: [6, .9]}, s = {};
   for (i in sp) s[i] = new Spring(sp[i][0], sp[i][1]);
   s.wide.x = 1; s.iris.x = .965; s.tongue.x = 1;
-  var mood = "idle", since = 0, att = {x: 0, y: 0, k: .6}, tilt = 0, lean = 0, breath = R(0, 1), hx = 0, hy = 0;
+  var mood = "idle", since = 0, att = {x: 0, y: 0, k: .6}, tilt = 0, lean = 0, breath = 0, pace = 1, fill = 1, hy = 0;
   var next = {look: R(1.2, 2.4), blink: R(.8, 2), flick: R(2, 5), sniff: R(4, 9), lean: R(3, 6), act: 0}, blinks = [], flick = null, sniffAt = -9, plan = [], act = null, last = {}, mouse = {x: 0, y: 0, t: -99, bored: 0};
 
   function look(x, y, k) { var far = Math.abs(x - att.x) + Math.abs(y - att.y); att = {x: x, y: y, k: k === undefined ? .6 : k}; if (far > .55 && rnd() < .5 && t - (last.blinked || -9) > 1.6) blink(t + R(0, .05)); }
@@ -247,7 +249,8 @@ function Actor(seed) {
     working: function () {                                                                                                                         // reads down the page, line by line
       last.line = (last.line || 0) + 1;
       if (last.line > R(3, 6)) { last.line = 0; var up = rnd(); tilt = R(-3, 5); if (up < .6) { look(R(-.05, .1), -.02, .6); return R(1.1, 2.0); } look((up < .8 ? -1 : 1) * R(.3, .6), -.6, .5); return R(.9, 1.6); }      // looks up: at you, or thinking
-      var x = -.55, y = .80 + .05 * last.line, d = 0; look(x, y, .74); while (x < .35) { x += R(.16, .3); d += R(.17, .34); (function (a) { later(d, function () { att.x = a; }); })(x); }
+      var x = -.55, y = .80 + .05 * last.line, d = 0; look(x, y, .74); att.hx = R(-.22, -.02);      // the eyes run along the line, the head stays nearly still
+      while (x < .35) { x += R(.16, .3); d += R(.17, .34); (function (a) { later(d, function () { att.x = a; }); })(x); }
       if (rnd() < .25) later(d + .1, function () { last.nod = t; }); return d + R(.15, .4);
     },
     happy: function () {
@@ -262,8 +265,8 @@ function Actor(seed) {
   };
   beats.wave = beats.idle;
 
-  function setMood(m) {
-    if (MOODS.indexOf(m) < 0) m = "idle"; if (m === mood && m !== "wave") return; clear(); act = null; mood = m; since = t; tilt = 0; last = {blinked: last.blinked};
+  function setMood(m) {      // a wave always finishes, and ends in idle by itself
+    if (MOODS.indexOf(m) < 0) m = "idle"; if (m === mood && m !== "wave" || m === "idle" && mood === "wave") return; clear(); act = null; mood = m; since = t; tilt = 0; last = {blinked: last.blinked};
     if (m === "happy") { act = {n: "joy", t: t}; look(0, -.05, .5); next.look = t + 2.4; }
     else if (m === "wave") { act = {n: "wave", t: t + .1}; look(0, -.03, .5); next.look = t + 3.6; }
     else if (m === "worried") { blink(t); look(0, .1, .5); next.look = t + 1.5; s.stretch.v -= .22; }
@@ -285,10 +288,11 @@ function Actor(seed) {
     // the pointer: he follows it while it moves, and loses interest after a while
     var fresh = 1 - ease(t - mouse.t, 1.4, 2.4), eager = mood === "working" ? .35 : mood === "worried" ? .6 : 1;
     mouse.bored = clamp(mouse.bored + (fresh > .5 ? dt / 9 : -dt / 5), 0, 1); mouse.w = (mouse.w || 0) + ((A < 0 || A > 3 ? fresh * eager * (1 - .75 * ease(mouse.bored, .7, 1)) : 0) - (mouse.w || 0)) * Math.min(1, dt * 7);
-    var gx = att.x + (mouse.x - att.x) * mouse.w, gy = att.y + (mouse.y - att.y) * mouse.w, k = att.k + (.72 - att.k) * mouse.w;
+    var gx = att.x + (mouse.x - att.x) * mouse.w, gy = att.y + (mouse.y - att.y) * mouse.w, k = att.k + (.72 - att.k) * mouse.w, hx = att.hx === undefined ? gx : att.hx + (mouse.x - att.hx) * mouse.w;
 
     // breathing: in, out, a little rest
-    breath = (breath + dt * F.breath / 3.9) % 1; var b = breath < .4 ? ease(breath, 0, .4) : 1 - ease(breath, .4, .86);
+    breath += dt * F.breath / 3.7 * pace; if (breath >= 1) { breath -= 1; var sigh = rnd() < .10; pace = sigh ? .72 : R(.82, 1.2); fill = sigh ? 1.5 : R(.8, 1.12); }      // no two breaths the same, now and then a deep one
+    var b = fill * (breath < .4 ? ease(breath, 0, .4) : 1 - ease(breath, .4, .86));
     // his whole body: a crouch before a jump for joy, then it rings itself out
     var push = 0, joy = 0, armT = 0, foreT = 0, hand = 0, rollAct = 0, yawAct = 0, dipAct = 0, openAct = 0, swayAct = 0;
     if (act && act.n === "joy") {
@@ -302,19 +306,19 @@ function Actor(seed) {
       rollAct = keys(A, [[.1, 0], [.25, -2], [.75, 6], [2.2, 5], [2.9, 0]]) + 1.2 * Math.sin((A - .55) * 11.8) * ease(A, .6, .8) * (1 - ease(A, 1.9, 2.4)); dipAct = keys(A, [[0, 0], [.22, 6], [.6, -7], [2.2, -4], [2.9, 0]]);
       push = keys(A, [[0, 0], [.20, -.020], [.50, .020], [.9, 0]]); openAct = keys(A, [[.3, 0], [.6, .35], [1.9, .25], [2.6, 0]]); swayAct = keys(A, [[0, 0], [.25, 5], [.8, -7], [2.2, -5], [3, 0]]); joy = keys(A, [[1.25, 0], [1.36, 1], [1.95, 1], [2.10, 0]]);
     }
-    s.stretch.to(push, dt); s.sway.to(lean * 9 + 5 * drift(1, .16) + swayAct + gx * k * 3, dt);
+    s.stretch.to(push, dt); s.sway.to(lean * 9 + 5 * drift(1, .16) + swayAct + hx * k * 3, dt);
     var nod = last.nod ? keys(t - last.nod, [[0, 0], [.14, 3.6], [.30, -1], [.46, 2.2], [.7, 0]]) : 0;
 
     // eyes go first, the head follows, then the eyes settle back
-    var yaw = s.yaw.to(gx * k * 20 + yawAct + 1.8 * drift(2, .23), dt), pitch = s.pitch.to(gy * k * (gy > 0 ? 13 : 12) + nod + 1.0 * drift(3, .27) - b * .5, dt), v = s.yaw.v;
-    var roll = s.roll.to(tilt + rollAct + gx * k * -2.4 + 2.2 * drift(4, .19) + s.sway.x * .16, dt); s.dip.to(F.dip + dipAct, dt);
+    var yaw = s.yaw.to(hx * k * 20 + yawAct + 1.8 * drift(2, .23) + 1.5 * restless(80), dt), pitch = s.pitch.to(gy * k * (gy > 0 ? 13 : 12) + nod + 1.0 * drift(3, .27) + 1.1 * restless(83) - b * .7 + Math.min(3.5, Math.abs(s.yaw.v) * .045), dt), v = s.yaw.v;
+    var roll = s.roll.to(tilt + rollAct + hx * k * -2.4 + 2.2 * drift(4, .19) + 1.2 * restless(86) + s.sway.x * .16, dt); s.dip.to(F.dip + dipAct, dt);
     var tiny = {x: .05 * noise(t * 1.7, 31), y: .04 * noise(t * 1.4, 37)};
     s.gx.to(clamp(gx * 1.12 - yaw / 20 * .55 + tiny.x, -1, 1), dt); s.gy.to(clamp(gy * 1.12 - pitch / 13 * .5 + tiny.y, -1, 1), dt);
 
     // things that hang on the head: late, and a little past the mark
-    var hyNow = s.dip.x - s.stretch.x * 380, vy = (hyNow - hy) / dt; hy = hyNow; var ev = s.ear.to(F.ear, dt), fl = flick ? (t - flick.t) : 9, wig = fl < .55 ? 13 * flick.big * Math.sin(fl * 30) * Math.exp(-fl * 7.5) : 0;
+    var hyNow = s.dip.x - s.stretch.x * 380, vy = (hyNow - hy) / dt; hy = hyNow; var ev = s.ear.to(F.ear, dt), fl = flick ? (t - flick.t) : 9, wig = fl < .6 ? 15 * flick.big * Math.sin(fl * 27) * Math.exp(-fl * 6.5) : 0;
     var drag = clamp(-s.roll.v * .10 + v * .045, -16, 16), fall = clamp(vy * .030, -13, 13);
-    s.earL.to(-(ev) * .9 + drag + fall * -1 + 1.5 * drift(6, .3), dt); s.earR.to(ev + drag + fall + 1.5 * drift(7, .3), dt);
+    s.earL.to(-ev * .9 + drag - fall + 1.5 * drift(6, .3), dt); s.earR.to(ev + drag + fall + 1.5 * drift(7, .3), dt); S.wigL = flick && flick.side < 0 ? wig : 0; S.wigR = flick && flick.side > 0 ? wig : 0;
     s.curl.to(clamp(-s.roll.v * .30 - v * .16 + s.sway.v * -.10, -26, 26) + fall * .9 + 2 * drift(8, .35), dt);
     var wagging = (F.tail > 1.4 ? 3.4 * (F.tail - 1) * Math.sin(t * (joy > .1 ? 12 : 8.2) + noise(t * .5, 41)) * (.6 + .4 * noise(t * .6, 43)) : 0);
     s.tail.to(4.2 * F.tail * drift(9, .21) - s.sway.x * .35 - s.roll.v * .03 + wagging * .8, dt); s.tip.to(-s.tail.v * .55 + 4 * drift(10, .33) + wagging, dt);
@@ -338,7 +342,7 @@ function Actor(seed) {
     m1 -= 9 * op; m2 -= 9 * op; var o = op * 62;
     var tw = clamp(s.tongue.x, 0, 1.1) * (1 - Math.min(1, sad * 1.6)), tongue = op > .03 ? [398, 528 + o * .62 + 10 * (1 - op), .55 + .75 * Math.min(1, op * 1.6)] : [391, 536 + 2 * glad, tw];
     if (op > .03 && op < .2) { var f = (op - .03) / .17; tongue = [391 + 7 * f, 536 + 2 * glad + (528 + o * .62 + 10 * (1 - op) - 536) * f, tw + (.55 + .75 * Math.min(1, op * 1.6) - tw) * f]; }
-    return {px: px, B: [S.b * 1.0 - .4, s.sway.x, s.stretch.x, 0], H: [s.yaw.x * D, s.pitch.x * D, s.roll.x * D, s.dip.x - 2.2 * S.b], F: [s.earL.x * D, s.earR.x * D, sm, op], W: [s.brow.x - 5 * q, s.brow.x - 5 * q, .05 * q + .07 * j + .02 * low, nz],
+    return {px: px, B: [S.b * 1.0 - .4, s.sway.x, s.stretch.x, 0], H: [s.yaw.x * D, s.pitch.x * D, s.roll.x * D, s.dip.x - 2.2 * S.b], F: [(s.earL.x + S.wigL) * D, (s.earR.x + S.wigR) * D, sm, op], W: [s.brow.x - 5 * q, s.brow.x - 5 * q, .05 * q + .07 * j + .02 * low, nz],
       tail: [s.tail.x * D, s.tip.x * D, 0, 0], paper: [s.px.x, s.py.x, s.pr.x * D, 0], arm: [s.arm.x * D, s.fore.x * D], shoulder: s.shoulder.x, paw: [586 + (645 - 586) * h, 893 + (944 - 893) * h, s.wrist.x * D, .88 + .30 * h], curl: s.curl.x * D,
       gaze: [s.gx.x * 17, s.gy.x * (s.gy.x > 0 ? 17 : 13), .6], iris: s.iris.x, lids: [[clamp(up + one, 0, 1), low], [clamp(up - one, 0, 1), low], j, s.slant.x * (1 - q)],
       lipU: [Lx, Ly, wx(372), m1 + wob, wx(420), m2 - wob, Rx, Ry], lipL: [Lx, Ly, wx(364) , m1 + o * 1.15 + 9 * op, wx(432), m2 + o * 1.15 + 9 * op, Rx, Ry], tongue: tongue.concat(op), under: [409 + nz * .5, 470 + nz, 408, 501 + 3 * sad - 4 * op],
@@ -354,7 +358,7 @@ function image(name) { return new Promise(function (ok, no) { var im = new Image
 function load() { return images || (images = Promise.all([image("colour.jpg"), image("alpha.png")]).catch(function (e) { images = null; throw e; })); }
 
 function Life(box, opt) {
-  var me = this, canvas = document.createElement("canvas"), pen = null, actor = new Actor(opt.seed || (Date.now() % 1e9)), raf = 0, before = 0, seen = true, dead = false, slow = 0, step = 1000 / 30, limit = 900, stillImg = null, watch = [];
+  var me = this, canvas = document.createElement("canvas"), pen = null, actor = new Actor(opt.seed || (Date.now() % 1e9)), raf = 0, before = 0, seen = true, dead = false, slow = 0, step = 1000 / 30, limit = 900, stillImg = null, watch = [], ro = null;
   me.box = box; me.canvas = canvas; canvas.setAttribute("aria-hidden", "true"); canvas.style.cssText = "display:block;width:100%;height:100%;object-fit:contain;object-position:50% 100%;pointer-events:none;opacity:0;transition:opacity .35s";
   function size() {
     var w = box.clientWidth, h = box.clientHeight || w * VIEW[3] / VIEW[2]; if (!w || !h) return false; var scale = Math.min(w / VIEW[2], h / VIEW[3]), d = Math.min(window.devicePixelRatio || 1, 2), k = Math.min(1, limit / (scale * d * VIEW[3]));
@@ -371,22 +375,27 @@ function Life(box, opt) {
   function go() { if (dead || !pen) return; if (calm.matches) { actor.still(wanted); draw(); } else if (awake() && !raf) { before = performance.now() - step; raf = requestAnimationFrame(frame); } }
   function listen(el, ev, fn, o) { el.addEventListener(ev, fn, o); watch.push(function () { el.removeEventListener(ev, fn, o); }); }
   function picture() {            // no WebGL: a finished picture for each mood
-    pen = null; var im = stillImg || new Image(), show = function () { im.src = file("still-" + ({wave: "happy"}[wanted] || wanted) + ".png"); }; if (!stillImg) { stillImg = im; im.alt = ""; im.setAttribute("aria-hidden", "true"); im.style.cssText = canvas.style.cssText.replace("opacity:0", "opacity:1"); }
-    me.mood = show; return new Promise(function (ok) { im.onload = function () { if (canvas.parentNode) canvas.remove(); if (!dead && !im.parentNode) box.appendChild(im); ok(true); }; im.onerror = function () { im.remove(); ok(false); }; show(); });
+    pen = null; var im = stillImg || new Image(), show = function () { im.src = file("still-" + ({wave: "happy"}[wanted] || wanted) + ".png"); }; if (!stillImg) { stillImg = im; im.alt = ""; im.setAttribute("aria-hidden", "true"); im.style.cssText = canvas.style.cssText; im.style.opacity = "1"; }
+    me.mood = show; return new Promise(function (ok) { im.onload = function () { if (canvas.parentNode) canvas.remove(); if (!dead && !im.parentNode) box.appendChild(im); ok(true); }; im.onerror = function () { canvas.remove(); im.remove(); ok(false); }; show(); });
   }
   me.mood = function (m) { if (calm.matches) go(); else actor.mood(m); };
   me.start = function () {
     box.appendChild(canvas);
     return load().then(function (im) {
-      if (dead) return false; pen = Painter(canvas, false); if (!pen) { pen = Painter(canvas, true); limit = 360; step = 1000 / 15; } if (!pen) return picture(); pen.load(im[0], im[1]);
+      if (dead) return false;
+      // drawn by the processor instead of a graphics chip: small and slow, so he costs little
+      pen = Painter(canvas, false) || Painter(canvas, true); if (!pen) return picture(); if (pen.byHand) { limit = 280; step = 1000 / 15; } pen.load(im[0], im[1]);
       actor.mood(wanted); listen(document, "visibilitychange", go);
-      listen(canvas, "webglcontextlost", function (e) { e.preventDefault(); pen = null; }); listen(canvas, "webglcontextrestored", function () { try { pen = Painter(canvas, true); pen.load(im[0], im[1]); go(); } catch (e) { picture(); } });
+      listen(canvas, "webglcontextlost", function (e) { e.preventDefault(); pen = null; setTimeout(function () { if (!pen && !dead) picture(); }, 2500); }); listen(canvas, "webglcontextrestored", function () { if (stillImg || dead) return; try { pen = Painter(canvas, true); pen.load(im[0], im[1]); go(); } catch (e) { picture(); } });
       listen(window, "pointermove", function (e) { var r = canvas.getBoundingClientRect(); if (!r.width) return; actor.point((e.clientX - r.left - r.width * .48) / Math.max(260, innerWidth * .42), (e.clientY - r.top - r.height * .40) / Math.max(220, innerHeight * .45)); }, {passive: true});
-      if (calm.addEventListener) listen(calm, "change", function () { if (!calm.matches) actor.mood(wanted); go(); });
+      if (calm.addEventListener) listen(calm, "change", function () { if (!calm.matches) { actor = new Actor(Date.now() % 1e9); actor.mood(wanted); } go(); });
       if (window.IntersectionObserver) { var io = new IntersectionObserver(function (es) { seen = es[es.length - 1].isIntersecting; go(); }); io.observe(canvas); watch.push(function () { io.disconnect(); }); }
-      if (window.ResizeObserver) { var ro = new ResizeObserver(function () { if (pen && !dead && !raf) { if (calm.matches || opt.manual) draw(); else go(); } }); ro.observe(box); watch.push(function () { ro.disconnect(); }); }
+      if (window.ResizeObserver) { ro = new ResizeObserver(function () { if (pen && !dead && !raf) { if (calm.matches || opt.manual) draw(); else go(); } }); ro.observe(box); watch.push(function () { ro.disconnect(); }); }
       if (opt.manual) draw(); else go(); return true;
     }).catch(function () { return dead ? false : picture(); });
+  };
+  me.move = function (to) {      // the same Stash in another place: he doesn't start again
+    if (ro) ro.unobserve(box); me.box = box = to; if (canvas.parentNode) box.appendChild(canvas); if (stillImg && stillImg.parentNode) box.appendChild(stillImg); if (ro) ro.observe(box); if (pen && (calm.matches || opt.manual)) draw(); else go();
   };
   me.stop = function () { dead = true; cancelAnimationFrame(raf); watch.forEach(function (f) { f(); }); var x = pen && pen.gl.getExtension("WEBGL_lose_context"); pen = null; if (x) x.loseContext(); canvas.remove(); if (stillImg) stillImg.remove(); };
   if (opt.manual) { me.step = function (dt) { actor.step(dt); draw(); }; me.point = actor.point; me.still = function (m) { actor.still(m); draw(); }; me.poseNow = function (change) { var p = actor.pose(VIEW[3] / canvas.height); if (change) change(p); pen.draw(p); return p; }; me.setLimit = function (n) { limit = n; }; }
@@ -394,7 +403,7 @@ function Life(box, opt) {
 
 window.Stash = {
   moods: MOODS.slice(),
-  mount: function (element, options) { if (!element || !element.appendChild) return Promise.resolve(false); if (on && on.box === element) return on.ready; if (on) on.stop(); on = new Life(element, options || {}); return on.ready = on.start(); },
+  mount: function (element, options) { if (!element || !element.appendChild) return Promise.resolve(false); if (on && !on.failed && !options) { if (on.box !== element) on.move(element); return on.ready; } if (on) on.stop(); on = new Life(element, options || {}); var me = on; return me.ready = me.start().then(function (ok) { me.failed = !ok; return ok; }); },
   mood: function (name) { wanted = MOODS.indexOf(name) < 0 ? "idle" : name; if (on) on.mood(wanted); },
   unmount: function () { if (on) on.stop(); on = null; }
 };

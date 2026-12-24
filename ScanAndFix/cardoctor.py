@@ -133,8 +133,9 @@ def candidate_ports():
     if OS == "Windows":
         try:
             import ctypes
-            b = ctypes.create_unicode_buffer(256)
-            return [f"COM{i}" for i in range(1, 257) if ctypes.windll.kernel32.QueryDosDeviceW(f"COM{i}", b, 256)]
+            from printerdoctor import built_in_ports
+            b = ctypes.create_unicode_buffer(256); own = built_in_ports()
+            return [f"COM{i}" for i in range(1, 257) if f"COM{i}" not in own and ctypes.windll.kernel32.QueryDosDeviceW(f"COM{i}", b, 256)]
         except Exception: return [f"COM{i}" for i in range(1, 41)]
     if OS == "Darwin":
         out = [p for p in sorted(glob.glob("/dev/cu.*")) if not any(s in os.path.basename(p)[3:] for s in SKIP_MAC)]

@@ -34,7 +34,7 @@ PLAIN_PATH = {"mac": "/usr/bin:/bin:/usr/sbin:/sbin", "linux": "/usr/local/sbin:
 # ---------- what counts as wrong ----------
 SCRIPT_ERROR = [(re.compile(p, re.M), what) for p, what in (
     (r"Traceback \(most recent call last\)|^\s*(?:SyntaxError|NameError|TypeError|AttributeError|KeyError|IndexError|ValueError|UnicodeEncodeError|UnicodeDecodeError|ModuleNotFoundError|ImportError): ", "Python traceback"),
-    (r"^\S*: line \d+: (?!.*(?:No such file|ermission denied|not permitted|Killed|Terminated|Broken pipe))|command not found|syntax error near|unbound variable|bad substitution|integer expression expected|unary operator expected|ambiguous redirect", "shell script error"),
+    (r"^\S*: line \d+: (?!.*(?:No such file|ermission denied|not permitted|Killed|Terminated|Broken pipe))|command not found|syntax error near|unbound variable|bad substitution|integer (?:expression )?expected|unary operator expected|ambiguous redirect", "shell script error"),
     (r"^\S+: (?:illegal|invalid|unrecognized|unknown) option|^usage: \S+", "a command was called the wrong way"),
     (r"At line:\d+ char:\d+|At .+\.ps1:\d+ char:\d+|\+ CategoryInfo|FullyQualifiedErrorId|ParserError|is not recognized as (?:the name of a cmdlet|an internal or external command)", "PowerShell error"),
     (r"^\S+:\d+: (?:Syntax|Deprecation|Resource|Runtime|Future|User)Warning: ", "Python warning"))]
@@ -44,6 +44,12 @@ PROMPT_PROGRAMS = {"mac": r"SecurityAgent|authorizationhost", "win": r"consent\.
 ALARM = re.compile(r"\b(PROBLEM|WARNING|ALERT|DANGER|FOUND)\b")
 # where a look may write on the stick: its reports, and lists of what it found
 STICK_OK = re.compile(r"^(Reports|Quarantine|Learned|Logs|Recovered)(/|$)|__pycache__|\.gui-url$|^\.|^System Volume Information|^settings\.json$|^VERSION$")
+
+# what a fix may leave on the stick after its undo, and why. Said in the table each time; anything else left behind is a fault
+KEPT = [(re.compile(p), why) for p, why in ((r"^Undo/.+/undone-|^Undo/[^/]+/undone-", "its record of the finished undo"), (r"^Vault/", "originals for unlocking files after ransomware"),
+                                             (r"^Tools/3rdparty/", "a free program it downloaded, for next time"))]
+def on_purpose(change):
+    m = re.match(r"new stick: (.+): \d+ bytes$", change); return next((why for rx, why in KEPT if m and rx.search(m.group(1))), None)
 
 def judge(r, mode="look"):
     """(problems, notes) for one finished run."""
@@ -259,6 +265,12 @@ def real_changes(a, b):
     return [t for k, t in changes(a, c or b)], c or b
 
 def settle():
+    # Mac: the first question to System Events (which names the login items) makes macOS switch its own Folder Actions helper on.
+    # Ask it here first, so that isn't put down to a tool.
+    if OS == "mac":
+        a = snapshot(); subprocess.run(["osascript", "-e", 'tell application "System Events" to get the name of every login item'], capture_output=True, stdin=subprocess.DEVNULL, timeout=60); time.sleep(3)
+        for _, t in changes(a, snapshot()): print("  macOS did this itself when System Events was asked: " + t)
+    fold("every program that was open before anything ran", sorted({c[:160] for _, c in processes().values()}))
     print("Watching what changes by itself, before anything runs."); a = snapshot(); time.sleep(25 if not os.environ.get("REALCHECK_FAST") else 1); b = snapshot()
     for k, t in changes(a, b): NOISE.add(k)
     if b: print(f"Recorded {len(b)} settings and files. " + (f"{len(NOISE)} change by themselves and are left out: {', '.join(sorted(NOISE))[:900]}" if NOISE else "All of them hold still.")); return b
@@ -321,12 +333,22 @@ def small_disk():
         time.sleep(0.5)
     raise OSError("the disk didn't show up")
 
+def boost(at):
+    """Unbrick Boost, which app.yml builds for the stick: without it a Mac is sent to another maker's program."""
+    out = os.path.join(TEMP, "boost")
+    try: r = subprocess.run(["bash", os.path.join(REPO, "boost", "build.sh"), out], capture_output=True, text=True, errors="replace", timeout=300); why = (r.stderr or r.stdout).strip()[-200:]
+    except (OSError, subprocess.SubprocessError) as ex: why = str(ex)
+    z = os.path.join(out, "Unbrick-Boost.zip")
+    if os.path.isfile(z): os.makedirs(os.path.join(at, "Tools", "Mac"), exist_ok=True); shutil.copyfile(z, os.path.join(at, "Tools", "Mac", "Unbrick-Boost.zip"))
+    else: print(f"::warning::Unbrick Boost couldn't be built, so it isn't tried here: {why}")
+
 def fill(at):
     """What app.yml puts on the stick, without the big downloads."""
     for d in ("ScanAndFix", "Guide", "Guides", "brand", "Tools"):
         shutil.copytree(os.path.join(REPO, d), os.path.join(at, d), dirs_exist_ok=True, copy_function=shutil.copyfile, ignore=shutil.ignore_patterns("__pycache__", "ransomlab", "*.pyc"))
     for f in ("README.md", "LICENSE", "Unbrick.desktop"): shutil.copyfile(os.path.join(REPO, f), os.path.join(at, f))
     for d in ("Reports", "Quarantine", "Learned"): os.makedirs(os.path.join(at, d), exist_ok=True)
+    if OS == "mac": boost(at)
     tools.write(os.path.join(at, "VERSION"), "v0.2.0\n")
     r = subprocess.run([sys.executable, os.path.join(at, "ScanAndFix", "selfcheck.py"), "manifest", "--stick", at], capture_output=True, text=True, errors="replace"); print((r.stdout + r.stderr).strip()[-400:])
 
@@ -403,7 +425,7 @@ def cmd_fix(only=()):
     throwaway(); stand_ins(); belongings(); settle()
     for t in tools.TRIPS:
         if OS not in t.systems.split() or only and t.name not in only: continue
-        x = {"HOME": HOME, "TMP": work(), "STICK": STICK}; bad, notes, all_ = [], [], []; secs = 0; planted = False
+        x = {"HOME": HOME, "TMP": work(), "STICK": STICK}; bad, notes, all_, kept = [], [], [], []; secs = 0; planted = False
         env = {"MODE": "auto", **{k: place(v, x) for k, v in t.env.items()}}
         def go(part, cmds):
             nonlocal secs
@@ -418,6 +440,10 @@ def cmd_fix(only=()):
             if t.undo: go("undo", t.undo); w = t.back(x)
             if t.undo and w: bad.append(w)
             left, _ = real_changes(before, snapshot())
+            told = [c for c in left if any(re.search(rx, c) and re.search(says, "\n".join(all_)) for rx, says in t.told)]       # only if the person was told in so many words
+            notes += [f"left like this, and it said so: {c}" for c in told]
+            kept = [(c, on_purpose(c)) for c in left if c not in told]; left = [c for c, why in kept if not why]; kept = [(c, why) for c, why in kept if why]
+            notes += [f"kept on the stick on purpose, {why}: {c}" for c, why in kept]
             if t.same: bad += [f"{'after undo' if t.undo else 'no undo, but it changed'}: {c}" for c in left[:12]]
             else: notes += [f"after undo: {c}" for c in left[:12]]
         except Exception as ex: bad.append(f"the test itself stopped: {type(ex).__name__}: {str(ex)[:200]}")
@@ -425,7 +451,7 @@ def cmd_fix(only=()):
             if planted:
                 try: t.clean(x)
                 except Exception as ex: notes.append(f"cleaning up: {type(ex).__name__}: {ex}")
-        row(t.name, bad, notes, dict(secs=secs, first=None, lines=all_, cmd=["fix, look, undo, look"]), "fixed, undone, nothing left behind" if t.undo else "no lasting change")
+        row(t.name, bad, notes, dict(secs=secs, first=None, lines=all_, cmd=["fix, look, undo, look"]), ("fixed, undone, nothing left behind" if t.undo else "no lasting change") + "".join(f"; kept on the stick on purpose: {w}" for w in dict.fromkeys(w for _, w in kept)))
     print(tools.NOT_FIXED_HERE); return table("Fix, then undo")
 
 def cmd_auto():
@@ -508,6 +534,19 @@ def shoot(f, why):
         if r.returncode or not os.path.isfile(f): why.append((r.stderr or r.stdout).decode("utf-8", "replace").strip()[:120] or "no reason given")
     except (OSError, subprocess.SubprocessError) as ex: why.append(type(ex).__name__)
 
+def app_window(pid):
+    """(left, top, right, bottom) of the app's window, then of the part of the screen beside the taskbar, the Dock or the menu bar. None if it can't be found."""
+    try:
+        if WIN:
+            import ctypes; from ctypes import wintypes; u = ctypes.windll.user32; r, s = wintypes.RECT(), wintypes.RECT(); h = u.FindWindowW(None, "Unbrick")
+            if not h or not u.GetWindowRect(h, ctypes.byref(r)) or not u.SystemParametersInfoW(0x30, 0, ctypes.byref(s), 0): return None
+            return r.left, r.top, r.right, r.bottom, s.left, s.top, s.right, s.bottom
+        import Quartz; from AppKit import NSScreen
+        f, whole = NSScreen.mainScreen().visibleFrame(), NSScreen.mainScreen().frame(); top = whole.size.height - f.origin.y - f.size.height      # AppKit counts from the bottom, Quartz from the top
+        mine = [w["kCGWindowBounds"] for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) if w.get("kCGWindowOwnerPID") == pid and w.get("kCGWindowLayer") == 0]
+        b = max(mine, key=lambda b: b["Width"] * b["Height"]); return b["X"], b["Y"], b["X"] + b["Width"], b["Y"] + b["Height"], f.origin.x, top, f.origin.x + f.size.width, top + f.size.height
+    except Exception as ex: print(f"  (couldn't measure the window: {type(ex).__name__}: {str(ex)[:120]})"); return None
+
 def cmd_screens():
     """What a person sees: the settings guide beside the Mac's Settings, and the app's own window. Someone has to look at the pictures."""
     if OS == "linux": print("Linux: these computers have no screen."); return 0
@@ -536,14 +575,21 @@ def cmd_screens():
     if not os.path.exists(shown): bad.append("the window never asked for its page")
     time.sleep(8)
     if p.poll() is not None: bad.append(f"it closed by itself with code {p.returncode}")
+    where = app_window(p.pid)
+    if where: x, y, r, b, l, t, sr, sb = where; took_up = f"window {r - x:.0f} x {b - y:.0f} on a {sr - l:.0f} x {sb - t:.0f} screen, "
+    else: took_up = "couldn't measure the window, "
+    if where and (x < l - 8 or y < t - 8 or r > sr + 8 or b > sb + 8): bad.append(f"part of the window is off the screen: {took_up[:-2]}")
     shoot(os.path.join(shots, "app-window.png"), why); end(children(p.pid, processes()) + [p.pid]); text = tools.read(log)
     if "Unbrick is open at" in text: bad.append("it opened in the browser, not in its own window")
     if "Traceback" in text: bad.append("Python traceback: " + (text.strip().splitlines() or [""])[-1][:200])
-    row("the app's window", bad, text.splitlines()[-40:], extra=f"page asked for after {took:.1f} s, " + said(why, ["app-window.png"])); return table("What a person sees")
+    row("the app's window", bad, text.splitlines()[-40:], extra=f"page asked for after {took:.1f} s, {took_up}" + said(why, ["app-window.png"])); return table("What a person sees")
 
 OLDER = ("tests-car/test_cardoctor.py", "tests-bambu/test_bambudoctor.py", "tests-community/test_community.py", "tests-community/test_ed25519.py", "tests-community/test_adversarial_client.py",
          "tests-diskguard/test_diskguard.py", "tests-paperprinter/test_paperprinter.py", "tests-printer/test_printer.py", "tests-reportai/test_reportai.py", "tests-reportai/test_adversarial.py", "tests-whatbroke.py",
          "ScanAndFix/fixers/undo/tests/test_undo.py", "ScanAndFix/fixers/apps/tests/test_browsers.py", "ScanAndFix/fixers/mcu/test_mcureviver.py")
+
+# Most tests drive the Mac and Linux tools with pretend shell commands, which Windows can't run. These are the ones that work there.
+ON_WINDOWS = re.compile(r"\.ps1$|test_(audit_(app|claims|windows)|encryption|passwordhelp|privacy|revive|round2_(app_page|app_server|consoles|realmachines|revive|win_check|win_guard)|scamcheck|ed25519|diskguard)\.py$|tests-reportai/test_adversarial\.py$")
 
 def cmd_units(only=()):
     """Can this computer's own bash, Python and PowerShell read every script? Then the unit tests, with no internet."""
@@ -568,9 +614,11 @@ def cmd_units(only=()):
     if WIN: suites += [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", f] for f in ("tests/test_encryption.ps1", "ScanAndFix/fixers/undo/tests/test-undo.ps1")]
     else: suites += [["/bin/bash", "ScanAndFix/fixers/apps/tests/test-common.sh"]] + ([["/bin/bash", "ScanAndFix/fixers/undo/tests/test-mac.sh"]] if OS == "mac" else [])
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "RUNNER_", "ACTIONS_", "REALCHECK_"))}
-    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1", UNBRICK_NO_BRAIN="1", HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9")
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1", UNBRICK_NO_BRAIN="1", HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9",
+               NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1")      # no internet, but the tests' own little servers must answer
     for s in suites:
         if only and s[-1] not in only: continue
+        if WIN and not ON_WINDOWS.search(s[-1]): skip(s[-1], "made with pretend Mac and Linux commands"); continue
         t0 = time.time(); hung = False
         with tempfile.TemporaryFile() as f:
             p = subprocess.Popen(s, cwd=REPO, env=env, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **({} if WIN else {"start_new_session": True}))

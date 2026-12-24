@@ -2,7 +2,7 @@
 
 `ScanAndFix/fixers/brokenfiles/fixfile.py` repairs files that are still there but won't open: a document
 that Word calls corrupt, a photo that stops halfway, a video from a camera whose battery died, a database an
-app can't read. (For files that were **deleted**, use Deep Recovery / `recover.sh` instead.)
+app can't read. In the app: **More tools > Repair broken files**, with **Check**, **Fix** and **Undo**. (For files that were **deleted**, use Deep Recovery / `recover.sh` instead.)
 
 ```
 python3 ScanAndFix/fixers/brokenfiles/fixfile.py "Documents/report.docx"     one file
@@ -21,13 +21,15 @@ stick's own Python).
   list can't be kept, and then nothing is written at all. `--undo` moves the last run's copies (or `--undo all`),
   plus any half-written `.part` left by a killed run, into `Quarantine/brokenfiles-undo-<time>/` with a
   `restore-log.jsonl`; nothing is deleted. `--restore <that folder>` puts them back (and `--undo` takes them away again).
+- Nothing is written inside a photo library (Photos, iPhoto, Lightroom): those copies go to the stick.
 - Running it twice does nothing new: a file that already has a repaired copy from an earlier run is skipped
   (`--force` repairs it again). This also holds for read-only disks, whose copies go to the stick.
 - Stopping it (Ctrl+C, closing the window) cleans up the half-written result; any file name works (tabs, line
   breaks, emoji, very long names are shortened to fit).
 - The type is read from the file's contents, not its name, so a renamed or extension-less file still works.
 - It tells you in plain words how much was saved ("Saved the top 62% of the photo", "14 of 20 pages",
-  "1,203 rows in 4 tables"). A file that is 0 bytes or all zeros is reported as not repairable, with a pointer
+  "1,203 rows in 4 tables"). It only says FIXED when the whole file came back; a part-saved file is a WARNING that says
+  what is missing. A file that is 0 bytes or all zeros is reported as not repairable, with a pointer
   to Deep Recovery: the data is no longer in it.
 
 ## What it repairs
@@ -56,6 +58,8 @@ official project and is checked against a fingerprint:
 - **qpdf**, **7-Zip** (`7zz`/`7z`), **sqlite3**: used from `Tools/<system>/` or the computer when present.
 
 ## Limits
+- Photos and videos are checked by their structure, not looked at: a small damaged patch inside a photo can still pass
+  as "No damage found", and a video is checked by its index and length only.
 - Data that is not in the file any more can't be brought back: a document cut at 50% keeps the first half.
 - Deflate (zip) compression can't restart after damage, so text after a damaged spot inside one part is lost.
 - A video without its index needs a good video from the **same camera with the same settings**.

@@ -5,7 +5,7 @@ import os, random, shutil, subprocess, tempfile, unittest
 SAF = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ScanAndFix")
 PWSH = os.environ.get("UNBRICK_PWSH") or shutil.which("pwsh")
 def src(n):
-    with open(os.path.join(SAF, n), encoding="utf-8", newline="") as f: return f.read()
+    with open(os.path.join(SAF, n), encoding="utf-8") as f: return f.read()
 
 # A pretend Windows: Defender, scheduled tasks, network adapters, and a registry with one signed-in person whose Pictures are on D:
 FAKE = r"""
@@ -91,6 +91,9 @@ Move-Item '{self.home}/OneDrive/!0000-do-not-touch.docx' '{self.home}/OneDrive/D
         self.assertIn("tripwire watching again", a)
         a = part["uninstall"]; self.assertIn("FIXED Guardian removed", a); self.assertIn("CFA 0", a); self.assertEqual([l for l in a.splitlines() if l.startswith("LEFT")], ["LEFT !0000-do-not-touch.docx.lockd"])
         self.assertIn("nothing to remove", part["twice"])
+    def test_uninstall_says_what_it_leaves_on(self):
+        for off, want in (("$true", True), ("$false", False)):
+            o = self.ps(FAKE + f"$global:pref | Add-Member -Force DisableRealtimeMonitoring {off}; & '{self.g}' install; & '{self.g}' uninstall"); self.assertIn("put back as they were", o); self.assertEqual("it was left on" in o, want, o)
     def test_honest_when_windows_ignores_it_and_strangers_folder_not_used(self):
         self.put("Users/Jo/Documents/a.txt"); self.put("pd/RepairStickGuardian/defender-before.json", "{}")
         o = self.ps(FAKE + f"$global:managed = $true; $global:owner = 'S-1-5-21-9'; & '{self.g}' install; function icacls.exe {{ $global:LASTEXITCODE = 5 }}; & '{self.g}' install; \"EXIT $LASTEXITCODE\"")

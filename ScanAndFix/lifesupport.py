@@ -33,9 +33,12 @@ def save(a):
     os.makedirs(STATE, exist_ok=True)
     with open(LOG + ".tmp", "w") as f: json.dump(a, f, indent=1)
     os.replace(LOG + ".tmp", LOG)
+def this_pc():   # undo belongs to one computer, and the stick moves between them ("" = can't tell)
+    try: sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import slowpc; return slowpc.this_pc()
+    except Exception: return ""
 def remember(kind, data):
     a = saved() if os.path.isfile(LOG) else []
-    a.append({"kind": kind, "data": data, "at": time.strftime("%F %T")}); save(a)
+    a.append({"kind": kind, "data": data, "at": time.strftime("%F %T"), "pc": this_pc()}); save(a)
 def can_undo():
     """No note of the old setting, no change: a full or read-only stick must not leave something that can't be put back."""
     try:
@@ -227,10 +230,13 @@ NAMES = {"cpu-linux": "the processor's full speed", "cpu-mac": "Low Power Mode a
          "mac-hibernate": "the sleep image", "linux-activerepair": "the settings ActiveRepair changed", "win-nags": "upgrade offers"}
 def undo():
     if not os.path.isfile(LOG): say("Nothing to undo."); return 0
+    mine = lambda a: not a.get("pc") or not this_pc() or a["pc"] == this_pc()
+    others = [a for a in saved() if not mine(a)]
+    if others and len(others) == len(saved()): say("Nothing to undo here: the saved changes were made on another computer. Run Undo there."); return 0
     left = []
     def do(*cmd, t=120):
         if run(list(cmd), t).returncode != 0: raise OSError("refused")
-    for a in reversed(saved()):
+    for a in reversed([a for a in saved() if mine(a)]):
         k, d = a["kind"], a["data"]
         try:
             if k == "cpu-linux":
@@ -247,7 +253,8 @@ def undo():
             if k == "win-nags" and ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -ErrorAction SilentlyContinue).TargetReleaseVersionInfo").strip(): raise OSError("refused")
             fixed(f"put back {NAMES.get(k, k)}")
         except Exception: left.insert(0, a); warn(f"couldn't put back {NAMES.get(k, k)}. Run Undo again as administrator.")
-    if left: save(left); return 1
+    if left: save(others + left); return 1
+    if others: save(others); say("Everything Life support changed here is back as it was. Changes made on another computer are kept for Undo there."); return 0
     os.rename(LOG, LOG + time.strftime(".undone-%Y%m%d-%H%M%S")); say("Everything Life support changed is back as it was."); return 0
 
 def main(a):

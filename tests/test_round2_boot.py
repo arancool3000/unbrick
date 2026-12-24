@@ -236,6 +236,8 @@ class RescueSystem(base.Temp):
         g = read(RESCUE + "/grub.cfg").decode(); b = read(RESCUE + "/build-rescue.sh").decode()
         self.assertRegex(g, r"if fwsetup --is-supported; then\s+menuentry \"Open BIOS")          # a Mac has no such screen
         self.assertEqual(len(re.findall(r"^\s*if ", g, re.M)), len(re.findall(r"\bfi\b", g)) ); self.assertEqual(g.count("{"), g.count("}"))
+        self.assertIn("chainloader /EFI/BOOT//BOOTX64.EFI", g)     # with one slash Ventoy 1.1.19 stops: "Failed to open grubx64.efi"
+        self.assertNotRegex(g, r"(?m)^search .*VTOYEFI")          # printed "error: no such device" at every start of an ordinary stick
         for f in ("vmlinuz", "initrd.img", "filesystem.squashfs"): self.assertIn(f'"$OUT/unbrick/$LIVE/{f}"', b)
         self.assertIn('"$OUT/EFI/BOOT/$BOOTNAME"', b); self.assertIn("BOOTNAME=BOOTX64.EFI", b)   # what a PC and an Intel Mac look for
 

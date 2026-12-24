@@ -9,7 +9,7 @@ broken, then checks again. Nothing is downloaded; it works offline (only the clo
 |---|---|---|---|
 | Browsers | Chrome, Edge, Brave, Firefox: hijacked home page or search, extensions that take over search, damaged settings, rules that force a home page or search engine (registry and local Group Policy) | Chrome, Edge, Brave, Firefox, Safari home page; configuration profiles are reported | Chrome, Chromium, Edge, Brave, Firefox; policy files in `/etc` |
 | Proxy | dead or unknown proxy, proxy scripts, WinHTTP | each network service | `/etc/environment`, `profile.d`, apt, GNOME |
-| Updates and apps | Windows Update reset (folders renamed, not deleted), DISM clean-up when Windows recommends it; Microsoft Store and built-in apps re-registered; Office: crashing add-in switched off, Outlook mail cache (.ost) rebuilt, Quick Repair | | |
+| Updates and apps | Windows Update reset (folders renamed, not deleted), Microsoft Store and built-in apps re-registered; Office: crashing add-in switched off, Quick Repair. Only if you ask for it, because they are slow or need care: DISM clean-up (`-Force update`) and rebuilding Outlook's mail cache | | |
 | Printers | spooler restarted, stuck jobs moved off the queue | stuck jobs saved then cleared, paused printers resumed | same as Mac (CUPS) |
 | Sound | services, no output chosen, driver error | the Mac's sound service | PipeWire / PulseAudio, no output chosen |
 | Bluetooth, Wi-Fi | driver errors, services, adapter switched off; forget and re-join a saved network (password kept) | restart Bluetooth, Wi-Fi on / off-and-on (saved networks untouched) | BlueZ, NetworkManager, re-join a saved network (never forgotten) |
@@ -27,7 +27,7 @@ schools and work do that). Adware does it too, so if none of those fit, run the 
 
 ## Run it
 
-In the app: **More tools > Everyday fixes**. **Repair** also runs it for you. By hand, from the stick:
+In the app: **More tools > Everyday fixes**. It is separate from **Repair** on the home screen, so run it as well if an app is misbehaving. By hand, from the stick:
 
 ```
 Windows (as administrator):  powershell -NoProfile -ExecutionPolicy Bypass -File ScanAndFix\fixers\apps\apps-windows.ps1

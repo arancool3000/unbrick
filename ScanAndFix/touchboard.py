@@ -12,6 +12,7 @@ MODE=scan explains only. MODE=auto (Fix) restarts the touch services and opens c
 Undo: restarting a service needs no undo. Calibration: Windows "Reset" in Tablet PC Settings puts the old one back.
 """
 import re, shutil
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 import projector
 
@@ -99,7 +100,7 @@ def windows():
         elif str(s.get("StartType")) in ("2", "Automatic"): problem(   # "manual" ones start when they are needed: stopped is normal
             f"the service '{s.get('DisplayName')}' is stopped", "Fix starts it.")
     sw = ps_json("Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*,HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -EA SilentlyContinue | "
-                 "Where-Object { $_.DisplayName -match 'SMART|Promethean|Activ|BenQ|EZWrite|EasyWrite|myViewBoard|Clevertouch|Lynx|Newline|Boxlight|MimioStudio' } | Select-Object DisplayName,DisplayVersion", 40)
+                 "Where-Object { $_.DisplayName -match 'SMART|Promethean|\\bActiv(Driver|Inspire|Manager|Panel|Board|Connect|Wall)|BenQ|EZWrite|EasyWrite|myViewBoard|Clevertouch|Lynx|Newline|Boxlight|MimioStudio' } | Select-Object DisplayName,DisplayVersion", 40)
     for s in sw: ok(f"installed: {s.get('DisplayName')} {s.get('DisplayVersion') or ''}")
     if any(f"VID_0B8C" in (d.get("InstanceId") or "").upper() for d in touch) and not any("SMART" in (s.get("DisplayName") or "") for s in sw):
         problem("a SMART Board is plugged in but SMART Product Drivers are not installed", "touch works without them, but pens and eraser need SMART Product Drivers (smarttech.com/downloads).")

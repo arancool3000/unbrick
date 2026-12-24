@@ -291,4 +291,19 @@ class ToolShop(unittest.TestCase):
             self.assertEqual(rc, "bad"); self.assertIn(w, o); self.assertNotIn("Errno", o)
 
 
+class SaysIfItStarts(unittest.TestCase):
+    """'Check the stick' said every file matched on a stick that could never start a dead computer."""
+    def said(self, res):
+        import contextlib, io, types
+        from unittest import mock
+        out = io.StringIO(); fake = types.SimpleNamespace(check=lambda stick: res)
+        with mock.patch.dict(sys.modules, {"stickcheck": fake}), contextlib.redirect_stdout(out): __import__("selfcheck").say_starts("/nowhere")
+        return out.getvalue()
+    def test_missing_start_files_are_named(self):
+        o = self.said({"ready": False, "reasons": ["the EFI folder (the start-up files) isn't on the stick"], "fixable": False})
+        self.assertIn("can NOT start", o); self.assertIn("EFI folder", o); self.assertIn("An update can't add", o)
+    def test_ready_and_own_disk(self):
+        self.assertIn("can also start", self.said({"ready": True, "reasons": []})); self.assertEqual(self.said({"own_disk": True, "reasons": ["x"]}), "")
+
+
 if __name__ == "__main__": unittest.main()

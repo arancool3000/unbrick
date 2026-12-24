@@ -372,7 +372,21 @@ def renew_start_file(stick, expected):
 
 def cmd_verify(stick, args):
     say("[1/1] Checking the stick's own files")
-    return check(stick, force=args["force"])
+    rc = check(stick, force=args["force"]); say_starts(stick); return rc
+
+
+def say_starts(stick):
+    """The fingerprints don't cover the start-up files (updates can't replace them), so say whether they are there."""
+    try:
+        sys.path.insert(0, os.path.join(stick, "ScanAndFix")); import stickcheck
+        r = stickcheck.check(stick)
+    except Exception: return
+    if r.get("own_disk"): return
+    if r.get("ready"): say("  A computer that won't start can also start from this stick.")
+    elif r.get("reasons"):
+        say(f"  A computer that won't start can NOT start from this stick yet: {'; '.join(r['reasons'][:2])}.")
+        say("  Next step: " + ("open the Tiny rescue card and press Fix to move them into place." if r.get("fixable") else
+                               "download Unbrick again and copy everything in it to the top of the stick. An update can't add these files."))
 
 
 def cmd_guard(stick, args):

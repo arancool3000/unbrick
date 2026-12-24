@@ -931,11 +931,13 @@ def frozen_ok(st, pid):
 def cmd(argv, st):
     c = argv[0]; arg = argv[1] if len(argv) > 1 else ""
     if c == "status":
-        for pid, f in st.data["frozen"].items():
+        for pid, f in [x for x in list(st.data["frozen"].items()) if frozen_ok(st, x[0])]:
             print(f"frozen: '{f['name']}' (process {pid}) since {time.strftime('%H:%M', time.localtime(f['since']))}")
         if st.data["network_off"]: print(f"network switched off by Unbrick: {', '.join(x['dev'] for x in st.data['network_off'])}")
         if st.data["snapshots"]: print(f"snapshots taken: {', '.join(st.data['snapshots'][-5:])}")
-        if not (st.data["frozen"] or st.data["network_off"]): print("nothing frozen, network untouched")
+        if st.data["frozen"]: print(f"Plug in the stick and run Scan and Fix. If you trust the program: {how('allow', list(st.data['frozen'])[-1])}")
+        if st.data["network_off"]: print(f"To switch the network back on: {how('network-on')}")
+        if not (st.data["frozen"] or st.data["network_off"]): print("Nothing is frozen and the network was left alone.")
         return 0
     if c == "network-on":
         was = st.data["network_off"]

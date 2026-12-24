@@ -50,7 +50,7 @@ function Test-Note($f) {
 # Ordinary files can have the note's name too, so the newest 100 are read, not just any one.
 function Count-Notes($files) { @($files | Sort-Object LastWriteTime -Descending | Select-Object -First 100 | Where-Object { Test-Note $_ }).Count }
 function Recovered-Files { Get-ChildItem -LiteralPath $out -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'photorec.log', 'photorec.se2', 'report.xml' } }
-function Stick-Free { try { [double](Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $stickRoot.TrimEnd('\'))).FreeSpace } catch { 0 } }
+function Stick-Free { try { [double](Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $saveRoot.TrimEnd('\'))).FreeSpace } catch { 0 } }
 $isAdmin = $false
 try { $isAdmin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}
 if (-not $isAdmin) {
@@ -88,13 +88,13 @@ try {
   $notes = @($byNote.GetEnumerator() | Where-Object { $_.Value.Count -ge 3 } | ForEach-Object { New-Object psobject -Property @{ Name = $_.Key; Count = (Count-Notes $_.Value) } } | Where-Object Count -ge 3 | Sort-Object Count -Descending)
   if (-not $odd -and -not $notes) {
     Say "  No signs of ransomware$(if ($stack.Count) { " in the first $seen files (there are more than this quick check looks at)" })."
-    if ($Alone) { Say "Result: none of the files changed in the last 30 days look locked. If some won't open, use Unlock in Unbrick." }
+    if ($Alone) { Say "Result: no sign of locked files among those changed in the last 30 days. If some won't open, use Unlock in Unbrick." }
     return
   }
 
   Say "  $(Now) ALERT this looks like ransomware."
   $odd   | Select-Object -First 5 | ForEach-Object { Say ("  {0} recent files now end in '{1}'" -f $_.Count, $_.Name) }
-  $notes | Select-Object -First 5 | ForEach-Object { Say ("  ransom note '{0}' appears in {1} folders" -f $_.Name, $(if ($_.Count -ge 100) { 'more than 100' } else { $_.Count })) }
+  $notes | Select-Object -First 5 | ForEach-Object { Say ("  ransom note '{0}' appears in {1} folders" -f $_.Name, $(if ($_.Count -ge 100) { '100 or more' } else { $_.Count })) }
   Say "  1) Do this now: unplug this PC from the network and switch its Wi-Fi off. Don't pay, and don't delete the locked files: a free unlocker may need them."
 
   Say "`n  2) Stop it going further"
@@ -125,7 +125,10 @@ try {
   # last, because it is slow: everything a person can do meanwhile is already on the screen
   Say "`n  6) Deleted originals. Ransomware often locks a COPY and deletes the original, which can come back."
   $pr = Join-Path $Stick 'Tools\Windows\testdisk\testdisk-7.2\photorec_win.exe'; $out = Join-Path $Stick "Recovered\$env:COMPUTERNAME-ransomware"
-  if (-not (Test-Path -LiteralPath $pr)) { Say "     The recovery program (PhotoRec) is not on this stick. Update the stick in Unbrick: Settings > Check the stick." }
+  # when it starts by itself, Unbrick runs from a copy on this PC whose Recovered folder is a link to the stick
+  $saveRoot = $stickRoot; try { $link = @((Get-Item -LiteralPath (Join-Path $Stick 'Recovered') -Force -ErrorAction Stop).Target)[0]; if ($link) { $saveRoot = [IO.Path]::GetPathRoot("$link") } } catch {}
+  if ($saveRoot -eq "$env:SystemDrive\") { Say "     Unbrick is running from this PC's own disk, and saving there would overwrite the files you want back. Use the PC as little as possible and run Unbrick from the stick." }
+  elseif (-not (Test-Path -LiteralPath $pr)) { Say "     The recovery program (PhotoRec) is not on this stick. Update the stick in Unbrick: Settings > Check the stick." }
   elseif (Recovered-Files) { Say "     Files recovered earlier are in $out. To search again, move that folder off the stick first." }
   elseif ((Stick-Free) -lt 2GB) { Say "     The stick has less than 2 GB free, too little to recover files onto. Free some space on it first." }
   elseif (Ask "     Search $env:SystemDrive for deleted documents and photos and save them on the stick now? (up to an hour; only reads this PC)") {
@@ -142,7 +145,7 @@ try {
           if ($why) { break }
           if ($clock.Elapsed.TotalMinutes -ge $beat) { Write-Host "     still searching: $beat minutes so far"; $beat += 5 }
         }
-      } finally { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(10000) } }
+      } finally { try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(10000) } } catch {} }
       $got = @(Recovered-Files).Count
       if ($got) { Say "     $(Now) FIXED $got recovered files are in $out" }
       if ($why) { Say "     It stopped $why, so there may be more. Deep Recovery in the Unbrick app can look further." }

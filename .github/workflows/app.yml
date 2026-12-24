@@ -15,7 +15,7 @@ jobs:
         include:
           - os: windows-latest
             name: Unbrick-Windows
-          - os: macos-latest
+          - os: macos-15            # Apple silicon; macos-latest often had no machine free
             name: Unbrick-Mac
           # Older Intel Macs (2013-2015 MacBook Air/Pro on macOS 10.15 Catalina or 11 Big Sur).
           # macos-15-intel is GitHub's last Intel image (retired in 2027); after that, build this on macos-latest

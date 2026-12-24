@@ -86,17 +86,20 @@ def _mp3_frame_ok(h, i):
     return ver != 1 and layer != 0 and br not in (0, 15) and sr != 3
 
 
+TEXT_BYTES = bytes(c for c in range(256) if 9 <= c <= 13 or c >= 32 and c != 127)
+
+
 def looks_text(head):
     if head[:2] in (b"\xff\xfe", b"\xfe\xff") or head[:3] == b"\xef\xbb\xbf":
         return True
     sample = head.replace(b"\x00", b"")
     if len(sample) < 1:
         return False
-    if len(head) > 64 and head.count(b"\x00") > len(head) * 0.3 and not (
-            head[1::2].count(b"\x00") > len(head) * 0.4 or head[0::2].count(b"\x00") > len(head) * 0.4):
-        return False          # binary with lots of zeros, not UTF-16 text
-    bad = sum(1 for c in sample if c < 9 or 13 < c < 32 or c == 127)
-    return bad <= len(sample) * 0.02
+    zeros = len(head) - len(sample)
+    if len(head) > 64 and zeros > len(head) * 0.3 and b"\x00" * 64 not in head and not (zeros < len(head) * 0.6 and (
+            head[1::2].count(b"\x00") > len(head) * 0.4 or head[0::2].count(b"\x00") > len(head) * 0.4)):
+        return False          # binary with lots of zeros: not UTF-16 text, and not text with a gap left by a crash
+    return len(sample.translate(None, TEXT_BYTES)) <= len(sample) * 0.02
 
 
 def detect(path):
@@ -144,10 +147,11 @@ def detect(path):
         return "mp3", ""
     # damaged start: look for tell-tale structures further in
     zero_start = len(h) - len(h.lstrip(b"\x00"))
-    body = h[:1 << 20]
+    nameless = zero_start >= 512 and (not ext or ext in BY_HAND)
+    body = h if hint or nameless else b""          # (nothing to go on otherwise, so no need to search)
     clues = []
     if b"PK\x03\x04" in body: clues.append(hint if hint in ("docx", "xlsx", "pptx", "odf", "epub", "zip") else "zip")
-    if re.search(rb"\d+ \d+ obj", body) and b"endobj" in body: clues.append("pdf")
+    if b"endobj" in body and re.search(rb"\d+ \d+ obj", body): clues.append("pdf")
     if b"\xff\xdb\x00" in body and b"\xff\xda\x00" in body: clues.append("jpeg")
     if b"IDAT" in body or b"IHDR" in body: clues.append("png")
     if b"mdat" in body[:4096] or b"ftyp" in body[:4096] or b"moov" in body[:4096]: clues.append("mp4")
@@ -155,8 +159,10 @@ def detect(path):
     if b"SQLite format 3" in body[:4096]: clues.append("sqlite")
     if hint in clues:
         return hint, "damaged start"
-    if clues and zero_start >= 512 and (not ext or ext in BY_HAND):
+    if clues and nameless:
         return clues[0], "damaged start"
+    if hint != "text" and h.startswith((b"{\\rtf", b"version https://git-lfs")):
+        return "unknown", ""          # an RTF document with another name; a programmer's placeholder for a big file
     if looks_text(h[:65536]):
         if hint == "text" or not ext and b"\x00" not in h:
             return "text", ""
@@ -317,6 +323,8 @@ def say(msg=""):
         print(msg, flush=True)
     except UnicodeEncodeError:
         print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+    except BrokenPipeError:
+        os._exit(1)           # the window that was listening is gone
 
 
 def short(path):
@@ -339,7 +347,7 @@ HANDLERS = {  # kind -> (module, check function, repair function)
     "docx": ("bf_zip", "check", "repair"), "xlsx": ("bf_zip", "check", "repair"), "pptx": ("bf_zip", "check", "repair"),
     "odf": ("bf_zip", "check", "repair"), "epub": ("bf_zip", "check", "repair"), "zip": ("bf_zip", "check", "repair"),
     "pdf": ("bf_pdf", "check", "repair"), "jpeg": ("bf_image", "check_jpeg", "repair_jpeg"),
-    "png": ("bf_image", "check_png", "repair_png"), "mp4": ("bf_video", "check", "repair"),
+    "png": ("bf_image", "check_png", "repair_png"), "mp4": ("bf_video", "check_file", "repair"),
     "mp3": ("bf_audio", "check_mp3", "repair_mp3"), "wav": ("bf_audio", "check_wav", "repair_wav"),
     "7z": ("bf_archive", "check", "repair"), "rar": ("bf_archive", "check", "repair"),
     "sqlite": ("bf_sqlite", "check", "repair"), "text": ("bf_text", "check", "repair"),
@@ -357,13 +365,14 @@ def repairer(kind):
 
 
 class _TimeUp(NeedsTool):
-    pass
+    def __init__(self, *a):
+        NeedsTool.__init__(self, *(a or ("it took too long, so it was left alone",)))
 
 
 class _Limit(object):
-    """Mac and Linux: stop working on a file that takes far longer than its size explains (a trap or odd damage)."""
+    """Stop working on a file that takes far longer than its size explains (a trap or odd damage)."""
     def __init__(self, seconds):
-        self.s = seconds; self.on = False
+        self.s = seconds; self.on = False; self.timer = None
 
     def __enter__(self):
         try:
@@ -371,10 +380,15 @@ class _Limit(object):
             def up(signum, frame):
                 raise _TimeUp("it took too long, so it was left alone")
             self.old = signal.signal(signal.SIGALRM, up); signal.setitimer(signal.ITIMER_REAL, self.s, 20); self.on = True
-        except (ImportError, AttributeError, ValueError):
-            pass
+        except (ImportError, AttributeError, ValueError):      # Windows has no alarm: a second thread watches the clock
+            import ctypes, threading
+            me = threading.get_ident(); raise_ = lambda what: ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(me), what)
+            self.clear = lambda: raise_(None)
+            self.timer = threading.Timer(self.s, lambda: raise_(ctypes.py_object(_TimeUp))); self.timer.daemon = True; self.timer.start()
 
     def __exit__(self, *a):
+        if self.timer:
+            self.timer.cancel(); self.clear()
         if self.on:
             import signal
             signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, self.old)
@@ -403,7 +417,7 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
                     run.counts["skipped"] += 1
                     return Outcome("skipped", "")
         kind, note = detect(path)
-        if auto and (kind in SCAN_SKIP_KINDS or (kind != "mp4" and os.path.getsize(path) > SCAN_MAX_BYTES)):
+        if auto and (kind in SCAN_SKIP_KINDS and note != "only text" or (kind != "mp4" and os.path.getsize(path) > SCAN_MAX_BYTES)):
             run.counts["skipped"] += 1
             return Outcome("skipped", "")
     except Exception as e:
@@ -435,12 +449,14 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
         return o
     try:
         remark = ""
+        if size > 1 << 30 and kind != "mp4" and not run.as_json:
+            say("Checking %s, which is big, so this takes a while..." % name)
         try:
             with _Limit(120 + size / 5e6):
                 problems = checker(kind)(path) or [] if not note or (note == "damaged start" and kind in ZIPS) else ["?"]
         except Fine as e:
             problems = []; remark = " " + str(e)
-        except NeedsTool as e:
+        except Plain as e:            # it can't be looked at here: that says nothing about the file
             run.counts["skipped"] += 1
             o = Outcome("skipped", "Not checked: %s." % e)
             if not quiet_fine:
@@ -540,12 +556,12 @@ def report(run, path, kind, o):
                                    "outputs": [short(p) for p in o.outputs]})
         say(json.dumps(d))
         return
-    if MARKERS and st not in ("fine", "skipped"):
-        say("BROKENFILES: %s %s %s %s" % (st, kind, pct(o.saved) if o.saved is not None else "-", short(path)))
     if run.brief:
         run.shown[st] = run.shown.get(st, 0) + 1
         if run.shown[st] > (30 if o.outputs else 10):
             return
+    if MARKERS and st not in ("fine", "skipped"):
+        say("BROKENFILES: %s %s %s %s" % (st, kind, pct(o.saved) if o.saved is not None else "-", short(path)))
     m = o.message; name = short(path)
     if st == "damaged": text = "%s is damaged: %s" % (name, m[len("Damaged: "):])
     elif st == "failed": text = "%s could not be repaired: %s" % (name, m.replace("Could not repair it: ", "").replace("Could not read it: ", ""))
@@ -566,19 +582,26 @@ SKIP_DIRS = {".git", "node_modules", "Library", "AppData", ".Trash", "$RECYCLE.B
              ".cache", "__pycache__", "Quarantine", ".svn", "Applications", "Program Files", "Windows"}
 
 
-def walk(folder, deadline=None, limit=None, blocked=None):
-    n = 0
+def _signpost(p):
+    """Windows' old folder names ("Application Data", "My Documents") only point at other folders, often in a circle."""
+    try:
+        return getattr(os.lstat(p), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    except OSError:
+        return True
+
+
+def walk(folder, deadline=None, run=None):
     def refused(e):          # os.walk steps over these without a word (on a Mac: Documents, Desktop... until allowed)
-        if blocked is not None and isinstance(e, PermissionError) and e.filename not in blocked:
-            blocked.append(e.filename)
+        if run and isinstance(e, PermissionError) and e.filename not in run.blocked:
+            run.blocked.append(e.filename)
     for root, dirs, files in os.walk(folder, onerror=refused):
         here = set(files); here.update(dirs)
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not REPAIRED.search(d)]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not REPAIRED.search(d) and not _signpost(os.path.join(root, d))]
         for f in sorted(files):
             if deadline and time.time() > deadline:
                 return
-            if f.startswith(".") or REPAIRED.search(os.path.splitext(f)[0]) or f.endswith(".part"):
-                continue
+            if f.startswith(".") or REPAIRED.search(os.path.splitext(f)[0]) or f.endswith(".part") or f.upper().startswith("NTUSER."):
+                continue          # (NTUSER.DAT: the person's Windows settings, always in use)
             p = os.path.join(root, f)
             try:
                 st = os.lstat(p)
@@ -589,11 +612,10 @@ def walk(folder, deadline=None, limit=None, blocked=None):
             stem, ext = os.path.splitext(f)
             # already repaired before: don't do it again
             if any(stem + " (repaired)" + e in here for e in ("", ext, ".txt")):
+                if run:
+                    run.again += 1; run.counts["checked"] += 1; run.counts["skipped"] += 1
                 continue
             yield p
-            n += 1
-            if limit and n >= limit:
-                return
 
 
 def default_places():
@@ -648,7 +670,7 @@ def scan(run, places, seconds, check_only=False):
             break
         if not run.as_json:
             say("[%d/%d] Looking in %s" % (i, len(places), short(place)))
-        for p in walk(place, deadline, blocked=run.blocked):
+        for p in walk(place, deadline, run):
             k = _cache_key(p)
             if k and k in seen:
                 run.counts["checked"] += 1
@@ -697,7 +719,11 @@ def undo(which):
         say("Nothing to undo."); return 0
     # the last run that left something behind (a run in which every repair failed has nothing to take away)
     there = lambda p: any(os.path.lexists(x) for x in (p, p + ".part", p + ".qpdf"))
-    runs = sorted(set(str(r.get("run")) for r in rows if there(r["created"]))) or sorted(set(str(r.get("run")) for r in rows))
+    elsewhere = lambda p: not os.path.isdir(os.path.dirname(p))          # made on another computer with this stick
+    runs = sorted(set(str(r.get("run")) for r in rows if there(r["created"]))) or \
+        sorted(set(str(r.get("run")) for r in rows if not elsewhere(r["created"])))
+    if not runs:
+        say("Nothing to undo on this computer: the repaired copies were made on another one."); return 0
     pick = rows if which == "all" else [r for r in rows if str(r.get("run")) == runs[-1]]
     q = os.path.join(STICK, "Quarantine", "brokenfiles-undo-" + time.strftime("%Y%m%d-%H%M%S"))
     n = 0
@@ -715,7 +741,7 @@ def undo(which):
     for p in paths:
         # the file itself, and what an interrupted run may have left half-written next to it
         found = [x for x in (p, p + ".part", p + ".qpdf") if os.path.lexists(x)]
-        if not found and p in confirmed:
+        if not found and p in confirmed and not elsewhere(p):
             missing += 1
         for x in found:
             try:
@@ -724,18 +750,23 @@ def undo(which):
             except (OSError, ValueError) as e:
                 failed.append(x)
                 say("Could not move %s: %s." % (short(x), plain_error(e)))
-    keep = [r for r in rows if r not in pick or r["created"] in failed]
+    # names that were planned but never came to anything are dropped, so an empty list means nothing is left to undo
+    keep = [r for r in rows if r["created"] in failed or (r not in pick and there(r["created"])) or elsewhere(r["created"])]
     try:
-        with open(UNDO_LOG + ".new", "w", encoding="ascii") as f:
-            for r in keep:
-                f.write(json.dumps(r) + "\n")
-        os.replace(UNDO_LOG + ".new", UNDO_LOG)
+        if not keep:
+            os.remove(UNDO_LOG)
+        else:
+            with open(UNDO_LOG + ".new", "w", encoding="ascii") as f:
+                for r in keep:
+                    f.write(json.dumps(r) + "\n")
+            os.replace(UNDO_LOG + ".new", UNDO_LOG)
     except OSError:
         say("Note: the undo list could not be updated (is the stick full?); running --undo again is harmless.")
     if moved:
-        say("Undone: moved %d repaired cop%s to %s (nothing was deleted; the originals were never changed)."
-            % (moved, "y" if moved == 1 else "ies", short(q)))
-        say("To put them back: python3 \"%s\" --restore \"%s\"" % (os.path.join(HERE, "fixfile.py"), q))
+        say("Undone: moved %d repaired cop%s to the stick, in Quarantine/%s. Nothing was deleted, and your originals were "
+            "never changed." % (moved, "y" if moved == 1 else "ies", os.path.basename(q)))
+        if sys.stdout.isatty():
+            say("To put them back: python3 \"%s\" --restore \"%s\"" % (os.path.join(HERE, "fixfile.py"), q))
     if missing:
         say("%d repaired cop%s had already been moved or removed by someone." % (missing, "y" if missing == 1 else "ies"))
     if not moved and not missing and not failed:
@@ -825,7 +856,7 @@ def summary(run, check_only=False, stopped=False):
             files(looked), format(c["damaged"], ",")))
     elif c["repaired"] or c["partial"]:
         made = " and ".join(x for x in (c["repaired"] and "%d full" % c["repaired"], c["partial"] and "%d partial" % c["partial"]) if x)
-        bits.append("Saved %s cop%s with \"(repaired)\" in the name%s; your originals are untouched." % (
+        bits.append("Saved %s cop%s with \"(repaired)\" in the name%s; your originals are untouched. Undo takes the copies away again." % (
             made, "y" if c["repaired"] + c["partial"] == 1 else "ies",
             ", some of them on the stick in Recovered/Repaired" if run.on_stick else ""))
     elif not c["failed"] and not c["hopeless"]:
@@ -835,7 +866,7 @@ def summary(run, check_only=False, stopped=False):
         what = "%s could not be repaired%s" % (files(lost), " (%d of them empty)" % c["hopeless"] if c["hopeless"] and c["failed"] else
                                            " because %s empty" % ("it is" if lost == 1 else "they are") if c["hopeless"] else "")
         bits.append("%s. %s" % (what, DEEP))
-    if run.again: bits.append("%s already repaired by an earlier run." % files(run.again))
+    if run.again: bits.append("%s already repaired by an earlier run: look for \"(repaired)\" in the name." % files(run.again))
     if run.cloud: bits.append("%s only in the cloud, so not checked." % files(run.cloud))
     if others and looked: bits.append("%s of other kinds were left alone." % format(others, ","))
     say(" ".join(bits))
@@ -927,7 +958,7 @@ def folder(run, t, opts):
     run.brief = not run.as_json; last = time.time()
     if run.brief:
         say("Looking through %s..." % short(t))
-    todo = list(walk(t, blocked=run.blocked)); step = 0
+    todo = list(walk(t, run=run)); step = 0
     for i, p in enumerate(todo):
         if run.brief and i * 20 // len(todo) > step and time.time() - last > 4:
             step = i * 20 // len(todo); last = time.time(); bad = sum(run.counts[k] for k in ("damaged", "repaired", "partial", "failed"))

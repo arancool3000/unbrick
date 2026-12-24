@@ -399,7 +399,8 @@ function UndoRun([string]$id) {
       Where-Object { $_.Name -match '^windows-\d{8}-\d{6}(-\d+)?$' -and -not (Test-Path (Join-Path $_.FullName 'UNDONE')) -and (CanUndo (Join-Path $_.FullName 'restore.log')) } |
       Sort-Object { $_.Name.Substring(0, 23) }, { if ($_.Name.Length -gt 23) { [int]$_.Name.Substring(24) } else { 0 } } | Select-Object -Last 1 -ExpandProperty Name
   }
-  if (-not $id -or $id -notmatch '^[A-Za-z0-9-]+$') { Line '  WARNING: undo: there is no earlier run to undo.'; return 2 }
+  if (-not $id) { Line '  OK undo: there is no earlier run to undo.'; return 0 }      # nothing was changed: no warning
+  if ($id -notmatch '^[A-Za-z0-9-]+$') { Line '  WARNING: undo: there is no earlier run to undo.'; return 2 }
   $dir = Join-Path $base $id
   $log = Join-Path $dir 'restore.log'
   if (-not (Test-Path -LiteralPath $log)) { Line "  WARNING: undo: run $id was not found on this stick."; return 2 }

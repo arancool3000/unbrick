@@ -308,14 +308,18 @@ def check_jpeg(path):
     if j.error == "header damaged":
         return ["the photo's header is damaged"]
     if not j.sof or not j.scans:
-        return ["the photo's header is incomplete"]
+        return ["part of the photo's header is missing"]
     if not j.dht and not j.progressive:
-        return ["the photo has no Huffman tables"]
+        return ["part of the photo's header is missing"]
     if j.error == "damaged after the picture data":
         return ["the photo is damaged part-way through"]
     if j.error == "cut off" or j.eoi is None:
         # zero padding after a complete image is normal for some cameras, a missing end is not
         return ["the photo was cut off before the end"]
+    # a bad spot on a drive or card reads back as zeros. Only a photo whose own codes write a plain area that way can hold them
+    if not j.progressive and any(b.find(bytes(64), ds, de) >= 0 for _, ds, de, _ in j.scans) and \
+            not all((_lookup(*t)[0] or (0, 1))[1] == 0 for t in j.dht.values()):
+        return ["part of the picture is blank, which is what a failing drive or memory card leaves"]
     return []
 
 
@@ -419,26 +423,25 @@ def repair_jpeg(path, name_for, ref=None, note=None):
                 if not refj.sof or not refj.dht:
                     refj = None
         header = b"\xff\xd8"
-        used = []
         if segs.get("dqt"):
-            header += b"".join(segs["dqt"]); used.append("its own quality tables")
+            header += b"".join(segs["dqt"])
         elif refj:
-            header += b"".join(s for m, s in _tables_only(refj) if m == 0xDB); used.append("quality tables from a photo by the same camera")
+            header += b"".join(s for m, s in _tables_only(refj) if m == 0xDB)
         else:
-            header += std_dqt(); used.append("standard quality tables (colours and brightness may be a little off)")
+            header += std_dqt()
         if own_sof:
             header += own_sof
         elif refj:
-            header += next(s for m, s in _tables_only(refj) if m in SOF_MARKERS); used.append("the picture size from the same camera's photo")
+            header += next(s for m, s in _tables_only(refj) if m in SOF_MARKERS)
         else:
             raise Plain("the photo's size was lost with its header; copy a good photo from the same camera into the "
                         "same folder and try again")
         if segs.get("dht"):
             header += b"".join(segs["dht"])
         elif refj:
-            header += b"".join(s for m, s in _tables_only(refj) if m == 0xC4); used.append("coding tables from the same camera's photo")
+            header += b"".join(s for m, s in _tables_only(refj) if m == 0xC4)
         else:
-            header += std_dht(); used.append("the JPEG standard's coding tables")
+            header += std_dht()
         if segs.get("dri"):
             header += segs["dri"][0]
         elif refj and refj.dri and not segs.get("dht"):
@@ -466,7 +469,9 @@ def repair_jpeg(path, name_for, ref=None, note=None):
                     notes.append("the colour sampling had to be guessed")
                 b, j = best[1], best[2]
         rebuilt_header = True
-        notes.append("rebuilt the header using " + ", ".join(used))
+        notes.append("rebuilt the start of the photo" + (" with help from another photo by the same camera" if refj else ""))
+        if not segs.get("dqt") and not refj:
+            notes.append("colours and brightness may be a little off")
     elif start > 0:
         b = b[start:]; j = Jpeg(b)
     # ---- measure and close
@@ -587,12 +592,12 @@ def _png_parse(b):
     if b[:8] != PNG_SIG:
         k = b.find(b"IHDR")
         if k < 0 or k > 64:
-            raise Plain("the picture's header (IHDR) is missing, so its size is unknown")
+            raise Plain("the start of the picture is missing, so its size is unknown")
         b = PNG_SIG + b[k - 4:]
     ch = _chunks(b)
     ihdr = next((c for c in ch if c[0] == "IHDR" and len(c[1]) == 13), None)
     if not ihdr:
-        raise Plain("the picture's header (IHDR) is missing or damaged, so its size is unknown")
+        raise Plain("the start of the picture is missing or damaged, so its size is unknown")
     w, h, depth, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", ihdr[1])
     return b, ch, (w, h, depth, ctype, inter)
 
@@ -608,10 +613,6 @@ def check_png(path):
         return [str(e)]
     if ch and ch[0][0] == "CgBI":
         return []               # Apple's own PNG variant from iPhone apps: unusual, not damaged
-    if any(not c[2] for c in ch):
-        problems.append("%d part%s ha%s a wrong checksum" % (
-            sum(1 for c in ch if not c[2]), "" if sum(1 for c in ch if not c[2]) == 1 else "s",
-            "s" if sum(1 for c in ch if not c[2]) == 1 else "ve"))
     if not ch or ch[-1][0] != "IEND":
         problems.append("the picture was cut off before the end")
     need, _ = _png_need(w, h, depth, ctype, inter)
@@ -621,7 +622,9 @@ def check_png(path):
         if got is None:
             got = len(_inflate_partial(idat, min(need, MAX_RAW))[0])
         if got < min(need, MAX_RAW):
-            problems.append("only %s of the picture data can be unpacked" % pct(got / float(need)))
+            problems.append("%s of the picture can still be read" % pct(got / float(need)))
+    if any(not c[2] for c in ch) and not problems:
+        problems.append("part of the picture is damaged")
     return problems
 
 
@@ -635,8 +638,9 @@ def repair_png(path, name_for, note=None):
     if need > MAX_RAW:
         raise Plain("the picture says it is %d by %d pixels, which is too big to repair here" % (w, h))
     notes = []
-    fixed_crc = sum(1 for c in ch if not c[2] and c[0] in ("IHDR", "PLTE", "IDAT"))
-    raw, _ = _inflate_partial(b"".join(c[1] for c in ch if c[0] == "IDAT"), need)
+    idat = b"".join(c[1] for c in ch if c[0] == "IDAT")
+    raw, _ = _inflate_partial(idat, need)
+    full = len(raw) >= need; exact = idat[-4:] == struct.pack(">I", zlib.adler32(raw) & 0xFFFFFFFF)      # the picture carries its own sum of its dots
     frac = min(1.0, len(raw) / float(need))
     new_h = h
     if len(raw) < need:
@@ -677,15 +681,13 @@ def repair_png(path, name_for, note=None):
         parts.append(chunk("IDAT", comp[i:i + (1 << 16)]))
     parts.append(chunk("IEND", b""))
     write_atomic(out, b"".join(parts))
-    if fixed_crc:
-        notes.append("recomputed %d wrong checksum%s" % (fixed_crc, "" if fixed_crc == 1 else "s"))
     if dropped:
         notes.append("left out %d damaged extra part%s (text or colour notes, not the picture)" % (dropped, "" if dropped == 1 else "s"))
-    if b0[:8] != PNG_SIG:
-        notes.append("fixed the file's signature")
-    if frac >= 0.999:
-        return Outcome("repaired", "Repaired the picture: all of it is there.", 1.0, [out], notes)
+    if full and new_h == h:
+        if exact:
+            return Outcome("repaired", "All of the picture is there.", 1.0, [out], notes)
+        return Outcome("partial", "Saved the whole picture, but some of it may show wrong colours or lines.", None, [out], notes)
     if inter:
         return Outcome("partial", "Saved %s of the picture data." % pct(frac), frac, [out], notes)
     return Outcome("partial", "Saved the top %d of %d rows (%s of the picture); the rest was %s." % (
-        new_h, h, pct(frac), "missing" if len(raw) < need else "damaged"), frac, [out], notes)
+        new_h, h, pct(frac), "missing" if ch[-1][0] != "IEND" else "damaged"), frac, [out], notes)

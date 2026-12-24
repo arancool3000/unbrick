@@ -8,7 +8,7 @@ SF = os.environ.get("AUDIT_SRC") or os.path.join(os.path.dirname(os.path.dirname
 BF = os.path.join(SF, "fixers", "brokenfiles"); FIX = os.path.join(BF, "fixfile.py"); FO = os.path.join(SF, "fileopen.py")
 sys.dont_write_bytecode = True
 TMP = tempfile.mkdtemp(prefix="audit-files-"); os.environ["UNBRICK_STICK"] = os.path.join(TMP, "stick"); os.makedirs(os.environ["UNBRICK_STICK"])
-os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"; os.environ["UNBRICK_MARKERS"] = "1"      # (the counts for scripts)
 sys.path.insert(0, BF)
 
 

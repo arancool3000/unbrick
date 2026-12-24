@@ -27,13 +27,15 @@ class Check(unittest.TestCase):
         off = self.home / "Off.app"; off.mkdir()
         self.stub("sfltool", f"cat <<'E'\n #1:\n  Type: login item (0x4)\n  Disposition: [disabled, allowed, notified] (0xa)\n  URL: file://{off}/\nE")
         o = self.scan(); self.assertEqual(self.last, "Result: all good. Nothing here needs your attention."); self.assertNotIn("Off (login item)", o); self.assertLess(len(o.splitlines()), 70)
+        self.assertEqual([l for l in o.splitlines() if PAGE.search(l)], [])       # and the app has nothing to show as a problem
         c = self.scanned(); self.assertIn(str(t / "sync"), c); self.assertIn(str(self.home / ".odd"), c)      # a check looks at the programs that start by themselves too
         self.assertIn("/Reports/" + re.sub(r"[^A-Za-z0-9._-]", "_", os.uname().nodename.split(".")[0]) + "-", o)   # the name the app's front page looks for
     def test_the_most_urgent_thing_comes_last_and_once(self):
         self.stub("diskutil", 'echo "   SMART Status: Failing"'); self.stub("tmutil", 'echo "No destinations configured."')
         self.says("[Scam check] Hosts file\n  WARNING: the hosts file sends a.b away\n\nScam check: 1 thing to look at. Next: press Fix.")
         o = self.scan(); self.assertIn("3 things need your attention", self.last); self.assertIn("copy your files to another drive", self.last); self.assertNotIn("Scam check: 1", o)
-        self.stub("diskutil"); self.scan(); self.assertIn("2 things need your attention. Do this first: press Fix.", self.last)
+        self.stub("diskutil"); self.stub("ping", "exit 1"); self.scan(); self.assertIn("Do this first: get the internet back", self.last); self.stub("ping")
+        self.scan(); self.assertIn("2 things need your attention. Do this first: press Fix.", self.last)
         self.says("[Scam check] Hosts file\n  WARNING: the hosts file sends a.b away\n  12:00:00 FIXED removed it\n\nScam check: what it found is put right.")
         self.scan("auto"); self.assertIn("1 thing put right. 1 thing needs your attention. Do this: plug in a spare drive", self.last)
     def test_caches_are_only_cleared_when_space_is_short_and_never_edit_history(self):

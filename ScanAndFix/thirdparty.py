@@ -197,7 +197,7 @@ def cmd_run(t, to):
         cmd = t["run"]
         if shutil.which(cmd) and this_os() == "linux":
             print(f"Starting {cmd} (repair tools mostly need sudo: run 'sudo {cmd}' in a terminal if it says permission denied)")
-            subprocess.Popen([cmd]); return 0
+            subprocess.Popen([cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); return 0   # it must outlive Unbrick
         print(f"{t['name']} isn't on this computer." + (f" In a Linux terminal:\n  sudo apt install {t['apt']}" if t.get("apt") else f" Get it from its maker's website: {t.get('page')}"))
         return 1
     p = find_run(t, to)
