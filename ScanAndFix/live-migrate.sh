@@ -104,11 +104,13 @@ if [ -n "$OLDREF" ]; then
 
 say "6/6 Booting from the new drive"
 if command -v rpi-eeprom-config >/dev/null; then
-  echo "  Pi 4/5: safest is to shut down, REMOVE the SD card, and power on. With no card, the Pi boots from USB."
-  read -r -p "  Or make the Pi always try USB first, even with the card in? [y/N] " a
+  # read from the right: 6 = the built-in or added SSD, 4 = USB, 1 = SD card, f = start again. All three stay in, or a Pi 500+ could no longer start from its SSD
+  case $DST in *nvme*) first="the SSD"; order=0xf416;; *) first=USB; order=0xf614;; esac
+  echo "  Pi 4/5: safest is to shut down, REMOVE the SD card, and power on. With no card, the Pi starts from an SSD if it has one, else from USB."
+  read -r -p "  Or make the Pi always try $first first, even with the card in? [y/N] " a
   if [[ $a =~ ^[yY] ]]; then
-    BC=$(mktemp); rpi-eeprom-config > "$BC"; sed -i '/^BOOT_ORDER=/d' "$BC"; echo "BOOT_ORDER=0xf14" >> "$BC"
-    rpi-eeprom-config --apply "$BC" && echo "  boot order: USB, then SD card (takes effect after reboot)"
+    BC=$(mktemp); rpi-eeprom-config > "$BC"; sed -i '/^BOOT_ORDER=/d' "$BC"; echo "BOOT_ORDER=$order" >> "$BC"
+    rpi-eeprom-config --apply "$BC" && echo "  start order: $first first (takes effect after a restart)"
   fi
 else echo "  A Raspberry Pi 3B or older may need USB start-up switched on first; a 3B+ does it by itself."; fi
 say "Done. Shut down, take the old card out and start from the new drive. The old card is untouched: if anything is wrong, put it back and you're where you started."

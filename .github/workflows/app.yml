@@ -96,6 +96,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Unbrick-Boost, path: out/Unbrick-Boost.zip }
 
+  rescue-pi:
+    # The card a Raspberry Pi 4, 400, 5, 500 or 500+ that won't start can start from. A download of its own (about 190 MB),
+    # so Unbrick-USB.zip doesn't grow. Not in the release until it has started a real Pi.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it (Debian 13, arm64) and pack it with the app
+        run: |
+          sudo mkdir -p /mnt/unbrick-work
+          docker run --rm --privileged -v "$PWD:/src" -v /mnt/unbrick-work:/var/tmp -w /src debian:trixie bash -c '
+            set -e
+            apt-get update -qq
+            apt-get install -y -qq mmdebstrap squashfs-tools zstd python3 ca-certificates >/dev/null
+            rescue/build-rescue-pi.sh /src/rescue-pi-out
+            python3 rescue/pi/pack.py zip /src /src/rescue-pi-out /src/Unbrick-Pi.zip'
+      - uses: actions/upload-artifact@v4
+        with: { name: Unbrick-Pi, path: Unbrick-Pi.zip, compression-level: 0 }
+
   stick-zip:
     # The phone edition: Unbrick-USB.zip. Download it on a phone, unzip, copy what's inside onto any FAT32 USB stick;
     # a dead PC starts from it (EFI/BOOT/BOOTX64.EFI) and a running one opens Start Here. Guide/Phone.md explains.

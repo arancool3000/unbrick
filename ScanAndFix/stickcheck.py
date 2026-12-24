@@ -227,6 +227,7 @@ def check(stick):
                        "and gave Unbrick's another name")
     if where == "folder":
         reasons.append(f"the EFI folder is inside \"{res['files_in']}\" instead of at the top of the stick")
+    elif not where and os.path.isdir(os.path.join(root, "unbrick", "live-pi")): res["for_pi"] = True      # a Raspberry Pi doesn't use an EFI folder
     elif not where:
         reasons.append("the EFI folder (the start-up files) isn't on the stick")
     inner = os.path.realpath(stick) != os.path.realpath(root)
@@ -252,7 +253,8 @@ def explain(res):
     say(f"  Stick: {res['drive']} ({fsw})")
     say(f"  Unbrick's files: {'at the top of the stick' if not res['files_in'] else 'in the folder ' + res['files_in']}")
     if res["ready"]:
-        say("  Ready: a computer that won't start can start from this stick.")
+        say("  Ready: a Raspberry Pi 4, 400, 5, 500 or 500+ that won't start can start from this. (PCs and Macs need Unbrick's other download.)" if res.get("for_pi") else
+            "  Ready: a computer that won't start can start from this stick.")
         return 0
     if res.get("full_edition") == "unknown":
         say("  Probably ready: this is the full stick with its own start menu. This computer can't see the hidden start-up part, so that couldn't be confirmed.")

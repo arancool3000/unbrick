@@ -1,0 +1,5 @@
+#!/bin/sh
+# The first words on the screen. A PC shows these from its start menu; a Raspberry Pi has no start menu.
+case $1 in prereqs) exit 0;; esac
+printf '\n  UNBRICK\n\n  Starting on this Raspberry Pi. This takes about a minute.\n  Nothing on the Pi is being changed.\n\n' > /dev/tty1 2>/dev/null
+exit 0

@@ -526,7 +526,9 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
       [ -e "$T/boot/${f##*/}" ] || return 1; done
   }
   grub_bad=""; [ -n "$grubcfg" ] && ! grub_ok && grub_bad=yes
-  if [ -z "$need_initrd$grub_bad" ]; then say "  Start-up files look fine."
+  if [ -z "$need_initrd$grub_bad" ]; then
+    if [ -e "$T/etc/rpi-issue" ] || [ -d "$T/boot/firmware" ]; then say "  Start-up files look fine in Linux itself; a Raspberry Pi's own ones (its small first partition) aren't judged here."
+    else say "  Start-up files look fine."; fi
   elif [ $rw = ro ] || [ $works = no ]; then
     [ -n "$need_initrd" ] && say "  Start-up file (initramfs) missing or damaged for:$need_initrd"
     [ -n "$grub_bad" ] && say "  The start menu (GRUB) is missing or points at files that aren't there."

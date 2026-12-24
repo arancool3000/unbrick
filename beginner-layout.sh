@@ -8,7 +8,7 @@ D=${1:?drive folder, e.g. /Volumes/Unbrick}; SF="$D/System files"
 [ -d "$D" ] || { echo "No such drive: $D"; exit 1; }
 [ -d "$D/ScanAndFix" ] || [ -d "$SF/ScanAndFix" ] || { echo "That isn't an Unbrick stick (it has no ScanAndFix folder), so nothing was moved."; exit 1; }
 mkdir -p "$SF" || { echo "The stick can't be written to, so nothing was moved."; exit 1; }
-KEEP='^(System files|EFI|ventoy|unbrick|Start Unbrick.*|\.fseventsd|\.Spotlight-V100|\.Trashes|\.TemporaryItems|\.DocumentRevisions-V100|System Volume Information|\$RECYCLE\.BIN|\._.*|\.DS_Store)$'
+KEEP='^(System files|EFI|ventoy|unbrick|config\.txt|start4\.elf|fixup4\.dat|Start Unbrick.*|\.fseventsd|\.Spotlight-V100|\.Trashes|\.TemporaryItems|\.DocumentRevisions-V100|System Volume Information|\$RECYCLE\.BIN|\._.*|\.DS_Store)$'
 merge() {   # put the contents of folder $1 into folder $2: a file from $1 wins, and nothing that is only in $2 is lost
   local x n
   for x in "$1"/* "$1"/.[!.]*; do

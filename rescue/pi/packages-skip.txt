@@ -1,0 +1,23 @@
+# From ../packages.txt, what a Raspberry Pi has no use for (one per line). Keeps the download small.
+linux-image-arm64        # the Pi needs Raspberry Pi's own kernel (linux-image-rpi-v8)
+# the graphical app: not on a Pi yet. Its screen driver can't be tried without a real Pi, and the text menu always works
+cage
+cog
+seatd
+libegl-mesa0
+libgl1-mesa-dri
+libgles2
+fonts-dejavu-core
+xkb-data
+# chips and firmware only PCs have
+firmware-iwlwifi
+firmware-atheros
+efibootmgr
+efivar
+mokutil
+fwupd
+# iPhone reinstall (in the graphical app only) and the virus scanner (the stick brings its own)
+idevicerestore
+usbmuxd
+libimobiledevice-utils
+clamav
