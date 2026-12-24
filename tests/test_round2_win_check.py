@@ -134,7 +134,7 @@ class WholeScan(unittest.TestCase):
         fn = fn.replace("[int]$k.Attributes -band 0x441000", "$k.Name -eq 'a.txt'")
         f = self.put("run.ps1", "function Say($t) { Write-Host \"SAY$t\" }\nfunction Profiles { Get-ChildItem '%s' }\n%s\nSkip-Online" % (self.p("Users"), fn))
         o = subprocess.run([PWSH, "-NoProfile", "-File", f], capture_output=True, text=True, timeout=60, env=dict(os.environ, HOME=self.p("tmp"))).stdout
-        self.assertRegex(o, r"--exclude-dir=\^.*OneDrive/Work\\ \[\^\\\\\]\+\$"); self.assertNotIn("Home", o)
+        self.assertRegex(o, r"--exclude-dir=\^.*OneDrive(/|\\\\)Work\\ \[\^\\\\\]\+\$"); self.assertNotIn("Home", o)
 
     def test_self_repair_is_honest_about_other_languages(self):      # PowerShell runs here without a language, so this is "not English"
         self.put("stick/ScanAndFix/selfheal-windows.ps1", src("selfheal-windows.ps1").replace("(IsAdmin)", "($true)"))

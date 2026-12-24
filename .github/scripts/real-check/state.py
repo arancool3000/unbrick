@@ -22,6 +22,7 @@ IGNORE = re.compile("|".join((
     r"Notifications\\Settings\\Windows\.SystemToast\.StartupApp",      # written the first time Windows says "a program was added to start-up"
     r"Spynet\\LastMAPS\w+Time$",      # when Defender last reached (or didn't reach) Microsoft
     r"Printing\\PrintJobCleanupTask$",      # flips by itself, in look-only runs too; no Unbrick tool touches it
+    r"Control\\Lsa\\IsPplAutoEnabled$",      # Windows switching on its own protection for passwords in memory
     r"QuietHoursTelemetryLastRun$",      # Windows' own note of when it last counted "do not disturb"
     r"NtpClient|SpecialPoll", r"SMB[A-Z0-9]*\\", r"Lsa\\(Kerberos|FipsAlgorithmPolicy)",
 )), re.I)
