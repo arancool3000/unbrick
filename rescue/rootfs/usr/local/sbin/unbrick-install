@@ -34,7 +34,21 @@ done
 
 # the Unbrick stick: never offered
 STICKDEV=""
-src=$(findmnt -no SOURCE --target "$M" 2>/dev/null); [ -b "$src" ] && STICKDEV=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+src=$(findmnt -no SOURCE --target "$M" 2>/dev/null)
+[ -b "$src" ] && STICKDEV=$(lsblk -nsro NAME,TYPE "$src" 2>/dev/null | awk '$2=="disk"{print $1; exit}')
+# started with "let me take the stick out", the stick isn't what we run from any more, but it may still be plugged in
+# (and there may be a second one): any disk that carries Unbrick's marker file counts as the stick
+has_marker() {
+  local p at mine r=1; mkdir -p "$W/look"
+  for p in $(lsblk -nrpo NAME,FSTYPE "$1" 2>/dev/null | awk '$2=="vfat"||$2=="exfat"{print $1}'); do
+    at=$(findmnt -no TARGET -S "$p" 2>/dev/null | head -1); mine=""
+    if [ -z "$at" ]; then at=$W/look; mount -o ro "$p" "$at" 2>/dev/null || continue; mine=1; fi
+    if [ -f "$at/unbrick/unbrick-stick.txt" ] || [ -f "$at/UNBRICK-USB.txt" ] || [ -d "$at/System files/ScanAndFix" ]; then r=0; fi
+    [ -n "$mine" ] && umount "$at"
+    [ $r = 0 ] && break
+  done
+  return $r
+}
 is_card() {   # memory card, USB stick or other removable disk
   local n=${1#/dev/}; [ "$FORCE_CARD" = 1 ] && return 0
   [ "$(cat /sys/block/$n/removable 2>/dev/null)" = 1 ] && return 0
@@ -60,7 +74,7 @@ if [ -z "$TARGET" ]; then
   mapfile -t DISKS < <(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}' | grep -vE '/dev/(loop|zram|sr|ram)')
   OPTS=(); n=0
   for d in "${DISKS[@]}"; do
-    [ "${d#/dev/}" = "$STICKDEV" ] && continue
+    if [ "${d#/dev/}" = "$STICKDEV" ] || has_marker "$d"; then continue; fi
     n=$((n+1)); OPTS[$n]=$d
     kind="this computer's own disk"; is_card "$d" && kind="memory card / USB stick"
     model=$(lsblk -dno MODEL "$d" 2>/dev/null | xargs)
@@ -76,7 +90,7 @@ if [ -z "$TARGET" ]; then
 fi
 [ -b "$TARGET" ] || die "$TARGET is not a disk."
 N=${TARGET#/dev/}
-[ "$N" = "$STICKDEV" ] && die "That is the Unbrick stick itself. Choose another disk."
+if [ "$N" = "$STICKDEV" ] || has_marker "$TARGET"; then die "That is an Unbrick stick. Choose another disk."; fi
 [ "$(gb "$TARGET")" -ge $MIN_GB ] || die "That disk is too small ($(gb "$TARGET") GB). The desktop needs $MIN_GB GB or more."
 
 if is_card "$TARGET"; then KIND=card; else KIND=internal; fi
@@ -110,6 +124,28 @@ fi
 if [ $YES != 1 ]; then
   printf '  To go ahead, type ERASE in capital letters and press Enter: '; read -r a
   [ "$a" = ERASE ] || die "Nothing was changed."
+fi
+
+# Installing onto the computer's own disk also puts the desktop first in the computer's start-up list. Another disk in the
+# same computer may hold a system that BitLocker or the security chip unlocks, and that can then ask for its recovery key:
+# the stick's own encryption check asks first (now, not in the middle of the copying). Without a yes the list is left alone.
+LISTED=yes; WHYNOT=""
+may_list() {
+  local d g="" x
+  for x in "$M/ScanAndFix" "$M/System files/ScanAndFix"; do [ -f "$x/encryption-gate.sh" ] && g=$x/encryption-gate.sh; done
+  for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}' | grep -vE '/dev/(loop|zram|sr|ram)'); do
+    [ "$d" = "$TARGET" ] || [ "${d#/dev/}" = "$STICKDEV" ] || is_card "$d" || has_marker "$d" && continue
+    [ -n "$g" ] || { WHYNOT="the encryption check is missing from this stick, and this computer has another disk ($d)"; return 1; }
+    [ $YES = 1 ] && export MODE=auto
+    # shellcheck source=/dev/null
+    . "$g"
+    enc_gate "$d" boot || { [ $? = 11 ] || { WHYNOT=$ENC_REASON; return 1; }; }
+  done
+  return 0
+}
+if [ $KIND = internal ] && [ -d /sys/firmware/efi ] && ! may_list; then
+  LISTED=no
+  say ""; say "  The computer's start-up list will be left as it is: $WHYNOT"
 fi
 
 step() { say ""; say "  == $*"; }
@@ -160,11 +196,11 @@ chroot "$T" systemd-machine-id-setup >/dev/null 2>&1
 chroot "$T" update-initramfs -c -k "$KV" >/dev/null 2>&1 || die "The start-up memory disk could not be made."
 
 step "4/5 Start-up files (Secure Boot friendly: shim signed by Microsoft, GRUB and kernel signed by Debian)"
-NV=--no-nvram; [ $KIND = internal ] && [ -d /sys/firmware/efi ] && NV=""
+NV=--no-nvram; [ $KIND = internal ] && [ -d /sys/firmware/efi ] && [ $LISTED = yes ] && NV=""
 # --removable: EFI/BOOT/BOOT*.EFI, which any computer starts without remembering anything (a card moves around)
 chroot "$T" grub-install --target=$GT --efi-directory=/boot/efi --uefi-secure-boot --removable $NV >/dev/null 2>&1 \
   || die "The start-up files could not be installed."
-if [ $KIND = internal ] && [ -d /sys/firmware/efi ]; then   # also a named entry in the computer's start-up list
+if [ $KIND = internal ] && [ -d /sys/firmware/efi ] && [ $LISTED = yes ]; then   # also a named entry in the computer's start-up list
   chroot "$T" grub-install --target=$GT --efi-directory=/boot/efi --uefi-secure-boot --bootloader-id=debian >/dev/null 2>&1
 fi
 # Debian's signed GRUB reads EFI/debian/grub.cfg: point it at the system's own menu
@@ -187,10 +223,16 @@ if [ $KIND = card ]; then cat <<'EOF'
         Dell F12        HP F9 (or Esc, then F9)     Lenovo F12 (ThinkPad: F12; IdeaPad: Fn+F12 or the Novo button)
         Acer F12        ASUS F8 or Esc               MSI F11      Toshiba/Dynabook F12     Samsung F2 or Esc
         Microsoft Surface: hold Volume Down while pressing power      Intel Mac: hold Option (Alt) at the chime
-     Then choose the card or stick (it may be called "UEFI: USB ..." or "SD card").
+     Then choose the card or stick (it may be called "UEFI: USB ..." or "SD card"; a Mac calls it "EFI Boot").
   3. To always start from it, open the BIOS/UEFI settings (often F2 or Del) and put it first under "Boot order".
      The computer must be set to UEFI (not "Legacy/CSM"). Secure Boot can stay on.
   It is slower than a built-in disk, especially on first start and when opening programs. That's normal.
+EOF
+elif [ $LISTED = no ]; then cat <<'EOF'
+
+  HOW TO USE IT
+  Take the Unbrick stick out and restart. The computer still starts its other system first. For the desktop, open the
+  start-up menu (Dell/Lenovo/Acer F12, HP F9, ASUS F8, Intel Mac: hold Option) and choose "debian" or the disk.
 EOF
 else cat <<'EOF'
 

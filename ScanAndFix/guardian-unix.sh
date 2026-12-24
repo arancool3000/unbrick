@@ -42,6 +42,7 @@ finish() {
   fi
 }
 trap finish EXIT
+umask 022                       # nothing here may be left for others to change
 trap 'echo; echo "Stopped before it finished. Run the same command again to complete it."; exit 130' INT TERM
 
 say()  { echo "$*"; [ -n "$LOG" ] && echo "$*" >> "$LOG"; }
@@ -69,22 +70,48 @@ find_stick() {   # a plugged-in Unbrick stick (not the installed copy)
 }
 # Unbrick server mode (servermode.sh) runs Unbrick Live from the same folder: share it, don't break it
 server_mode() { [ "$KIND" = linux ] && grep -qF "$DEST/ScanAndFix/live.py" /etc/systemd/system/unbrick-live.service 2>/dev/null; }
-py_ok() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; }
+# Guardian runs as administrator all the time, so its Python has to be one that only an administrator can change.
+# Homebrew's belongs to the person: any program they run could rewrite it and take over the whole computer.
+root_only() {   # owned by root, and nobody else may write to it (for a link: who may replace it is up to its folder)
+  local l; l=$(ls -ldn "$1" 2>/dev/null | awk '{print $1, $3, $4}')
+  case "$l" in l*" 0 "*) return 0 ;; ????????w*) return 1 ;; ?????w*" 0 0") return 0 ;; ?????w*) return 1 ;; *" 0 "*) return 0 ;; esac
+  return 1
+}
+root_path() {   # the same for a file and every folder above it, by the name given and by where that really is
+  local p=$1 d
+  while [ "$p" != / ] && [ -n "$p" ]; do root_only "$p" || return 1; p=$(dirname "$p"); done
+  root_only / || return 1
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+  while [ "$d" != / ]; do root_only "$d" || return 1; d=$(dirname "$d"); done
+}
+py_safe() {     # checked without running it: this script may already be running as administrator
+  local p=$1 n=0 l base
+  while :; do
+    root_path "$p" || return 1
+    [ -L "$p" ] || break
+    n=$((n + 1)); [ $n -gt 20 ] && return 1
+    l=$(readlink "$p") || return 1
+    case "$l" in /*) p=$l ;; *) p=$(cd "$(dirname "$p")" && pwd -P)/$l ;; esac
+  done
+  [ -x "$p" ] || return 1
+  base=$(cd "$(dirname "$p")/.." && pwd -P) || return 1      # and the modules it loads
+  [ -z "$(find "$base"/lib/python3* "$base"/Python* "$base"/Resources ! -type l \( ! -user 0 -o -perm -002 -o \( -perm -020 ! -group 0 \) \) -print 2>/dev/null | head -1)" ]
+}
+py_ok() { "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; }
 pick_python() {
   local p
-  if [ "$KIND" = mac ]; then
-    # /usr/bin/python3 is only a stub that pops up an installer unless the command line tools are there
-    if xcode-select -p >/dev/null 2>&1 && py_ok /usr/bin/python3; then PY=/usr/bin/python3; return 0; fi
-    for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
-      if [ -x "$p" ] && py_ok "$p"; then PY=$p; return 0; fi
-    done
-    return 1
-  fi
-  for p in /usr/bin/python3 "$(command -v python3 2>/dev/null)"; do
-    if [ -n "$p" ] && [ -x "$p" ] && py_ok "$p"; then PY=$p; return 0; fi
+  if [ "$KIND" = mac ]; then      # never /usr/bin/python3: without Apple's tools it only pops up an installer
+    set -- /Library/Developer/CommandLineTools/usr/bin/python3 "$(xcode-select -p 2>/dev/null)/usr/bin/python3" /Library/Frameworks/Python.framework/Versions/Current/bin/python3
+  else set -- /usr/bin/python3 "$(command -v python3 2>/dev/null)"; fi
+  for p in "$@"; do
+    if [ -n "$p" ] && [ -x "$p" ] && py_safe "$p" && py_ok "$p"; then PY=$p; return 0; fi
   done
   return 1
 }
+plist_python() {   # the Python an installed Guardian starts with
+  sed -n '/<key>ProgramArguments</,/<\/array>/s/.*<string>\(.*\)<\/string>.*/\1/p' "$PLIST" 2>/dev/null | head -1 | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+}
+unsafe_mac() { [ "$KIND" = mac ] && [ -f "$PLIST" ] && ! py_safe "$(plist_python)"; }
 
 # ---------- copying, with a record of what's ours ----------
 created()  { grep -qxF "$1" "$MARK/created" 2>/dev/null; }
@@ -141,7 +168,7 @@ for p in paths:
     name = os.path.basename(p)
     try: want = sha(os.path.join(vault, name))
     except OSError: want = hashlib.sha256(names[name](name)).hexdigest()
-    try: same = sha(p) == want
+    try: same = sha(p) == want or canary.same(p, names[name](name))    # another Python may have packed the picture differently
     except OSError: unreadable += 1; continue
     if not same: changed += 1; continue
     ok += 1
@@ -151,8 +178,8 @@ for p in paths:
 if act != "list": print(ok, changed, unreadable, removed)
 PYEOF
 )
-  if [ "$1" = list ] || [ "$1" = missing ]; then "$PY" -B -c "$code" "$DEST" "$1" 2>/dev/null; return 0; fi
-  "$PY" -B -c "$code" "$DEST" "$1" 2>/dev/null || echo "? ? ? ?"
+  if [ "$1" = list ] || [ "$1" = missing ]; then "$PY" -I -B -c "$code" "$DEST" "$1" 2>/dev/null; return 0; fi
+  "$PY" -I -B -c "$code" "$DEST" "$1" 2>/dev/null || echo "? ? ? ?"
 }
 
 # =====================================================================================================
@@ -170,7 +197,12 @@ do_install() {
   fi
   if ! pick_python; then
     if [ "$KIND" = mac ]; then
-      say "  Python 3 is needed and isn't installed. Run: xcode-select --install  (Apple's free command line tools), then try again."
+      if unsafe_mac; then      # an older Unbrick set it up that way: leaving it running would leave the hole open
+        q launchctl bootout "system/$LABEL" || q launchctl unload -w "$PLIST"; rm -f "$PLIST"
+        warn "the Guardian already on this Mac used a copy of Python that any program could change, which isn't safe, so it has been switched off"
+      fi
+      say "  Guardian needs Apple's own copy of Python, and this Mac doesn't have it yet. Any other copy could be changed by any program, which isn't safe for something that always runs as administrator."
+      say "  It's free: open Terminal, type  xcode-select --install  and press Return. When that has finished, press Install next to Guardian again."
     else
       say "  Python 3 is needed and isn't installed. Install it (for example: sudo apt install python3), then try again."
     fi
@@ -211,7 +243,7 @@ do_install() {
   else a="Tools/Linux/clamav-$(uname -m)"; src="$STICK/$a"; fi
   need=$(kb_used "$src" "$STICK/Tools/clamav-db"); have=$(kb_free "$DEST")
   if [ ! -x "$src/bin/clamscan" ]; then
-    warn "this stick has no portable virus scanner for this computer, so new files won't be virus-scanned (an installed ClamAV is used if there is one)"
+    warn "this stick has no portable virus scanner for this computer, so $( [ "$KIND" = mac ] && echo "a program Guardian freezes" || echo "new files") won't be virus-scanned (an installed ClamAV is used if there is one)"
   elif [ "${need:-0}" -gt $(( ${have:-0} - 307200 )) ]; then
     warn "not enough free space for the virus scanner ($(( need / 1024 )) MB); protection runs without it"
   else
@@ -231,6 +263,7 @@ do_install() {
     else warn "inotify-tools couldn't be installed (no internet?). Protection starts once it's installed."; fi
   fi
   chown -R 0:0 "$DEST/ScanAndFix" "$DEST/Tools" "$MARK" 2>/dev/null
+  chown 0:0 "$DEST" "$DEST/Quarantine" "$DEST/Reports" "$DEST/Vault"; chmod go-w "$DEST" "$DEST/ScanAndFix" "$DEST/Tools" "$DEST/Reports" "$DEST/Vault"
 
   say "[3/$m] Reference files (ransomware tripwire)"
   local paused=""
@@ -239,38 +272,44 @@ do_install() {
     q systemctl stop unbrick-live.service && paused=1
   fi
   refs list > "$MARK/refs-before"
-  out=$("$PY" -B "$DEST/ScanAndFix/canary.py" "$DEST" 2>>"$ERRLOG")
+  out=$("$PY" -I -B "$DEST/ScanAndFix/canary.py" "$DEST" 2>>"$ERRLOG")
   # remember which reference files Guardian placed, so uninstall removes those and nothing else
   refs list | grep -vxF -f "$MARK/refs-before" >> "$MARK/refs-created"
   sort -u "$MARK/refs-created" -o "$MARK/refs-created"; rm -f "$MARK/refs-before"
   if [ -n "$out" ]; then echo "$out" | sed -e 's/^ *//' -e 's/^/  /' | sed -E 's#/(Users|home)/[^/]+/#~/#g' | while IFS= read -r l; do say "$l"; done
   else warn "the reference files couldn't be placed (folders not readable?)"; fi
   # the stick keeps its own originals too (same content), so it can unlock files even if this disk is lost
-  q "$PY" -B "$STICK/ScanAndFix/canary.py" "$STICK"
+  q "$PY" -I -B "$STICK/ScanAndFix/canary.py" "$STICK"
   if [ -n "$paused" ]; then sleep 2; q systemctl start unbrick-live.service; say "  Unbrick Live (server mode) restarted"; fi
 
   say "[4/$m] Starting it, now and at every start-up"
   if [ "$KIND" = linux ]; then install_systemd; else install_launchd; fi
 
   say "[5/$m] Checking it runs"
-  sleep 4
+  local up=1 seen=""
   if [ "$KIND" = linux ]; then
+    sleep 4
     if systemctl is-active -q "$UNIT"; then say "  FIXED Guardian is running and starts by itself after every restart"
     elif systemctl is-active -q unbrick-live.service; then
       say "  Unbrick Live (server mode) is already watching this computer, so Guardian's copy waits and takes over if server mode is switched off (after a restart)"
-    else warn "Guardian didn't start yet; it keeps retrying. Run: sudo bash \"$0\" status"; fi
+    else up=0; warn "Guardian didn't start yet; it keeps trying"; fi
   else
-    for n in 1 2 3 4 5 6 7 8; do [ -s "$DEST/Reports/tripwire-status.txt" ] && break; sleep 1; done
-    if mac_running; then say "  FIXED Guardian is running and starts by itself after every restart"
-    else warn "Guardian didn't start yet; launchd keeps retrying. Run: sudo bash \"$0\" status"; fi
-    if grep -q "unreadable" "$DEST/Reports/tripwire-status.txt" 2>/dev/null; then
-      warn "macOS keeps your Documents, Desktop and Pictures private, so Guardian can't watch all of them. Nothing for you to do: don't give python3 Full Disk Access, as every script on this Mac would get it"
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12; do [ -s "$DEST/Reports/tripwire-status.txt" ] && break; sleep 1; done
+    if [ -s "$DEST/Reports/tripwire-status.txt" ] && mac_running; then
+      seen=$(watching)
+      if [ "$seen" = 0 ]; then warn "Guardian runs, but macOS keeps every folder it should watch private, so it can't see an attack"
+      else say "  FIXED Guardian is running and starts by itself after every restart"; fi
+    else up=0; warn "Guardian didn't start yet; macOS keeps trying"; fi
+    if [ "$seen" != 0 ] && grep -q "unreadable" "$DEST/Reports/tripwire-status.txt" 2>/dev/null; then
+      warn "macOS keeps some of your folders private, so Guardian can't watch all of them. Don't give python3 Full Disk Access to change that: every script on this Mac would get it"
     fi
   fi
-  say ""
-  say "Guardian is installed in $DEST. You can remove the stick."
-  say "To remove it later: sudo bash \"$DEST/ScanAndFix/guardian-unix.sh\" uninstall"
   put_file "$STICK/ScanAndFix/guardian-unix.sh" "ScanAndFix/guardian-unix.sh" && chmod 755 "$DEST/ScanAndFix/guardian-unix.sh"
+  say ""
+  say "To take it off later: press Remove next to Guardian in Unbrick, or run  sudo bash \"$DEST/ScanAndFix/guardian-unix.sh\" uninstall"
+  if [ $up = 0 ]; then say "Guardian is copied but isn't running yet. Restart this computer, then press Status next to Guardian to check."
+  elif [ "$seen" = 0 ]; then say "Guardian can't protect your files on this Mac. Your best protection is a backup on a drive you unplug afterwards."
+  else say "Guardian is on. You can unplug the stick."; fi
   return 0
 }
 
@@ -305,8 +344,9 @@ install_systemd() {
 
 mac_running() {
   launchctl print "system/$LABEL" 2>/dev/null | grep -q "state = running" && return 0
-  pgrep -f "tripwire-mac.py" >/dev/null 2>&1
+  pgrep -f "$DEST/ScanAndFix/tripwire-mac.py" >/dev/null 2>&1
 }
+watching() { sed -n 's/.*watching \([0-9][0-9]*\) reference.*/\1/p' "$DEST/Reports/tripwire-status.txt" 2>/dev/null | head -1; }
 install_launchd() {
   local x_dest x_py
   x_dest=$(printf '%s' "$DEST" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
@@ -320,6 +360,7 @@ install_launchd() {
   <key>ProgramArguments</key>
   <array>
     <string>$x_py</string>
+    <string>-I</string>
     <string>-u</string>
     <string>-B</string>
     <string>$x_dest/ScanAndFix/tripwire-mac.py</string>
@@ -336,7 +377,8 @@ EOF
   if [ ! -s "$PLIST.new" ] || ! q plutil -lint "$PLIST.new"; then rm -f "$PLIST.new"; warn "the start-up file couldn't be written"; return 1; fi
   mv -f "$PLIST.new" "$PLIST" && chown 0:0 "$PLIST" && chmod 644 "$PLIST"
   rm -f "$DEST/Reports/tripwire-status.txt"
-  if q launchctl bootstrap system "$PLIST" || q launchctl load -w "$PLIST"; then say "  background tripwire set up (checks every 5 seconds)"
+  # a second try: macOS refuses while the copy that was just stopped is still closing
+  if q launchctl bootstrap system "$PLIST" || { sleep 2; q launchctl bootstrap system "$PLIST"; } || q launchctl load -w "$PLIST"; then say "  background tripwire set up (checks every 5 seconds)"
   else warn "launchd didn't accept the tripwire; a restart usually fixes this"; fi
 }
 
@@ -374,7 +416,15 @@ do_uninstall() {
       [ "${3:-0}" -gt 0 ] && say "  $3 couldn't be read and were left in place"
       [ "${2:-0}" -gt 0 ] && warn "$2 reference file(s) were changed by something and were left in place (worth a virus scan)"
     fi
-  else say "  left in place (couldn't check them)"; fi
+  else      # no Python: compare them with the originals by hand
+    n=0; r=0
+    while IFS= read -r rel; do
+      [ -f "$rel" ] && [ ! -L "$rel" ] || continue
+      if cmp -s "$rel" "$DEST"/Vault/*/"$(basename "$rel")" && rm -f "$rel"; then n=$((n + 1)); else r=$((r + 1)); fi
+    done < "$MARK/refs-created"
+    say "  removed $n unchanged reference file(s)"
+    [ $r -gt 0 ] && say "  $r were changed or couldn't be read, so they were left in place"
+  fi
 
   say "[3/$m] Saving anything Guardian caught"
   if server_mode; then say "  kept in $DEST: Unbrick Live (server mode) still uses those folders"
@@ -455,30 +505,31 @@ move_leftovers() {
 
 # =====================================================================================================
 do_status() {
-  local s n c last age
+  local s n c last age on=1 bad="" old="" seen=""
   echo "[1/1] Guardian status"
   if [ ! -d "$DEST/ScanAndFix" ] || [ ! -d "$MARK" ]; then
-    echo "  Guardian isn't installed. To install: sudo bash \"$0\" install"; return 0
+    echo "Guardian isn't on this computer. To add it, press Install next to Guardian in Unbrick, or run  sudo bash \"$0\" install"; return 0
   fi
   echo "  installed in $DEST"
   if [ "$KIND" = linux ]; then
     s=$(systemctl is-active "$UNIT" 2>/dev/null)
     if [ "$s" = active ]; then echo "  protection: running (starts by itself at boot)"
     elif systemctl is-active -q unbrick-live.service 2>/dev/null; then echo "  protection: Unbrick Live (server mode) is doing the watching; Guardian's copy waits"
-    elif ! systemctl is-enabled -q "$UNIT" 2>/dev/null; then echo "  WARNING: protection isn't set to start. Run install again."
-    else echo "  WARNING: protection isn't running (it keeps retrying). Run install again if this lasts."; fi
+    elif ! systemctl is-enabled -q "$UNIT" 2>/dev/null; then on=0; echo "  WARNING: protection isn't set to start"
+    else on=0; echo "  WARNING: protection isn't running (it keeps retrying)"; fi
   else
-    if mac_running; then echo "  tripwire: running (checks every 5 seconds, starts by itself at boot)"
-    elif [ -f "$PLIST" ]; then echo "  WARNING: tripwire isn't running. Restart the Mac, or run install again."
-    else echo "  WARNING: tripwire isn't set to start. Run install again."; fi
+    if mac_running; then echo "  tripwire: running (checks every 5 seconds, starts by itself at boot)"; seen=$(watching)
+    elif [ -f "$PLIST" ]; then on=0; echo "  WARNING: tripwire isn't running"
+    else on=0; echo "  WARNING: tripwire isn't set to start"; fi
     if [ -f "$DEST/Reports/tripwire-status.txt" ]; then echo "  last check: $(cut -c1-200 "$DEST/Reports/tripwire-status.txt")"; fi
+    if unsafe_mac && [ -f "$PLIST" ]; then on=0; echo "  WARNING: it runs with a copy of Python that any program can change, which isn't safe"; fi
   fi
   if pick_python; then
     set -- $(refs count)
     if [ "$1" = "?" ]; then echo "  reference files: couldn't be checked"
     else
       echo "  reference files: $1 intact$( [ "$2" -gt 0 ] && echo ", $2 CHANGED")$( [ "$3" -gt 0 ] && echo ", $3 unreadable$( [ "$(id -u)" != 0 ] && echo " (run status with sudo to check them all)")")"
-      [ "$2" -gt 0 ] && echo "  ALERT a reference file was changed: plug in the stick and run Scan and Fix"
+      [ "$2" -gt 0 ] && bad=1
     fi
   fi
   n=""
@@ -487,21 +538,30 @@ do_status() {
     last=$(ls -t "$DEST/Tools/clamav-db" 2>/dev/null | head -1)
     if [ -n "$last" ]; then
       age=$(( ( $(date +%s) - $(stat -c %Y "$DEST/Tools/clamav-db/$last" 2>/dev/null || stat -f %m "$DEST/Tools/clamav-db/$last" 2>/dev/null || date +%s) ) / 86400 ))
-      echo "  virus scanner: installed, definitions $age day(s) old$( [ "$age" -gt 30 ] && echo " (WARNING: old; plug in an updated stick and run install again)")"
+      echo "  virus scanner: installed, definitions $age day(s) old"; [ "$age" -gt 30 ] && old=1
     else echo "  virus scanner: installed, no definitions"; fi
   else echo "  virus scanner: not installed"; fi
-  n=0
-  [ -f "$DEST/Reports/alerts.log" ] && n=$(wc -l < "$DEST/Reports/alerts.log" | tr -d ' ')
-  for s in "$DEST/Reports/guardian-live.log" "$DEST/Reports/tripwire.log"; do
-    [ -f "$s" ] || continue
-    c=$(grep -c " ALERT " "$s" 2>/dev/null); n=$(( n + ${c:-0} ))
-  done
+  # alerts.log has one dated line per attack; the logs say the same again in several lines, so they only count without it
+  n=0; s="$DEST/Reports/alerts.log"
+  if [ -s "$s" ]; then n=$(wc -l < "$s" | tr -d ' ')
+  else
+    for s in "$DEST/Reports/guardian-live.log" "$DEST/Reports/tripwire.log"; do
+      c=$(grep -c " ALERT " "$s" 2>/dev/null); [ "${c:-0}" -gt 0 ] && { n=$c; break; }
+    done
+  fi
   if [ "$n" -gt 0 ]; then
     echo "  ALERT $n alert(s) recorded. Latest:"
-    { cat "$DEST/Reports/alerts.log"; grep -h " ALERT " "$DEST/Reports/guardian-live.log" "$DEST/Reports/tripwire.log"; } 2>/dev/null | tail -3 | cut -c1-200 | sed 's/^/    /'
+    grep . "$s" | { [ "$s" = "$DEST/Reports/alerts.log" ] && cat || grep " ALERT "; } | tail -3 | cut -c1-200 | sed 's/^/    /'
   else echo "  alerts: none"; fi
   s=$(ls "$DEST/Quarantine" 2>/dev/null | wc -l | tr -d ' ')
   [ "${s:-0}" -gt 0 ] && echo "  quarantine: $s item(s) in $DEST/Quarantine"
+  # one last line: what it comes down to, and the best next step
+  if [ -n "$bad" ]; then echo "ALERT a reference file was changed. Only ransomware or a person opening and saving it does that: plug in the stick and run Scan and Fix now."
+  elif [ $on = 0 ]; then echo "Guardian isn't protecting this computer. Press Install next to Guardian in Unbrick to set it up again."
+  elif [ "$n" -gt 0 ]; then echo "Guardian is on and has caught something (see above). If you haven't yet, plug in the stick and run Scan and Fix."
+  elif [ "$seen" = 0 ]; then echo "Guardian is running, but macOS won't let it see your folders, so it can't protect them. Keep a backup on a drive you unplug afterwards."
+  elif [ -n "$old" ] && [ "$KIND" = linux ]; then echo "Guardian is on and has caught nothing, but it knows no viruses newer than $age days. Update the stick, then press Install next to Guardian again."
+  else echo "Guardian is on and has caught nothing. Nothing for you to do."; fi
   return 0
 }
 

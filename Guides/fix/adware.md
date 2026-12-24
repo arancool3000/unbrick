@@ -1,4 +1,4 @@
-# Pop-ups, adware or fake virus warnings
+# Pop-ups, adverts or fake virus warnings
 
 keywords: pop ups popups pop-ups adware fake virus warning scareware ads everywhere notifications spam call this number tech support scam
 os: Both
@@ -25,4 +25,3 @@ tool: scamcheck, browser, shield
 
 ## When to stop and get a pro
 - You gave a scammer remote access or payment details: disconnect from the internet, call your bank, change passwords from another device.
-- Always back up important files before bigger fixes.

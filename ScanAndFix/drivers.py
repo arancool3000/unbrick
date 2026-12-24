@@ -30,6 +30,7 @@ def run(cmd, t=60):
         log(f"$ {cmd if isinstance(cmd, str) else ' '.join(cmd)} -> {r.returncode}\n{r.stdout[-2000:]}{r.stderr[-1000:]}")
         return r.returncode, r.stdout
     except Exception as e: log(f"$ {cmd} failed: {e}"); return -1, ""
+def result(what, todo): say(""); say(f"Result: {what}. Next: {todo}.")
 def note_undo(d):
     try:
         os.makedirs(REP, exist_ok=True)
@@ -119,25 +120,23 @@ def win_update_drivers(probs):
 def windows(fix):
     say("[1/5] Find devices without a working driver")
     probs = win_problems()
-    if probs is None: say("  Windows didn't answer, so the devices could NOT be checked. Restart the PC and try again (Windows 10 or newer)."); return 1
+    if probs is None: say("  Windows didn't answer, so the devices could NOT be checked."); result("Windows didn't answer, so nothing was checked", "restart the PC and try again (Windows 10 or newer)"); return 1
     for d in OFF[:10]: say(f"  - {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}: switched off by someone in Device Manager; left alone")
-    if not probs: say("  Every other device has a working driver. Nothing to do." if OFF else "  Every device has a working driver. Nothing to do."); return 0
+    if not probs: result("every " + ("other " if OFF else "") + "device has a working driver", "nothing to do"); return 0
     probs.sort(key=lambda d: not is_net(d.get("cls"), d.get("name")))
     for d in probs[:30]:
         why = "no driver installed" if d["code"] == 28 else f"driver problem (code {d['code']})"
         say(f"  - {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}: {why}")
     if len(probs) > 30: say(f"  and {len(probs) - 30} more")
-    if not fix: say("  How it works: Windows marks each device it has no driver for; we read that list and its hardware ID (maker and model number).")
     idx = inf_index(); net = [d for d in probs if is_net(d.get("cls"), d.get("name"))]
     if fix:
-        say("  Making a restore point first, so this can be undone.")
+        say("  Making a restore point first, so this can be undone. This can take a few minutes ...")
         # Windows makes at most one a day and says nothing when it skips, so look for it afterwards
         _, o = ps("Checkpoint-Computer -Description 'Unbrick drivers' -RestorePointType DEVICE_DRIVER_INSTALL; "
                   "if (Get-ComputerRestorePoint | Where-Object { $_.Description -eq 'Unbrick drivers' -and $_.ConvertToDateTime($_.CreationTime) -gt (Get-Date).AddMinutes(-15) }) { 'POINT-OK' }", 300)
         if "POINT-OK" not in o: say("  Windows made no restore point (it allows one a day, or System Restore is off). A driver can still be put back by hand: Device Manager > the device > Driver > Roll Back or Uninstall.")
         note_undo({"os": "Windows", "when": time.time(), "point": "POINT-OK" in o})
     say("[2/5] Network first (Wi-Fi and Ethernet), from the stick")
-    say("  How it works: a network driver needs no internet when it comes from the stick; with internet, everything else follows.")
     for d in net or []:
         inf = match_inf(d.get("hw"), idx)
         if not inf: say(f"  No driver for {d.get('name') or 'this network adapter'} is unpacked on the stick."); continue
@@ -145,12 +144,11 @@ def windows(fix):
         if fix: rc, _ = run(["pnputil", "/add-driver", inf, "/install"], 300); say("  Installed." if rc in (0, 3010) else "  Windows refused that driver (details in Reports/drivers.log).")
     if not net: say("  The network adapters already work.")
     say("[3/5] Online: Windows Update's own driver search")
-    say("  How it works: Microsoft keeps drivers matched to each hardware ID; that is the safest source.")
-    if not online(): say("  Not online yet; skipping. (Use the Internet doctor once the network driver is in.)")
-    elif fix: win_update_drivers(probs)
-    else: say("  Online. Fix would ask Windows Update for drivers for these devices.")
+    on = online()
+    if not on: say("  Not online yet; skipping. (Use the Internet doctor once the network driver is in.)")
+    elif fix: say("  Asking Windows Update. This can take up to 30 minutes; leave it running ..."); win_update_drivers(probs)
+    else: say("  Online. Fix asks Windows Update for drivers for these devices.")
     say("[4/5] Offline driver packs on the stick")
-    say("  How it works: each driver file lists the hardware IDs it fits; we install only exact matches.")
     left = (win_problems() or []) if fix else probs
     for d in left:
         inf = match_inf(d.get("hw"), idx)
@@ -163,12 +161,17 @@ def windows(fix):
         say(f"  Open {sdio_exe()} yourself and tick only the devices listed as missing above.")
     elif left and not idx: say("  No driver packs are on the stick yet. See Tools/Drivers/SDIO to download network + chipset packs.")
     say("[5/5] Check again")
-    if not fix: say("  Scan only: nothing was changed. Press Fix to install."); return 1
+    more = lambda n: f" and {n - 1} more device{'s' if n > 2 else ''}" if n > 1 else ""
+    if not fix:
+        say("  Only looked: nothing was changed.")
+        first = plain(probs[0].get("cls"), probs[0].get("name"), (probs[0].get("hw") or [""])[0])
+        result(f"{first}{more(len(probs))} has no working driver" if len(probs) == 1 else f"{first}{more(len(probs))} have no working driver", "press Fix to install what is missing (it makes a restore point first)" if on or any(match_inf(d.get("hw"), idx) for d in probs) else
+               "get online first: plug in a network cable, or connect your phone by USB and switch on its USB tethering. Then press Fix"); return 1
     after = win_problems()
-    if after is None: say("  Windows didn't answer this time, so the result isn't known. Run Check again."); return 1
-    for d in after: say(f"  Still missing: {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}. Get it from the PC maker's support page for this model.")
-    if not after: say("  All devices now have drivers. A restart may be needed.")
-    return 0 if not after else 1
+    if after is None: result("Windows didn't answer at the end, so it isn't known if that worked", "restart the PC, then press Check"); return 1
+    for d in after[:20]: say(f"  Still missing: {plain(d.get('cls'), d.get('name'), (d.get('hw') or [''])[0])}")
+    if not after: result("every device now has a driver", "restart the PC to finish"); return 0
+    result(f"{len(after)} device{' is' if len(after) == 1 else 's are'} still without a driver", "restart the PC and press Fix once more; if it stays, get the driver from the PC maker's support page for this model"); return 1
 
 # ---------------------------------------------------------------- Linux
 FW = [  # firmware path prefix -> (Debian package, plain name). Ubuntu ships all of them in "linux-firmware".
@@ -230,27 +233,29 @@ def lin_no_driver():
 def linux(fix):
     d = distro(); done = []
     say("[1/5] Find devices without a working driver")
-    say("  How it works: the kernel logs every firmware file it could not load, and lspci shows devices with no driver attached.")
     fw = lin_missing_firmware(); nd = lin_no_driver(); blind = [w for w, x in (("the system log (needs administrator rights)", NOLOG), ("the list of parts (the 'lspci' program is missing)", nd is None)) if x]
     nd = nd or []
     if blind: say(f"  Couldn't read {' or '.join(blind)}, so this check is NOT complete.")
     for pkg, (what, files) in fw.items(): say(f"  - your {what}: missing firmware {', '.join(sorted(files)[:3])}")
     for name, mod, c in nd: say(f"  - {name}: no driver attached" + (f" (this system has one: {mod})" if mod else ""))
-    if not fw and not nd: say("  Nothing missing in what could be read." if blind else "  Every device has its driver and firmware. Nothing to do."); return 1 if blind else 0
+    if not fw and not nd:
+        if blind: result("nothing missing in what could be read, but this check is not complete", "press it again from the Unbrick app as administrator" if NOLOG else "install the package called pciutils, then press Check again")
+        else: result("every device has its driver", "nothing to do")
+        return 1 if blind else 0
     say("[2/5] Network first")
-    say("  How it works: a Wi-Fi or Ethernet module that exists but isn't loaded can be loaded now, with no internet.")
     for name, mod, c in sorted(nd, key=lambda x: not x[2].startswith("02")):
         if mod:
             say(f"  Load driver '{mod}' for {name}")
             if fix and run(["modprobe", "-b", mod])[0] == 0: done.append(["modprobe", mod]); say("  Asked the system to load it (a driver someone has blocked stays blocked).")
     say("[3/5] Online: install firmware packages from the distribution")
     pkgs = [p for p in fw if p != "?"]
-    if d == "ubuntu": pkgs = ["linux-firmware"] if pkgs else []
+    if d != "debian": pkgs = ["linux-firmware"] if pkgs else []
     if any(not m for _, m, _ in nd) and d == "ubuntu": pkgs.append(f"linux-modules-extra-{os.uname().release}")
     if not pkgs: say("  No firmware packages needed.")
     else:
         say(f"  Needed: {' '.join(pkgs)}" + ("  (Debian: needs 'non-free-firmware' in /etc/apt/sources.list)" if d == "debian" else ""))
-        if fix and online():
+        if not d: say("  This isn't Ubuntu or Debian, so Unbrick can't install it. Install the package 'linux-firmware' with your system's own software app.")
+        elif fix and online():
             os.environ["DEBIAN_FRONTEND"] = "noninteractive"       # never stop at a question nobody sees
             run(["apt-get", "update"], 600)
             new = [p for p in pkgs if run(["dpkg", "-s", p])[0] != 0]
@@ -270,9 +275,10 @@ def linux(fix):
         except (OSError, ValueError): pass
         if not note_undo({"os": "Linux", "done": done}): say("  The undo notes couldn't be saved (is the stick full or write-protected?).")
     say("[5/5] Check again")
-    if not fix: say("  Scan only: nothing was changed. Press Fix to install."); return 1
-    if done: say("  Firmware only loads at start-up: restart this computer, then run Check again.")
-    return 0 if done else 1
+    n = len(fw) + len(nd)
+    if not fix: say("  Only looked: nothing was changed."); result(f"{n} device{' has' if n == 1 else 's have'} no driver or firmware", "press Fix to install what is missing" if d or not pkgs else "install the package 'linux-firmware', then restart"); return 1
+    if done: result("the missing parts were installed", "restart this computer, then press Check"); return 0
+    result("nothing could be installed", "connect to the internet by cable or phone and press Fix again" if pkgs and d and not online() else "note the device names above and look for them on your computer maker's support page"); return 1
 
 def undo():
     try:
@@ -292,8 +298,7 @@ def main():
     if sys.argv[1:2] == ["undo"]: return undo()
     say("Missing drivers: finding devices with no driver, network first.")
     if OS == "Darwin":
-        say("On a Mac, macOS brings every driver itself; there is nothing to install. If something doesn't work,")
-        say("update macOS (Software Update) or use the Hardware detective to check the part itself."); return 0
+        result("macOS brings every driver itself, so there is nothing to install", "if something doesn't work, update macOS in System Settings > General > Software Update"); return 0
     return windows(MODE == "auto") if OS == "Windows" else linux(MODE == "auto")
 
 if __name__ == "__main__":

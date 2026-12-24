@@ -1,6 +1,6 @@
 # Black screen or no taskbar after signing in to Windows
 
-keywords: black screen after login desktop not loading explorer crashed taskbar missing please wait
+keywords: black screen after login desktop not loading explorer crashed taskbar missing taskbar gone desktop icons missing please wait
 os: Windows
 tool: undo, explain
 
@@ -23,4 +23,3 @@ tool: undo, explain
 
 ## When to stop and get a pro
 - Profile damaged and files needed: back up first.
-- Always back up important files before bigger fixes.

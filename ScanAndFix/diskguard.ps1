@@ -26,6 +26,10 @@ if ($py) {
 
 # ---- no Python: a smaller check of the system disk
 function Say($t) { Write-Output $t }
+if ($Action -notin 'gate', 'check', 'auto') {
+  Say "  Nothing was done: this part of Unbrick needs the stick's own Python, which is missing. Copy your files to another drive by hand, or update the stick."
+  exit 1
+}
 $n = $null
 try { $n = (Get-Partition -DriveLetter ($env:SystemDrive.Substring(0,1)) | Select-Object -First 1).DiskNumber } catch {}
 if ($null -eq $n) { Say "  Drive health couldn't be checked. Going ahead with $What."; if ($Action -eq 'check') { exit 4 }; exit 0 }
@@ -52,10 +56,14 @@ if ($Action -ne 'gate') {
   foreach ($x in $bad + $worn) { Say "   - $x" }
 }
 if ($state -eq 'failing') {
+  if ($Action -ne 'gate') {
+    Say ("{0} ALERT This computer's main drive is failing. Copy your files to another drive now, then replace it. Don't repair it first: a repair writes a lot and could finish it off." -f (Get-Date -Format 'HH:mm:ss'))
+    exit 3
+  }
   $msg = "{0} WARNING PAUSED {1}: the system disk is failing ({2}). This repair writes a lot and could finish it off. " -f (Get-Date -Format 'HH:mm:ss'), $What, ($bad -join '; ')
   Say ($msg + "Copy your files to another drive first, then replace the disk.")
   exit 3
 }
-if ($state -eq 'worn') { Say "  The system disk is wearing out ($($worn -join '; ')). Going ahead; back up your files soon."; exit 1 }
+if ($state -eq 'worn') { Say ("  This computer's main drive is wearing out ($($worn -join '; ')). " + $(if ($Action -eq 'gate') { 'Going ahead; back' } else { 'Back' }) + " up your files soon."); exit 1 }
 if ($Action -eq 'check' -and $state -ne 'healthy') { exit 4 }
 exit 0

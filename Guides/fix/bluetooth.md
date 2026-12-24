@@ -23,4 +23,3 @@ tool: bluetooth
 
 ## When to stop and get a pro
 - Bluetooth missing from Settings entirely.
-- Always back up important files before bigger fixes.

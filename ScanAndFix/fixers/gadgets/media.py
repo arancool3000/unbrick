@@ -67,10 +67,11 @@ def _avi(f, size):
 
 
 def _ts(f, size):
-    b = f.read(188 * 8)
-    if len(b) < 188 * 2 or any(b[i] != 0x47 for i in range(0, len(b) - 187, 188)):
-        return "not_video", "the file doesn't look like a video stream"
-    if size % 188: return "truncated", "the last part of the recording was cut off (usually only the final second)"
+    b = f.read(192 * 8)
+    # camcorders (AVCHD .MTS) put 4 extra bytes before every packet: 192 bytes instead of 188
+    n = next((n for n, at in ((188, 0), (192, 4)) if len(b) >= n * 2 and all(b[i] == 0x47 for i in range(at, len(b), n))), 0)
+    if not n: return "not_video", "the file doesn't look like a video stream"
+    if size % n: return "truncated", "the last part of the recording was cut off (usually only the final second)"
     return "ok", ""
 
 

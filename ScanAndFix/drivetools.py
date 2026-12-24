@@ -16,7 +16,7 @@ Raw drive access needs admin rights (sudo on Mac and Linux). MODE=scan changes n
 only to protective steps that are safe and undone by unplugging. Erasing always needs the --yes-erase flag.
 The system disk and the Unbrick stick itself are never changed.
 """
-import errno, glob, hashlib, json, mmap, os, platform, re, shutil, stat, struct, subprocess, sys, tempfile, time
+import errno, glob, hashlib, json, mmap, os, platform, re, shutil, signal, stat, struct, subprocess, sys, tempfile, time
 
 OS = "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
 MODE = (os.environ.get("MODE") or "ask").strip().lower()
@@ -44,6 +44,8 @@ def say(msg=""):
     if REPORT is not None: REPORT.append(msg)
 
 def ts(): return time.strftime("%H:%M:%S")
+BUTTON = {"health": "Health", "speed": "Speed", "inspect": "Look inside", "capacity": "Real size", "fixunreadable": "Fix unreadable drive"}
+def how(cmd, name): return f"Drive tools > {BUTTON[cmd]} (drivetools.py {cmd} {name})"
 def step(n, m, title): say(""); say(f"[{n}/{m}] {title}")
 def fixed(msg): say(f"{ts()} FIXED {msg}")
 def warn(msg): say(f"{ts()} WARNING {msg}")
@@ -92,10 +94,10 @@ def ask(question, auto_ok=False):
 
 # ---------------------------------------------------------------- helpers that never raise
 
-def run(cmd, timeout=120, binary=False, env=None):
+def run(cmd, timeout=120, binary=False, env=None, enc=None):
     """Run a command; returns (exit code, stdout, stderr). Missing programs give 127, timeouts 124."""
     kw = {}
-    if not binary: kw = {"universal_newlines": True, "errors": "replace"}
+    if not binary: kw = {"universal_newlines": True, "errors": "replace", "encoding": enc}
     if OS == "windows": kw["creationflags"] = 0x08000000   # no console window flashing up
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
@@ -107,12 +109,13 @@ def run(cmd, timeout=120, binary=False, env=None):
         return 127, b"" if binary else "", b"" if binary else ""
 
 def ps(script, timeout=180):
-    return run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], timeout)
+    script = "try{[Console]::OutputEncoding=[Text.Encoding]::UTF8}catch{};" + script      # or names with accents come back garbled
+    return run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], timeout, enc="utf-8")
 
 def ps_json(script, timeout=180):
     rc, out, _ = ps(script, timeout)
     try:
-        j = json.loads(out.strip() or "null")
+        j = json.loads(out.strip().lstrip("\ufeff") or "null")
     except ValueError:
         return []
     if j is None: return []
@@ -178,8 +181,20 @@ class Disk:
         if m: bits.append(m)
         return ", ".join(bits)
 
+    def about(self):
+        """desc() plus the names on it: what tells one 64 GB card from another."""
+        names = [n for n in [p.get("label") for p in self.parts] + [self.whole_label] if n]
+        return self.desc() + (", holding " + " and ".join(f"'{n}'" for n in names[:4]) if names else "")
+
     def mounted(self):
-        return [p for p in self.parts if p.get("mount")] + ([{"name": self.name, "mount": self.whole_mount}] if self.whole_mount else [])
+        return [p for p in open_up(self.parts) if p.get("mount")] + ([{"name": self.name, "mount": self.whole_mount}] if self.whole_mount else [])
+
+
+FS_NAME = {"vfat": "FAT", "exfat": "exFAT", "ntfs": "NTFS (Windows)", "hfsplus": "Mac OS Extended", "apfs": "APFS (Mac)", "crypto_LUKS": "encrypted (Linux)", "BitLocker": "encrypted (BitLocker)"}
+
+def open_up(parts):
+    """The parts that can hold files: on a Mac an APFS partition is a box with the real volumes inside."""
+    return [v for p in parts for v in (p.get("apfs") or [p])]
 
 
 # ----- Linux
@@ -374,12 +389,14 @@ def mac_disks():
     sysset, stickset = owner("/"), owner(STICK)
     # an old CoreStorage Mac (or diskutil not answering) hides which real disk it runs from: then protect every likely one
     unsure = not sysset or any(plist(["diskutil", "info", "-plist", x]).get("VirtualOrPhysical") == "Virtual" for x in sysset)
-    store_vols = {}   # partition holding an APFS container -> volume names
+    store_vols, inside = {}, {}   # partition holding an APFS container -> volume names, and the volumes themselves
     for c in containers.values():
         names = []
         for v in c.get("APFSVolumes", []):
             if v.get("VolumeName") and v["VolumeName"] not in names: names.append(v["VolumeName"])
-        for s in c.get("APFSPhysicalStores", []): store_vols[s.get("DeviceIdentifier")] = names
+        vols = [{"name": v["DeviceIdentifier"], "node": "/dev/" + v["DeviceIdentifier"], "size": v.get("Size"), "fs": "APFS", "label": clean(v.get("VolumeName")),
+                 "mount": v.get("MountPoint", "")} for v in c.get("APFSVolumes", []) if v.get("DeviceIdentifier") and not v.get("OSInternal")]
+        for s in c.get("APFSPhysicalStores", []): store_vols[s.get("DeviceIdentifier")] = names; inside[s.get("DeviceIdentifier")] = vols
     disks = []
     for e in entries:
         ident = e.get("DeviceIdentifier", "")
@@ -398,7 +415,7 @@ def mac_disks():
             fs = pi.get("FilesystemUserVisibleName") or pi.get("FilesystemName") or MAC_FS.get(p.get("Content", ""), p.get("Content", ""))
             label = p.get("VolumeName") or ", ".join(store_vols.get(pid, []))
             d.parts.append({"name": pid, "node": "/dev/" + pid, "size": p.get("Size"), "fs": clean(fs), "label": clean(label),
-                            "mount": p.get("MountPoint", "")})
+                            "mount": p.get("MountPoint", ""), "apfs": inside.get(pid, [])})
         bus = info.get("BusProtocol", "")
         d.ssd = info.get("SolidState")
         d.removable = bool(info.get("RemovableMediaOrExternalDevice") or info.get("Removable"))
@@ -461,16 +478,16 @@ def mac_usb(bsd):
 
 WIN_ENUM = r"""
 $ErrorActionPreference='SilentlyContinue'
-$out=@()
+$out=@(); $dds=@(Get-CimInstance Win32_DiskDrive); $pds=@(Get-PhysicalDisk)
 foreach($d in Get-Disk){
   $parts=@(Get-Partition -DiskNumber $d.Number | ForEach-Object { $v=$_ | Get-Volume
     [pscustomobject]@{N=$_.PartitionNumber;Size=$_.Size;Letter="$($_.DriveLetter)".Trim([char]0);FS="$($v.FileSystem)";Label="$($v.FileSystemLabel)";Type="$($_.Type)"} })
-  $dd=Get-CimInstance Win32_DiskDrive -Filter "Index=$($d.Number)"
+  $dd=$dds | Where-Object { $_.Index -eq $d.Number } | Select-Object -First 1
   $id="$($dd.PNPDeviceID)"; $usb=''
   for($i=0;$i -lt 4 -and $id;$i++){ $id="$((Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent).Data)"
     if($id -match 'VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}'){ $usb=$id; break } }
   $usbname=''; if($usb){ $usbname="$((Get-PnpDevice -InstanceId $usb).FriendlyName)" }
-  $pd=Get-PhysicalDisk | Where-Object { "$($_.DeviceId)" -eq "$($d.Number)" } | Select-Object -First 1
+  $pd=$pds | Where-Object { "$($_.DeviceId)" -eq "$($d.Number)" } | Select-Object -First 1
   $out+=[pscustomobject]@{Number=$d.Number;Name="$($d.FriendlyName)";Serial="$($d.SerialNumber)".Trim();Size=$d.Size;
     Style="$($d.PartitionStyle)";Boot=[bool]$d.IsBoot;System=[bool]$d.IsSystem;Bus="$($d.BusType)";Offline=[bool]$d.IsOffline;
     ReadOnly=[bool]$d.IsReadOnly;Sector=$d.LogicalSectorSize;Media="$($pd.MediaType)";Health="$($pd.HealthStatus)";
@@ -507,7 +524,7 @@ def win_disks():
                        "serial": clean(m.group(3) or ""), "vendor": ""}
         if bus == "USB": d.bus, d.kind = "usb", "USB stick" if (d.size or 0) < 300e9 else "USB drive"
         elif bus == "NVME": d.bus, d.kind = "nvme", "NVMe SSD"
-        elif bus == "SD" or bus == "MMC": d.bus, d.kind = "sd", "SD card"
+        elif bus == "SD" or bus == "MMC": d.bus, d.kind = "sd", "SD card" if bus == "SD" else "eMMC (built-in memory)"
         elif "VIRTUAL" in bus or bus == "FILE BACKED VIRTUAL": d.bus, d.kind = "virtual", "virtual disk"
         else: d.bus, d.kind = bus.lower(), "SSD" if d.ssd else "hard drive" if d.ssd is False else "drive"
         disks.append(d)
@@ -543,7 +560,7 @@ def find_disk(arg):
             raise Stop(f"No drive is open as {m.group(1)}: right now. 'list' shows the drives.")
     for d in disks:
         if d.name == key: return d, None
-        for p in d.parts:
+        for p in d.parts + open_up(d.parts):
             if p["name"] == key: return d, p
     raise Stop(f"There's no drive called '{clean(arg)[:40]}'. Run 'drivetools.py list' to see the names. "
                "If you just plugged it in, wait a few seconds and try again.")
@@ -562,14 +579,37 @@ def refuse_if_protected(disk, what):
         raise Stop(f"{disk.name} is being used by this computer: " + "; ".join(disk.busy) + ". Unbrick won't " + what + " it.")
 
 SEEN = os.path.join("Reports", "drive-names.json")
-def identity(disk): return [disk.size, disk.vendor, disk.model, disk.serial]
+def identity(disk):
+    """Size, make and serial, and what's on it: two cards in the same reader differ only in what's on them."""
+    return [disk.size, disk.vendor, disk.model, disk.serial, [[p["name"], p.get("size"), p.get("label") or ""] for p in disk.parts], disk.whole_label]
+
+def vanished(disk):
+    """True when the drive has gone since we started. (No answer at all from the computer isn't proof of that.)"""
+    now = all_disks()
+    return bool(now) and not any(d.name == disk.name and identity(d)[:4] == identity(disk)[:4] for d in now)
+
+def blame_the_drive(disk, during, erased=False):
+    """An unplugged drive gives the same errors as a broken or fake one: check before calling it either."""
+    if vanished(disk):
+        raise Stop(f"{disk.name} disappeared during {during}: it was unplugged, or it dropped out by itself. So there's no result"
+                   + (", and part of it is already erased" if erased else "") + ". Plug it straight into the computer (not through a hub) and "
+                   "run this again. If it keeps dropping out, it's failing.")
+
+REFUSED = (errno.EACCES, errno.EPERM, errno.EROFS, errno.EBADF)      # the computer said no: this says nothing about the drive
+NOWRITE = "wouldn't let anything be written, so nothing was changed. Look for a lock switch on the side of the card or stick, close programs using it, or try unlock in Format & fix drives."
+
+def begin_writing(disk):
+    """The go-ahead is used up now; from here on, stopping leaves the drive half done."""
+    WRITING.append(disk.name)
+    try: os.remove(os.path.join(STICK, SEEN))
+    except OSError: pass
 
 def check_same_drive(disk):
     """Names like sdb and disk4 move to another drive after replugging. Look again just before writing."""
     now = next((d for d in all_disks() if d.name == disk.name), None)
     if now is None: raise Stop(f"{disk.name} isn't there any more. Was it unplugged? Nothing was changed.")
     if identity(now) != identity(disk):
-        raise Stop(f"{disk.name} is a different drive now ({now.desc()}). Drives were unplugged or swapped, so Unbrick stopped. Nothing was changed.")
+        raise Stop(f"{disk.name} is a different drive now ({now.about()}). Drives were unplugged or swapped, so Unbrick stopped. Nothing was changed.")
     refuse_if_protected(now, "change")
 
 def need_erase_flag(disk, flags, what):
@@ -583,17 +623,17 @@ def need_erase_flag(disk, flags, what):
         if was and was[0] != identity(disk):
             try: os.remove(seen)
             except OSError: pass
-            raise Stop(f"{disk.name} is not the drive it was when you were asked: it was {was[1]}, now it is {disk.desc()}. Names move when drives "
+            raise Stop(f"{disk.name} is not the drive it was when you were asked: it was {was[1]}, now it is {disk.about()}. Names move when drives "
                        f"are replugged. Nothing was changed. If this really is the drive to erase, run the same command again.")
         return
     try:      # remember which drive this name meant, so the go-ahead can't land on another one
-        os.makedirs(os.path.dirname(seen), exist_ok=True); names[disk.name] = [identity(disk), disk.desc()]
+        os.makedirs(os.path.dirname(seen), exist_ok=True); names[disk.name] = [identity(disk), disk.about()]
         with open(seen, "w", encoding="utf-8") as f: json.dump(names, f)
     except OSError: pass
     other = [f for f in flags if f.startswith("--yes-erase-")]
     if other:
         raise Stop(f"{other[0]} names a different drive. To {what} {disk.name}, the flag must be {want}. Nothing was changed.")
-    raise Stop(f"This would ERASE EVERYTHING on {disk.name} ({disk.desc()}). If that's really the right drive, "
+    raise Stop(f"This would ERASE EVERYTHING on {disk.name} ({disk.about()}). If that's really the right drive, "
                f"run the same command again with {want} at the end. Nothing was changed.")
 
 
@@ -606,6 +646,7 @@ class RawDev:
         self.disk = disk; self.fd = None; self.direct = False; self.buf = None; self.bufsize = 0
         flags = os.O_RDWR if write else os.O_RDONLY
         if OS == "windows": flags |= getattr(os, "O_BINARY", 0)
+        if OS == "linux" and write: flags |= os.O_EXCL     # Linux then refuses a drive that's in use in ways mounts don't show (ZFS, Btrfs, RAID)
         try:
             if OS == "linux" and hasattr(os, "O_DIRECT"):
                 try:
@@ -616,9 +657,10 @@ class RawDev:
             if self.fd is None: self.fd = os.open(disk.raw, flags)
         except OSError as e:
             if e.errno in (errno.EACCES, errno.EPERM): need_admin("Opening the drive directly"); raise Stop(
-                "The computer won't let Unbrick open this drive directly (it may be locked by another program).")
+                f"The computer won't let Unbrick {'write to' if write else 'read'} {disk.name} directly. " + (
+                "It may be write-protected (look for a lock switch on the side of the card or stick) or in use by another program." if write else "Another program may have locked it."))
             if e.errno == errno.ENOENT: raise Stop(f"{disk.name} isn't there any more. Was it unplugged?")
-            if e.errno == errno.EBUSY: raise Stop(f"{disk.name} is busy. Close any windows or programs using it and try again.")
+            if e.errno == errno.EBUSY: raise Stop(f"{disk.name} is in use by this computer. Close any windows or programs using it and try again. If it belongs to a set of drives (RAID, ZFS or Btrfs), leave it alone.")
             if e.errno == errno.EROFS: raise Stop(f"{disk.name} is write-protected. Check for a lock switch on the side of the card or stick.")
             raise Stop(f"Couldn't open {disk.name} ({os.strerror(e.errno) if e.errno else 'unknown reason'}). Is it still plugged in?")
         try:
@@ -701,10 +743,7 @@ def release_disk(disk):
         if rc != 0: raise Stop(f"Couldn't close {disk.name}: something is still using it. Quit programs using "
                                "the drive (and close its Finder windows), then try again. Nothing was changed.")
     else:
-        n = disk.extra.get("number")
-        rc, _, _ = ps(f"Set-Disk -Number {n} -IsReadOnly $false; Set-Disk -Number {n} -IsOffline $true", 120)
-        if rc != 0: raise Stop(f"Windows wouldn't take {disk.node} offline so it can be written. Close programs using it and try again.")
-        disk.extra["took_offline"] = True
+        win_lock(disk)
 
 def give_back_disk(disk):
     """Let the computer see the drive again after raw writes."""
@@ -715,23 +754,104 @@ def give_back_disk(disk):
     elif OS == "mac":
         run(["diskutil", "mountDisk", disk.node], 60)
     else:
-        n = disk.extra.get("number")
-        if disk.extra.get("took_offline"): ps(f"Set-Disk -Number {n} -IsOffline $false; Update-Disk -Number {n}", 120)
-        else: ps(f"Update-Disk -Number {n}", 60)
+        win_unlock(disk)
+        ps(f"Update-Disk -Number {disk.extra.get('number')}", 60)
+
+
+# Windows can't take a USB stick or SD card "offline", and refuses writes to a drive while its volumes are open. So every
+# volume on it is locked (which fails if any program has a file open there), closed, and kept locked until the job is done.
+
+WIN_BAD = (None, 0, -1, 2 ** 64 - 1, 2 ** 32 - 1)      # what a failed CreateFile gives back
+LOCK, DISMOUNT, EXTENTS, DEVNUM = 0x90018, 0x90020, 0x560000, 0x2D1080
+
+def win_api():
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    for f, res, args in (("CreateFileW", w.HANDLE, [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]),
+                         ("DeviceIoControl", w.BOOL, [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, w.LPVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID]),
+                         ("FindFirstVolumeW", w.HANDLE, [w.LPWSTR, w.DWORD]), ("FindNextVolumeW", w.BOOL, [w.HANDLE, w.LPWSTR, w.DWORD]),
+                         ("FindVolumeClose", w.BOOL, [w.HANDLE]), ("CloseHandle", w.BOOL, [w.HANDLE])):
+        getattr(k, f).restype = res; getattr(k, f).argtypes = args
+    return k
+
+def win_ioctl(k, h, code, size=0):
+    """Ask a volume or drive something: its answer as bytes, or None if Windows said no."""
+    import ctypes
+    from ctypes import wintypes as w
+    out = ctypes.create_string_buffer(size) if size else None; got = w.DWORD(0)
+    if not k.DeviceIoControl(h, code, None, 0, out, size, ctypes.byref(got), None): return None
+    return out.raw[:got.value] if size else b""
+
+def win_volumes(k, number):
+    """Every volume that lies on this disk, with or without a drive letter: (its name, where it starts, its length)."""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(300); names = []; mine = []
+    f = k.FindFirstVolumeW(buf, 300)
+    if f in WIN_BAD: return []
+    while True:
+        names.append(buf.value.rstrip("\\"))
+        if not k.FindNextVolumeW(f, buf, 300): break
+    k.FindVolumeClose(f)
+    for v in names:
+        h = k.CreateFileW(v, 0, 3, None, 3, 0, None)       # no access asked for: only to find out which disk it's on
+        if h in WIN_BAD: continue
+        ext = win_ioctl(k, h, EXTENTS, 8 + 24 * 32) or b""; dev = win_ioctl(k, h, DEVNUM, 12) or b""
+        k.CloseHandle(h)
+        on = {u32(ext, i): (v, u64(ext, i + 8), u64(ext, i + 16)) for i in range(8, len(ext) - 23, 24)}
+        if len(dev) == 12 and u32(dev, 0) == 7: on.setdefault(u32(dev, 4), (v, 0, 0))
+        if number in on: mine.append(on[number])
+    return mine
+
+def win_lock(disk):
+    k = win_api(); held = []
+    try:
+        vols = win_volumes(k, disk.extra["number"])
+        if not vols and any(p.get("letter") for p in disk.parts): raise Stop(f"Windows didn't say what is open on {disk.node}, so it isn't safe to write to it. Nothing was changed.")
+        for v, _, _ in vols:
+            h = k.CreateFileW(v, 0xC0000000, 3, None, 3, 0, None)
+            if h in WIN_BAD: raise Stop(f"Windows wouldn't open {disk.node} for writing. It may be write-protected or in use. Nothing was changed.")
+            held.append(h)
+            for n in range(20):                             # a window or a virus scanner often lets go within seconds
+                if win_ioctl(k, h, LOCK) is not None: break
+                time.sleep(0.5)
+            else: raise Stop(f"Couldn't close {disk.node}: something is still using it. Close any windows or programs showing that drive and try again. Nothing was changed.")
+        for h in held:
+            if win_ioctl(k, h, DISMOUNT) is None: raise Stop(f"Windows wouldn't close {disk.node}. Nothing was changed. Unplug it, plug it back in and try again.")
+    except BaseException:
+        for h in held: k.CloseHandle(h)
+        raise
+    disk.extra["locks"] = (k, held)
+
+def win_unlock(disk):
+    k, held = disk.extra.pop("locks", (None, []))
+    for h in held: k.CloseHandle(h)
+
+class Progress:
+    """A line now and then: soon at first, then less and less often, so an overnight job doesn't print hundreds."""
+    def __init__(self, verb, size): self.verb, self.size, self.t0 = verb, size, time.time(); self.last = self.t0 - 17
+    def at(self, off):
+        now = time.time()
+        if off < self.size and now - self.last < max(20, (now - self.t0) / 15): return
+        self.last = now; rate = off / max(0.001, now - self.t0)
+        say(f"  {self.verb} {100 * off // self.size}% ({hsize(off)} of {hsize(self.size)}) at {rate / 1e6:.0f} MB/s, about {hdur((self.size - off) / max(1, rate))} left")
 
 def countdown(what, secs=5):
-    say(f"  Starting {what} in {secs} seconds. Press Ctrl+C now to stop.")
+    say(f"  Starting {what} in {secs} seconds. Last chance: press Stop in the app, or Ctrl+C in a terminal.")
     time.sleep(secs)
 
 
 # ---------------------------------------------------------------- list / info
 
 def cmd_list(args, flags):
-    disks = all_disks()
     step(1, 1, "Drives connected to this computer")
+    disks = all_disks()
     if not disks:
         say("  No drives found. If one is plugged in, try again with admin rights (sudo).")
         return 0
+    loops = [d for d in disks if d.name.startswith("loop")]     # Ubuntu makes dozens of these for its own apps
+    if len(loops) < len(disks): disks = [d for d in disks if d not in loops]
+    disks.sort(key=lambda d: (d.system, d.stick, d.bus not in ("usb", "sd")))     # what was plugged in comes first
     for d in disks:
         tags = []
         if d.system: tags.append("SYSTEM DISK: this computer runs from it, Unbrick won't change it")
@@ -739,13 +859,13 @@ def cmd_list(args, flags):
         say(f"  {d.name:<10} {d.desc()}" + (f"  [{'; '.join(tags)}]" if tags else ""))
         vols = d.parts or ([{"name": d.name, "fs": d.whole_fs, "label": d.whole_label, "mount": d.whole_mount, "size": d.size}] if d.whole_fs else [])
         for p in vols:
-            bits = [p["name"], hsize(p.get("size")) if p.get("size") else "", p.get("fs") or "no file system found"]
+            bits = [p["name"], hsize(p.get("size")) if p.get("size") else "", FS_NAME.get(p.get("fs"), p.get("fs")) or "no file system found"]
             if p.get("label"): bits.append(f"'{p['label']}'")
-            bits.append("open" if p.get("mount") else "not open")
+            bits.append("open" if any(v.get("mount") for v in open_up([p])) else "not open")
             say("      " + ", ".join(b for b in bits if b))
         if not vols: say("      no partitions or file system found (blank, or the computer can't read it: try 'info')")
     say("")
-    say("  Use the name on the left with the other commands, for example: drivetools.py info " + disks[-1].name)
+    say("  Use the name on the left with the other commands, for example: drivetools.py info " + disks[0].name)
     return 0
 
 def read_first_sectors(disk):
@@ -780,13 +900,12 @@ def cmd_info(args, flags):
     vols = disk.parts or ([{"name": disk.name, "fs": disk.whole_fs, "label": disk.whole_label, "mount": disk.whole_mount, "size": disk.size}] if disk.whole_fs else [])
     for p in vols:
         mark = "  <- the one you named" if part and p["name"] == part["name"] else ""
-        say(f"  {p['name']}: {hsize(p.get('size'))}, {p.get('fs') or 'no file system found'}"
-            + (f", label '{p['label']}'" if p.get("label") else "") + (", open" if p.get("mount") else ", not open") + mark)
+        say(f"  {p['name']}: {hsize(p.get('size'))}, {FS_NAME.get(p.get('fs'), p.get('fs')) or 'no file system found'}"
+            + (f", label '{p['label']}'" if p.get("label") else "") + (", open" if any(v.get("mount") for v in open_up([p])) else ", not open") + mark)
+    empty = not vols and bool(head) and head[510:512] == b"\x55\xaa" and mbr_empty(head)
     if not vols:
         say("  No partitions found.")
-        if head and head[510:512] == b"\x55\xaa" and mbr_empty(head):
-            say("  The partition table is empty. If this drive says 'unreadable', try:  drivetools.py fixunreadable " + disk.name)
-        elif not is_admin():
+        if not head and not is_admin():
             say("  (Run with sudo / as administrator to look at the start of the drive as well.)")
 
     step(3, 3, "USB details")
@@ -808,6 +927,12 @@ def cmd_info(args, flags):
         say("  It's on USB, but this computer didn't say which maker and product IDs it has.")
     else:
         say("  Not a USB device.")
+    say("")
+    if disk.system: say("  In short: this is the disk your computer runs from. To see how it's doing: " + how("health", disk.name))
+    elif empty: say("  In short: its list of partitions is empty, so the computer can't open it. Next: " + how("fixunreadable", disk.name))
+    elif not any(p.get("fs") for p in vols): say("  In short: there's nothing on it this computer can read. If it should have files on it, use Recover files before formatting it.")
+    elif disk.mounted(): say("  In short: this computer can read it. To see how healthy it is: " + how("health", disk.name))
+    else: say("  In short: it's formatted, but not open on this computer. To see what's on it: " + how("inspect", disk.name))
     return 0
 
 
@@ -922,6 +1047,7 @@ def score_smart(s, pen, good):
 
 def read_scan(disk, samples, limit_s):
     """Read samples spread over the whole drive. Returns (errors, slow, done, mb/s, error offsets)."""
+    last = time.time()
     errors, slow, done, total_b, total_t, bad_at = 0, 0, 0, 0, 0.0, []
     with RawDev(disk) as r:
         size = r.size
@@ -943,13 +1069,16 @@ def read_scan(disk, samples, limit_s):
                 if dt > 2.0: slow += 1
             except OSError:
                 errors += 1; bad_at.append(off)
+                if errors in (1, 8): blame_the_drive(disk, "the read test")
             done += 1
+            if time.time() - last > 15:
+                last = time.time(); say(f"  read {done} of {len(idx)} areas so far, {errors} could not be read")
     return errors, slow, done, (total_b / 1e6 / total_t if total_t > 0 else 0), bad_at
 
 def cmd_health(args, flags):
     disk, part = find_disk(args[0] if args else "")
     need_admin("Checking drive health")
-    step(1, 3, f"Asking {disk.name} how it is (SMART)")
+    step(1, 3, f"Asking {disk.name} for its own health report (SMART)")
     s = smart_data(disk)
     if not s and OS == "mac": s = smart_from_mac(disk)
     if not s and OS == "windows": s = smart_from_windows(disk)
@@ -957,10 +1086,10 @@ def cmd_health(args, flags):
     if s:
         score_smart(s, pen, good); say("  The drive answered.")
     else:
-        say("  This drive doesn't report SMART (normal for USB sticks and SD cards)" +
-            ("" if find_tool("smartctl") else ", and smartctl isn't installed") + ". Testing by reading it instead.")
-    step(2, 3, "Reading samples from across the whole drive (nothing is written)")
+        say("  It doesn't give one (normal for USB sticks and SD cards)." if find_tool("smartctl") or OS != "linux" else
+            "  Couldn't ask: smartctl, the program that does it, isn't on this computer.")
     n, lim = (64, 45) if s else (256, 150)
+    step(2, 3, f"Reading samples from across the whole drive (nothing is written; {'a minute' if s else '3 minutes'} at most)")
     errors, slow, done, speed, bad_at = read_scan(disk, n, lim)
     say(f"  read {done} areas spread over {hsize(disk.size)}: {errors} could not be read, {slow} were very slow, average {speed:.0f} MB/s")
     if errors:
@@ -977,13 +1106,15 @@ def cmd_health(args, flags):
     for p, _ in pen: score -= p
     score = max(0, min(100, score))
     verdict = "good" if score >= 90 else "fair" if score >= 70 else "poor" if score >= 40 else "failing"
-    say(f"  Health score: {score}/100 ({verdict})")
+    say(f"  Health score: {score}/100 ({verdict})" if s else f"  Read test score: {score}/100")
     for p, why in sorted(pen, reverse=True): say(f"   - {why} (-{p})")
     for g in good: say(f"   + {g}")
     if score < 40: alert(f"{disk.name} is failing. Copy anything you need off it now, then stop using it.")
     elif score < 70: warn(f"{disk.name} has problems. Back up what's on it and plan to replace it.")
-    elif score < 90: say("  Mostly fine. Keep a backup of anything important on it.")
-    else: say("  Nothing to worry about.")
+    elif not s: say(f"  No problem found on {disk.name}, but only by reading parts of it. " + ("If it's cheap or loses files, check it isn't a fake: "
+                    + how("capacity", disk.name) + ", which erases it." if disk.bus in ("usb", "sd") else "Keep a backup of anything important on it."))
+    elif score < 90: say(f"  {disk.name} is mostly fine. Keep a backup of anything important on it.")
+    else: say(f"  {disk.name} looks healthy. Nothing needs doing.")
     return 0
 
 
@@ -1003,17 +1134,16 @@ def cmd_speed(args, flags):
             off, t0 = start, time.time()
             while off < start + per and off + block <= size and time.time() - t0 < 6:
                 try: got = r.read(off, block)
-                except OSError: errs += 1; break
+                except OSError: errs += 1; blame_the_drive(disk, "the speed test"); break
                 total += len(got); off += block
             spent += time.time() - t0
         rd = total / 1e6 / spent if spent > 0 else 0
-    say(f"  read {hsize(total)} in {spent:.2f} s: {rd:.0f} MB/s" + (f" ({errs} read errors: run 'health')" if errs else ""))
-    if errs: warn(f"{disk.name} had read errors during the speed test. Run: drivetools.py health {disk.name}")
+    say(f"  read {hsize(total)} in {spent:.2f} s: {rd:.0f} MB/s" + (f" ({errs} read errors)" if errs else ""))
 
     step(2, 2, "Write speed (on a temporary file, so nothing on the drive is touched)")
     wr = None
     if disk.system:
-        say("  Skipped: this is the system disk, and Unbrick doesn't write to it.")
+        say("  Skipped: this computer runs from this disk, and Unbrick doesn't write to it.")
     else:
         targets = []
         for p in disk.mounted():
@@ -1025,8 +1155,7 @@ def cmd_speed(args, flags):
                 continue
             targets.append((free, mnt, p["name"]))
         if not targets:
-            say("  Skipped: no open partition on this drive can take a test file. Writing to the drive directly would erase it,")
-            say("  so open (mount) a partition on it and run this again to test writing too.")
+            say("  Skipped: this drive isn't open on this computer, or it's read-only, so a test file can't be put on it.")
         else:
             free, mnt, pname = max(targets)
             size_t = min(256 * MB, (free - 16 * MB) // 2 // block * block)
@@ -1054,12 +1183,11 @@ def cmd_speed(args, flags):
                     try: os.remove(path)   # our own test file, never anything of the person's
                     except OSError: pass
     say("")
-    if rd < 10: say(f"  Verdict: slow. Fine for documents, painful for big files. {('Writing is slow too. ' if wr and wr < 5 else '')}")
-    elif rd < 60: say("  Verdict: everyday USB 2 / basic USB 3 speed.")
-    else: say("  Verdict: fast (USB 3 class or better).")
-    sp = (disk.usb or {}).get("speed", "")
-    if sp == "480" and rd > 30: say("  It's plugged into a USB 2 port, which caps it near 40 MB/s. A USB 3 port (often blue) may be faster.")
-    if wr is not None and wr < 3 and disk.bus == "usb": say("  Very slow writing is common on cheap or fake sticks: 'capacity' tests whether it's genuine.")
+    if errs: warn(f"{disk.name} had read errors, so its speed doesn't matter yet. Copy anything you need off it, then run {how('health', disk.name)}"); return 0
+    v = "slow: fine for documents, painful for big files" if rd < 10 else "everyday speed" if rd < 60 else "fast"
+    if (disk.usb or {}).get("speed", "") == "480" and rd > 30: v += ". The USB 2 port it's in is holding it back: a USB 3 port (often blue) may be faster"
+    elif wr is not None and wr < 3 and disk.bus == "usb": v += ". Writing this slowly is common on cheap or fake sticks: " + how("capacity", disk.name) + " tells you, but erases it"
+    say(f"  {disk.name} is {v}.")
     return 0
 
 
@@ -1071,6 +1199,36 @@ def pattern_block(base, seed, off, page=4096):
     for p in range(0, len(b), page): struct.pack_into("<8sQ", b, p, seed, off + p)
     return bytes(b)
 
+def quick_fake_check(r, size, seed, base):
+    """Marks spots all over the drive, the far end first, and reads them back. A pass proves nothing (the full test
+    follows), but a fake often gives itself away here in seconds. Returns (real size at most, why) or None."""
+    top = size // MB
+    if top < 64: return None
+    spots = sorted({0, top - 1} | {i * (top - 1) // 63 for i in range(64)} | {1 << b for b in range(40) if 1 << b < top})
+    for i in reversed(spots):
+        try: r.write(i * MB, pattern_block(base[:MB], seed, i * MB))
+        except OSError as e:
+            if i == spots[-1] and e.errno in REFUSED: raise Stop(f"{r.disk.name} {NOWRITE}")
+            return None
+    r.sync(); state = []
+    for i in spots:
+        try: got = r.read(i * MB, MB)
+        except OSError: return None
+        if got == pattern_block(base[:MB], seed, i * MB): state.append("ok"); continue
+        other = u64(got, 8) if len(got) == MB and got[:8] == seed else i * MB
+        if other != i * MB and other % MB == 0 and other // MB in spots: return abs(i * MB - other), "two far-apart places on it turned out to be the same storage"
+        state.append("lost")
+    n = state.count("ok")
+    if 0 < n <= len(spots) - 3 and "lost" not in state[:n]: return spots[n] * MB, "everything saved past that point was lost"
+    return None
+
+def fake_verdict(disk, size, good, quick=False):
+    alert(f"FAKE drive: {disk.name} claims {hsize(size)} but {'at most' if quick else 'only about'} {hsize(good)} really stores data.")
+    if quick: say("  This quick test didn't erase everything, so wipe it before you give it back.")
+    elif good >= 64 * MB: say(f"  To use it anyway, make one partition smaller than {hsize(good)} at the start and never fill it beyond that.")
+    say("  Anything saved beyond that is lost or overwrites older files. Next: return it if you can, and don't keep files on it.")
+    return 1
+
 def cmd_capacity(args, flags):
     disk, part = find_disk(args[0] if args else "")
     whole_disk_only(disk, part, "capacity")
@@ -1078,48 +1236,52 @@ def cmd_capacity(args, flags):
     need_erase_flag(disk, flags, "test")
     need_admin("The capacity test")
     step(1, 3, f"Getting {disk.name} ready")
-    say(f"  {disk.name}: {disk.desc()}")
-    say("  This fills the WHOLE drive with a test pattern and reads it back. Fake sticks claim more space than they")
-    say("  have and quietly lose whatever is written past their real size. Everything on the drive will be erased.")
+    say(f"  {disk.name}: {disk.about()}")
+    say("  This fills the WHOLE drive with test data and reads it back, so everything on it will be erased. Fake sticks claim")
+    say("  more space than they have. Some are caught within seconds; the full test of a big, slow stick takes hours.")
     for p in disk.parts: say(f"  will be erased: {p['name']} {p.get('fs') or ''} {('label ' + repr(p['label'])) if p.get('label') else ''}".rstrip())
     countdown("the test")
-    release_disk(disk); WRITING.append(disk.name)
+    release_disk(disk)
     block, unit = 4 * MB, MB
     seed = os.urandom(8); base = os.urandom(block)
     try:
         with RawDev(disk, write=True) as r:
             size = r.size // r.disk.sector * r.disk.sector
             if size <= 0: raise Stop(f"{disk.name} reports no size, so it can't be tested.")
+            begin_writing(disk)
+            fake = quick_fake_check(r, size, seed, base)
+            if fake:
+                say(""); say(f"  Found out early, so the full test isn't needed: {fake[1]}.")
+                return fake_verdict(disk, size, fake[0], quick=True)
             nunits = (size + unit - 1) // unit
             bad = bytearray(nunits)        # 1 = that megabyte didn't hold its data
-            step(2, 3, f"Writing a test pattern over all {hsize(size)}")
-            t0, last, werr, streak, off = time.time(), 0.0, 0, 0, 0
+            step(2, 3, f"Writing test data over all {hsize(size)}")
+            tell, werr, streak, off = Progress("written", size), 0, 0, 0
             while off < size:
                 n = min(block, size - off)
                 try:
                     r.write(off, pattern_block(base[:n], seed, off)); streak = 0
-                except OSError:
+                except OSError as e:
+                    if off == 0 and e.errno in REFUSED: raise Stop(f"{disk.name} {NOWRITE}")
                     werr += 1; streak += 1
+                    if streak in (1, 8, 64): blame_the_drive(disk, "the test", erased=True)
                     for u in range(off // unit, (off + n + unit - 1) // unit): bad[u] = 1
                     if streak >= 64:
-                        warn(f"the drive stopped accepting data at {hsize(off)}. Marking the rest as unusable.")
+                        say(f"  The drive stopped accepting data at about {hsize(off)}, so the rest counts as unusable.")
                         for u in range(off // unit, nunits): bad[u] = 1
                         break
-                off += n
-                now = time.time()
-                if now - last > 20 or off >= size:
-                    last = now; rate = off / max(0.001, now - t0)
-                    say(f"  written {100 * off // size}% ({hsize(off)} of {hsize(size)}) at {rate / 1e6:.0f} MB/s, about {hdur((size - off) / max(1, rate))} left")
+                off += n; tell.at(off)
             r.sync()
             step(3, 3, "Reading it all back to see what the drive really kept")
-            t0, last, off = time.time(), 0.0, 0
+            tell, off, end = Progress("checked", size), 0, size if streak < 64 else max(block, off - 63 * block)
             kinds = {"moved": 0, "blank": 0, "garbage": 0, "unreadable": 0}
-            while off < size:
+            while off < end:
                 n = min(block, size - off)
                 try:
                     got = r.read(off, n)
                 except OSError:
                     got = None
+                    if not kinds["unreadable"]: blame_the_drive(disk, "the test", erased=True)
                 exp = pattern_block(base[:n], seed, off)
                 for u0 in range(0, n, unit):
                     u = (off + u0) // unit
@@ -1132,11 +1294,8 @@ def cmd_capacity(args, flags):
                             elif g.count(g[:1]) == len(g): kinds["blank"] += 1
                             else: kinds["garbage"] += 1
                         bad[u] = 1
-                off += n
-                now = time.time()
-                if now - last > 20 or off >= size:
-                    last = now; rate = off / max(0.001, now - t0)
-                    say(f"  checked {100 * off // size}% at {rate / 1e6:.0f} MB/s, about {hdur((size - off) / max(1, rate))} left")
+                off += n; tell.at(off)
+            if kinds["unreadable"] or werr: blame_the_drive(disk, "the test", erased=True)
     finally:
         give_back_disk(disk)
     nbad = sum(bad)
@@ -1145,24 +1304,18 @@ def cmd_capacity(args, flags):
     tail = first_bad >= 0 and bad.count(0, first_bad) <= max(1, (nunits - first_bad) // 100)
     say("")
     if nbad == 0:
-        say(f"  Result: genuine. All {hsize(size)} stored data and gave it back correctly.")
-    else:
-        why = []
-        if kinds["moved"]: why.append(f"{kinds['moved']} MB came back holding data written somewhere else (the drive wraps around: a fake)")
-        if kinds["blank"]: why.append(f"{kinds['blank']} MB came back blank")
-        if kinds["garbage"]: why.append(f"{kinds['garbage']} MB came back scrambled")
-        if kinds["unreadable"]: why.append(f"{kinds['unreadable']} MB couldn't be read at all")
-        if werr: why.append(f"{werr} writes failed")
-        if kinds["moved"] or tail:
-            alert(f"FAKE drive: it claims {hsize(size)} but only about {hsize(good)} really stores data.")
-            say(f"  Anything saved beyond about {hsize(good)} would be lost or would overwrite older files. Return it if you can.")
-            if good >= 64 * MB:
-                say(f"  To use it anyway, make one partition no bigger than {hsize(good)} at the start and never fill it beyond that.")
-        else:
-            alert(f"{disk.name} lost data in {hsize(nbad * unit)} of {hsize(size)}: it's failing. Don't trust it with anything important.")
-        for w in why: say(f"   - {w}")
-    say("  The drive is now blank. Format it (Disk Utility, Disks or Disk Management) before using it again.")
-    return 0 if nbad == 0 else 1
+        say(f"  {disk.name} is genuine: all {hsize(size)} stored data and gave it back correctly. It's blank now, so format it before using it.")
+        return 0
+    if kinds["moved"]: say(f"   - {kinds['moved']} MB came back holding data written somewhere else")
+    if kinds["blank"]: say(f"   - {kinds['blank']} MB came back blank")
+    if kinds["garbage"]: say(f"   - {kinds['garbage']} MB came back scrambled")
+    if kinds["unreadable"]: say(f"   - {kinds['unreadable']} MB couldn't be read at all")
+    if werr: say(f"   - {werr} writes failed")
+    if not good: alert(f"{disk.name} didn't keep anything that was written to it. It's worn out, broken or write-protected: don't use it.")
+    elif kinds["moved"] or tail and kinds["blank"] + kinds["garbage"]: return fake_verdict(disk, size, good)
+    elif tail: alert(f"Only about the first {hsize(good)} of {hsize(size)} on {disk.name} works, so it's fake or failing. Return it if you can, and don't keep files on it.")
+    else: alert(f"{disk.name} lost data in {hsize(nbad * unit)} of {hsize(size)}: it's failing. Don't keep anything important on it.")
+    return 1
 
 
 # ---------------------------------------------------------------- inspect (unknown drive)
@@ -1184,6 +1337,7 @@ def is_hidden(path, name, st):
     if name.startswith("."): return True
     if OS == "windows": return bool(getattr(st, "st_file_attributes", 0) & 2)
     if OS == "mac": return bool(getattr(st, "st_flags", 0) & getattr(stat, "UF_HIDDEN", 0x8000))
+    if st.st_dev in NOT_FAT or not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)): return False
     try:   # Linux FAT: ask the driver for the DOS 'hidden' attribute
         import fcntl
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -1192,7 +1346,8 @@ def is_hidden(path, name, st):
             return bool(u32(buf, 0) & 2)
         finally:
             os.close(fd)
-    except (OSError, ImportError):
+    except (OSError, ImportError) as e:
+        if getattr(e, "errno", 0) in (errno.ENOTTY, errno.EINVAL): NOT_FAT.add(st.st_dev)     # other formats have no such mark: don't open every file to ask
         return False
 
 def magic_kind(path, size):
@@ -1218,12 +1373,14 @@ def lnk_bad(path):
     return ""
 
 LIMITED = []    # volumes with more files than were looked at
+NOT_FAT = set()
 
 def walk_volume(root, label, lines, flags_out, limit=100000):
     """List everything (hidden too) and flag what's risky. Paths are shown relative to the volume."""
     files = dirs = hidden = 0
     progs = []
     root_dirs_hidden, root_lnks = set(), {}
+    last = time.time()
 
     def onerr(e): lines.append(f"  (couldn't open {clean(getattr(e, 'filename', '') or '')[len(root):] or 'a folder'})")
     for cur, dnames, fnames in os.walk(root, onerror=onerr, followlinks=False):
@@ -1246,11 +1403,13 @@ def walk_volume(root, label, lines, flags_out, limit=100000):
             try: st = os.lstat(p)
             except OSError: continue
             files += 1
+            if time.time() - last > 15: last = time.time(); say(f"  looked at {files} files so far")
             rel = fn if at_root else os.path.join(rel_dir, fn)
             crel = clean(rel)
             h = is_hidden(p, fn, st); hidden += h
             if stat.S_ISLNK(st.st_mode):
                 lines.append(f"  {crel} (link){' (hidden)' if h else ''}"); continue
+            if not stat.S_ISREG(st.st_mode): lines.append(f"  {crel} (not an ordinary file)"); continue     # opening a pipe would wait for ever
             lines.append(f"  {crel}  {hsize(st.st_size)}{' (hidden)' if h else ''}")
             low = fn.lower(); ext = low.rsplit(".", 1)[-1] if "." in low else ""
             junk = low in SYSTEM_JUNK or low.startswith("._") or any(part.lower() in SYSTEM_JUNK for part in rel.split(os.sep)[:-1])
@@ -1320,6 +1479,11 @@ def clam_scan(roots, labels):
     except OSError:
         say("  The virus scanner couldn't start on this computer, so no virus scan was done.")
         return None
+    import threading
+    done, t0 = threading.Event(), time.time()
+    def still_busy():
+        while not done.wait(max(60, (time.time() - t0) / 5)): say(f"  still scanning, {hdur(time.time() - t0)} so far")
+    threading.Thread(target=still_busy, daemon=True).start()
     try:
         for line in p.stdout:
             line = line.rstrip("\n")
@@ -1336,6 +1500,8 @@ def clam_scan(roots, labels):
         errf.seek(0); err = errf.read(65536).decode("utf-8", "replace")
     except KeyboardInterrupt:
         p.kill(); raise
+    finally:
+        done.set()
     if p.returncode not in (0, 1) and not hits:      # 2 = error, negative = killed (often: out of memory)
         if re.search(r"(No supported database|cvd|database)", err or "", re.I):
             say("  The virus scan couldn't run: no virus definitions found. Run Prepare (or freshclam) while online, then try again.")
@@ -1404,13 +1570,13 @@ def mount_ro(disk, p):
             if run(t, 60)[0] == 0: return d, True, "opened read-only"
         try: os.rmdir(d)
         except OSError: pass
-        return "", False, "couldn't be opened (file system damaged or not supported here)"
+        return "", False, "couldn't be opened (locked with a password, damaged, or a format this computer can't read)"
     if OS == "mac":
         rc, _, _ = run(["diskutil", "mount", "readOnly", "/dev/" + p["name"]], 60)
         if rc == 0:
             mp = plist(["diskutil", "info", "-plist", p["name"]]).get("MountPoint", "")
             if mp: return mp, True, "opened read-only"
-        return "", False, "couldn't be opened (file system damaged or not supported by macOS)"
+        return "", False, "couldn't be opened (locked with a password, damaged, or a format this Mac can't read)"
     return "", False, "has no drive letter, so Windows hasn't opened it"
 
 def unmount(disk, p, mp):
@@ -1435,7 +1601,7 @@ def cmd_inspect(args, flags):
     else: say("  This check needs Linux. If windows open or text types itself after plugging it in, unplug it at once.")
 
     step(2, 5, "Opening it without changing anything")
-    vols = [part] if part else (disk.parts or ([{"name": disk.name, "fs": disk.whole_fs, "label": disk.whole_label, "mount": disk.whole_mount}] if disk.whole_fs else []))
+    vols = open_up([part]) if part else (open_up(disk.parts) or ([{"name": disk.name, "fs": disk.whole_fs, "label": disk.whole_label, "mount": disk.whole_mount}] if disk.whole_fs else []))
     opened = []
     if OS == "windows" and not part:
         for p in disk.parts:
@@ -1451,28 +1617,27 @@ def cmd_inspect(args, flags):
         if mp: opened.append((p, mp, ours, label))
     if not opened:
         say("  Nothing on this drive could be opened.")
-        if not vols: say(f"  If the computer calls it 'unreadable', try:  drivetools.py fixunreadable {disk.name}")
-    flagged, all_progs, roots, labels = [], [], [], []
+    flagged, all_progs, roots, labels, listing = [], [], [], [], []
     try:
         step(3, 5, "Files on it, hidden ones included")
         for p, mp, ours, label in opened:
             lines = []
             files, dirs, hidden, progs = walk_volume(mp, label, lines, flagged)
             say(f"  {label}: {files} files in {dirs} folders, {hidden} hidden")
-            show = lines[:200]
-            for l in show: say(l)
-            if len(lines) > len(show):
-                say(f"  ... and {len(lines) - len(show)} more (all of them are in the report)")
-                REPORT.extend(lines[len(show):])
+            listing.append((label, lines))
             all_progs += [(clean(r), k, label) for r, k in progs]
             roots.append(mp); labels.append(label)
-        if all_progs:
-            say(""); say(f"  Programs and scripts ({len(all_progs)}). Don't open these unless you know where they came from:")
-            for r, k, lab in all_progs[:60]: say(f"    {r} ({k}) on {lab}")
-            if len(all_progs) > 60: say(f"    ... and {len(all_progs) - 60} more")
         for kind, msg in flagged[:10]: found(msg)
         if len(flagged) > 10: say(f"  ... and {len(flagged) - 10} more (all of them are in the report)"); REPORT.extend("FOUND: " + m for _, m in flagged[10:])
-        if not flagged: say("  No tricks found (no autorun, disguised programs or shortcut viruses).")
+        if opened and not flagged: say("  No tricks found (no autorun, disguised programs or shortcut viruses).")
+        if all_progs:
+            say(""); say(f"  Programs and scripts ({len(all_progs)}). Don't open these unless you know where they came from:")
+            for r, k, lab in all_progs[:10]: say(f"    {r} ({k}) on {lab}")
+            if len(all_progs) > 10: say(f"    ... and {len(all_progs) - 10} more (all of them are in the report)"); REPORT.extend(f"    {r} ({k}) on {lab}" for r, k, lab in all_progs[10:])
+        for label, lines in listing:
+            say(""); say(f"  What's on {label}:")
+            for l in lines[:20]: say("  " + l)
+            if len(lines) > 20: say(f"    ... and {len(lines) - 20} more (all of them are in the report)"); REPORT.extend("  " + l for l in lines[20:])
 
         step(4, 5, "Virus scan")
         hits = clam_scan(roots, labels) if roots else None
@@ -1484,15 +1649,18 @@ def cmd_inspect(args, flags):
 
     step(5, 5, "Summary")
     bad = len(flagged) + len(hits or [])
-    if bad: warn(f"{disk.name} has {bad} thing(s) that look dangerous (listed above). Don't run anything from it.")
-    elif opened and (hits is None or LIMITED or len(opened) < len([p for p in vols if p.get("fs") or p.get("mount")])):
-        what = " and ".join(x for x in ("no virus scan could be done" if hits is None else "", "it has too many files to look at them all" if LIMITED else "",
-                            "part of it couldn't be opened" if len(opened) < len([p for p in vols if p.get("fs") or p.get("mount")]) else "") if x)
-        warn(f"no tricks were found on {disk.name}, but {what}, so Unbrick can't call it safe. Be careful with anything on it.")
-    elif opened: say(f"  Nothing dangerous was found on {disk.name}. {len(all_progs)} program(s) or script(s) on it: only run them if you trust where they came from.")
-    if OS == "windows": say("  Note: Windows had already opened this drive normally. Nothing was run or changed by this check.")
+    missed = len(opened) < len([p for p in vols if p.get("fs") or p.get("mount")])
+    if OS == "windows": say("  Windows had already opened this drive in the usual way. Nothing was run or changed by this check.")
     rep = save_report("drive-inspect")
     if rep: say(f"  Full report saved on the stick: {rep}")
+    if bad: warn(f"{disk.name} has {bad} thing(s) that look dangerous (listed above). Don't open anything on it.")
+    elif not opened: say(f"  Nothing on {disk.name} could be opened, so Unbrick can't say what's on it. " + ("If it should have files on it, use Recover files." if vols else
+                         "If the computer calls it unreadable, next: " + how("fixunreadable", disk.name)))
+    elif hits is None or LIMITED or missed:
+        what = " and ".join(x for x in ("no virus scan could be done" if hits is None else "", "it has too many files to look at them all" if LIMITED else "",
+                            "part of it couldn't be opened" if missed else "") if x)
+        warn(f"no tricks were found on {disk.name}, but {what}, so Unbrick can't call it safe. Be careful with anything on it.")
+    else: say(f"  Nothing dangerous was found on {disk.name}." + (f" It has {len(all_progs)} program(s) or script(s): only run them if you trust where they came from." if all_progs else ""))
     return 1 if bad else 0
 
 def save_report(prefix):
@@ -1546,6 +1714,8 @@ def probe_bytes(b, at):
             if blocks: return {"fs": fs, "type": 0x83, "size": blocks * (1024 << lg), "label": lab(sb[0x78:0x88])}
     return None
 
+SURGEON = "Disk surgeon" + (" (start this computer from the Unbrick stick first, as it can't repair drives from Windows)" if OS == "windows" else "")
+
 def mbr_empty(s0):
     return all(s0[446 + 16 * i + 4] == 0 for i in range(4))
 
@@ -1570,25 +1740,28 @@ def cmd_fixunreadable(args, flags):
         s0 = head[:ss]
         if probe_bytes(head, 0):
             say(f"  {disk.name} has no partition table, but its {probe_bytes(head, 0)['fs']} file system starts at the very beginning.")
-            say("  That layout is normal for some sticks, so there's nothing for this fix to do. If it still won't open, the file")
-            say("  system itself may be damaged: try Scan and Fix, or TestDisk on the stick.")
+            say("  That's normal for some sticks, so there's nothing for this fix to do. If it won't open, use Recover files to get your files off it.")
             return 0
         if b"EFI PART" in (head[512:520], head[4096:4104]) or r.read(ss, 4096)[:8] == b"EFI PART":
-            say(f"  {disk.name} uses the newer GPT layout. This fix is only for the older MBR kind. Disk surgeon or TestDisk on the stick can repair GPT.")
+            say(f"  {disk.name} uses the newer GPT layout, which this fix isn't for. Nothing was changed. Next: {SURGEON}, which can repair it.")
+            return 1
+        try: end = r.read(size // ss * ss - ss, ss)
+        except OSError: end = b""
+        if end[:8] == b"EFI PART":      # the start was wiped but its copy at the end survives: that one lists every partition, not just the first
+            say(f"  The start of {disk.name} is damaged, but the drive keeps a spare copy of its partition list. Nothing was changed. Next: {SURGEON}, which can restore it.")
             return 1
         sig = s0[510:512] == b"\x55\xaa"
         blank = not any(s0[:512])
         if sig and any(s0[446 + 16 * i + 4] == 0xEE for i in range(4)):
-            say(f"  {disk.name} uses the newer GPT layout. This fix is only for the older MBR kind. TestDisk on the stick can repair GPT.")
+            say(f"  {disk.name} uses the newer GPT layout, which this fix isn't for. Nothing was changed. Next: {SURGEON}, which can repair it.")
             return 1
         if sig and not mbr_empty(s0):
             n = sum(1 for i in range(4) if s0[446 + 16 * i + 4])
-            say(f"  The partition table has {n} entr{'y' if n == 1 else 'ies'}, so it isn't empty and this fix doesn't apply.")
-            say("  If the drive still won't open, try TestDisk (on the stick) or Scan and Fix.")
+            say(f"  The partition table has {n} entr{'y' if n == 1 else 'ies'}, so it isn't empty and this fix isn't for it. Nothing was changed.")
+            say("  If the drive won't open, use Recover files to get your files off it before trying anything else.")
             return 0
         if not sig and not blank:
-            say("  The first sector holds something that isn't a partition table. Unbrick won't overwrite what it doesn't understand.")
-            say("  TestDisk on the stick can look deeper.")
+            say("  The start of the drive holds something Unbrick doesn't recognise, so it won't write over it. It may be an encrypted drive. Nothing was changed.")
             return 1
         say("  " + ("The first sector is completely blank." if blank else "There's a partition table, but it's empty: no partitions listed.")
             + " That's why computers call the drive unreadable or empty.")
@@ -1604,8 +1777,7 @@ def cmd_fixunreadable(args, flags):
             f = probe_bytes(b, 0)
             if f: found_fs = dict(f, lba=lba); break
     if not found_fs:
-        say("  No file system found at the usual places, so there's nothing safe to point a partition at.")
-        say("  To get files back, use PhotoRec (on the stick): it copies files out without changing the drive.")
+        say("  Couldn't find where the files start, so nothing was changed. Next: Recover files, which copies files out without changing the drive.")
         return 1
     start = found_fs["lba"]
     count = (found_fs["size"] + ss - 1) // ss
@@ -1618,6 +1790,8 @@ def cmd_fixunreadable(args, flags):
         raise Stop("This drive is too big for an MBR partition table (over 2 TB). TestDisk on the stick can rebuild a GPT one instead.")
     lab = f" labelled '{found_fs['label']}'" if found_fs.get("label") else ""
     say(f"  Found a {found_fs['fs']} file system{lab} at sector {start}, {hsize(count * ss)}.")
+    if count * ss < size // 2:
+        warn(f"that is only {hsize(count * ss)} of a {hsize(size)} drive, so your files may be in another part. If they aren't there after the fix, use Recover files. Don't format it.")
     say(f"  The fix: add one partition entry pointing at it. Nothing else on the drive changes.")
     if MODE == "scan" or not ("--yes-fix-" + disk.name.lower() in flags or ask(f"Write that one entry to {disk.name}'s partition table?")):
         say(f"  Nothing was changed. (To do it without being asked, add --yes-fix-{disk.name.lower()})")
@@ -1635,7 +1809,7 @@ def cmd_fixunreadable(args, flags):
     except OSError:
         raise Stop("Couldn't save a backup of the first sector on the stick (is it full or write-protected?), so nothing was changed.")
     say(f"  saved: Reports/drive-backups/{bname}")
-    if OS != "windows": say(f"  to undo later:  sudo dd if=<that file> of={disk.node} bs={ss} count=1")
+    if OS != "windows": say(f"  to undo later:  sudo dd if=\"{os.path.join(bdir, bname)}\" of={disk.raw} bs={ss} count=1")
 
     new = bytearray(s0)
     if blank: new[510:512] = b"\x55\xaa"
@@ -1661,7 +1835,7 @@ def cmd_fixunreadable(args, flags):
         if not d2.parts: say("  The computer hasn't noticed yet. Unplug the drive and plug it back in.")
     except Stop:
         say("  Unplug the drive and plug it back in; it should open now.")
-    say("  If it opens, copy your files off first, then let the computer check it (Scan and Fix / chkdsk / First Aid).")
+    say("  Next: open the drive and copy your files off it before you use it for anything else.")
     return 0
 
 
@@ -1680,7 +1854,8 @@ def builtin_erase(disk):
     """The drive's own erase command, where there is a safe way to give it. Returns a description, or '' if none."""
     if OS != "linux": return ""
     if disk.bus == "nvme" and shutil.which("nvme"):
-        say("  This is an NVMe SSD: asking it to erase itself (NVMe format with user-data erase).")
+        if len(glob.glob("/sys/block/" + re.sub(r"n\d+$", "n*", disk.name))) > 1: return ""     # its erase could take the other drives on the same SSD too
+        say("  This is an NVMe SSD: asking it to erase itself. This can take a while, with nothing shown until it's done.")
         for cmd in (["nvme", "format", disk.node, "--ses=1", "--force"], ["nvme", "format", disk.node, "--ses=1"]):
             rc, out, err = run(cmd, 3600)
             if rc == 0: return "the SSD's own NVMe erase"
@@ -1698,17 +1873,17 @@ def builtin_erase(disk):
         if re.search(r"^\s*enabled\s*$", out, re.M):
             say("  The SSD already has a security password set, so its built-in erase can't be used safely. Overwriting instead.")
             return ""
-        import secrets
-        pw = "ub" + secrets.token_hex(6)   # throwaway, made up now, needed by the ATA erase command itself
+        pw = "unbrick"      # the erase command needs one. Fixed and shown, so a power cut can't leave the SSD locked with a word nobody knows
         enh = "supported: enhanced erase" in out
-        say("  This is a SATA SSD: asking it to erase itself (ATA Secure Erase).")
+        say("  This is a SATA SSD: asking it to erase itself. This can take minutes to hours, with nothing shown until it's done.")
+        say(f"  Don't switch off. If the power fails and the SSD then asks for a password, it is: {pw}")
         if run(["hdparm", "--user-master", "u", "--security-set-pass", pw, disk.node], 60)[0] != 0:
             say("  The SSD wouldn't start its built-in erase. Overwriting it instead."); return ""
         rc, _, _ = run(["hdparm", "--user-master", "u", "--security-erase-enhanced" if enh else "--security-erase", pw, disk.node], 6 * 3600)
         if rc == 0: return "the SSD's own ATA Secure Erase"
         if run(["hdparm", "--user-master", "u", "--security-disable", pw, disk.node], 60)[0] != 0:
-            warn(f"the SSD's built-in erase failed and it may now be locked with a temporary password: {pw}  "
-                 "Write it down; 'hdparm --security-disable' with it unlocks the drive.")
+            warn(f"the SSD's built-in erase failed and it may now be locked with the password: {pw}   "
+                 f"To unlock it: sudo hdparm --user-master u --security-disable {pw} {disk.node}")
         say("  The built-in erase failed. Overwriting it instead.")
         return ""
     return ""
@@ -1720,26 +1895,26 @@ def cmd_wipe(args, flags):
     need_erase_flag(disk, flags, "wipe")
     need_admin("Wiping a drive")
     step(1, 4, f"About to wipe {disk.name}")
-    say(f"  {disk.name}: {disk.desc()}")
+    say(f"  {disk.name}: {disk.about()}")
     for p in disk.parts: say(f"  will be erased for good: {p['name']} {p.get('fs') or ''} {('label ' + repr(p['label'])) if p.get('label') else ''}".rstrip())
     step(2, 4, "What 'wiped' really means")
-    say("  Flash drives (USB sticks, SD cards, SSDs) move data around inside to spread out wear, and keep spare areas you")
-    say("  can't reach from outside. Overwriting every visible sector removes everything a normal person or program could")
-    say("  get back, but some old copies may survive in those hidden spares. Only the drive's own built-in secure erase,")
-    say("  or having used full-disk encryption from the start, is truly complete. For very sensitive data, also destroy the drive.")
+    say("  Afterwards no one can get your files back with normal tools. USB sticks, SD cards and SSDs do keep hidden spare areas that can")
+    say("  hold scraps of old files, and only a lab could read those. For very sensitive files, destroy the drive as well.")
     countdown("the wipe")
-    release_disk(disk); WRITING.append(disk.name)
+    release_disk(disk)
     block = 4 * MB
     method = ""
     try:
         with RawDev(disk, write=True) as r:
             size = r.size // r.disk.sector * r.disk.sector
+            if size <= 0: raise Stop(f"{disk.name} reports no size, so it can't be wiped. It may be a card reader with no card in it.")
             nb = (size + block - 1) // block
             import random
             rnd = random.SystemRandom()
             idx = sorted(set([0, nb - 1] + [rnd.randrange(nb) for _ in range(min(nb, 62))]))
             step(3, 4, "Erasing")
             before = sample_hashes(r, size, block, idx) if disk.ssd else {}
+        begin_writing(disk)
         method = builtin_erase(disk)
         with RawDev(disk, write=True) as r:
             if method:
@@ -1753,25 +1928,25 @@ def cmd_wipe(args, flags):
                     say(f"  Done with {method}.")
             if not method:
                 want = {}
-                t0, last, off, errs = time.time(), 0.0, 0, 0
+                tell, off, errs, streak = Progress("overwritten", size), 0, 0, 0
                 while off < size:
                     n = min(block, size - off)
                     data = os.urandom(n)
                     i = off // block
                     if i in idx: want[i] = hashlib.sha256(data).digest()
-                    try: r.write(off, data)
-                    except OSError: errs += 1
-                    off += n
-                    now = time.time()
-                    if now - last > 20 or off >= size:
-                        last = now; rate = off / max(0.001, now - t0)
-                        say(f"  overwritten {100 * off // size}% ({hsize(off)} of {hsize(size)}) at {rate / 1e6:.0f} MB/s, about {hdur((size - off) / max(1, rate))} left")
+                    try: r.write(off, data); streak = 0
+                    except OSError as e:
+                        if off == 0 and e.errno in REFUSED: raise Stop(f"{disk.name} {NOWRITE}")
+                        errs += 1; streak += 1
+                        if streak in (1, 8, 64): blame_the_drive(disk, "the wipe", erased=True)
+                    off += n; tell.at(off)
                 r.sync()
                 step(4, 4, "Checking samples from across the drive")
                 got = sample_hashes(r, size, block, idx)
                 badv = [i for i in idx if got.get(i) != want.get(i)]
                 say(f"  checked {len(idx)} areas spread over the drive: {len(idx) - len(badv)} hold the new random data")
                 if errs or badv:
+                    blame_the_drive(disk, "the wipe", erased=True)
                     alert(f"{disk.name} didn't take the overwrite everywhere ({errs} write errors, {len(badv)} areas unchanged). "
                           "It's failing or fake: don't give it away with data on it. Physically destroy it instead.")
                     return 1
@@ -1781,7 +1956,8 @@ def cmd_wipe(args, flags):
                 say(f"  {len(idx)} sampled areas no longer hold their old contents.")
     finally:
         give_back_disk(disk)
-    say(f"  Finished: {disk.name} was wiped with {method}. It's blank now; format it if you want to use it again.")
+    say("")
+    say(f"  {disk.name} is wiped ({method}). It's blank now, so format it before using it again.")
     return 0
 
 
@@ -1807,9 +1983,13 @@ def main(argv):
         if not f.startswith(known): say(f"  (ignoring '{clean(f)[:30]}', which drivetools doesn't use)")
     if cmd != "list" and not pos:
         raise Stop(f"Say which drive, for example:  drivetools.py {cmd} sdb   ('drivetools.py list' shows the names).")
+    if cmd != "list": say(f"Looking at {clean(pos[0])[:40]}...")
     return COMMANDS[cmd](pos, flags)
 
 def entry():
+    def stopped(*a): raise KeyboardInterrupt      # the app's Stop button: end as tidily as Ctrl+C does
+    try: signal.signal(signal.SIGTERM, stopped)
+    except (ValueError, OSError): pass
     try:
         sys.stdout.reconfigure(errors="replace")
     except Exception:
@@ -1820,7 +2000,7 @@ def entry():
         say(str(e)); rc = 1
     except KeyboardInterrupt:
         say("")
-        if WRITING: say(f"Stopped part-way: {WRITING[0]} is only partly overwritten. Run the same command again to finish, or format it before use.")
+        if WRITING: say(f"Stopped part-way: {WRITING[0]} is only partly erased, so some old files may still be on it. Run this again to finish, or format it before use.")
         else: say("Stopped. No drive was erased.")
         rc = 130
     except BrokenPipeError:

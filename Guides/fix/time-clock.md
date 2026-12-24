@@ -22,4 +22,3 @@ tool: apps, network
 
 ## When to stop and get a pro
 - Repeated clock loss: replace the CMOS battery.
-- Always back up important files before bigger fixes.

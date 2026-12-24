@@ -38,7 +38,10 @@ find_stick() {   # the stick the computer started from; else any FAT/exFAT disk 
 }
 
 WRITABLE=no
+IN_MEMORY=no
 make_writable() {   # reports, quarantine and recovered files are saved on the stick
+  # "let me take the stick out": this is a copy in memory. It can be written to, but nothing saved there outlives the restart
+  case $(findmnt -no FSTYPE --target "$STICK") in tmpfs|ramfs|rootfs|overlay) IN_MEMORY=yes; return;; esac
   touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && { WRITABLE=yes; return; }
   mount -o remount,rw "$(findmnt -no TARGET --target "$STICK")" && mkdir -p "$STICK/Reports" && touch "$STICK/Reports/.w" && rm -f "$STICK/Reports/.w" && WRITABLE=yes
 }
@@ -59,6 +62,12 @@ sb_status() {
   local v
   v=$(od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')
   case $v in 1) echo on;; 0) echo off;; *) echo "not reported";; esac
+}
+
+reports_where() {
+  if [ "$WRITABLE" = yes ]; then echo "on the stick, in the Reports folder"
+  elif [ "$IN_MEMORY" = yes ]; then echo "in memory only: read them before you switch off"
+  else echo "in memory only (the stick is read-only)"; fi
 }
 
 ask() { printf '%s' "$1"; read -r -s -n 1 KEY; echo; }   # prompt on the screen (read -p would print it into the log)
@@ -101,6 +110,12 @@ wifi() {
 
 recover_files() {
   clear
+  if [ "$IN_MEMORY" = yes ]; then
+    echo
+    echo "  Unbrick is running from memory, so recovered files would be lost when the computer is switched off."
+    echo "  Restart with the stick plugged in and choose the first line of the start menu, then come back here."
+    pause; return
+  fi
   [ "$WRITABLE" = yes ] || { echo; echo "  The stick can't be written to, so recovered files have nowhere to go."; pause; return; }
   mkdir -p "$STICK/Recovered"
   cat <<'EOF'
@@ -132,7 +147,34 @@ EOF
   (cd "$STICK" 2>/dev/null || cd /; PS1='unbrick# ' bash --norc -i 2>&1)
 }
 
+can_undo() {   # did a big repair on a disk of THIS computer leave a way back? (the stick may hold other computers' too)
+  local f u _
+  for f in "$STICK"/Undo/offline-repair/*/*.e2undo /tmp/unbrick-undo/*/*.e2undo; do
+    [ -f "$f" ] || continue
+    u=""; read -r u _ < "${f%.e2undo}.txt"
+    [ -n "$u" ] && [ -n "$(blkid -o device -t UUID="$u")" ] && return 0
+  done
+  return 1
+}
+undo_repair() {
+  clear
+  cat <<'EOF2'
+
+  PUT THE DISK BACK AS IT WAS BEFORE THE REPAIR
+  Choose this if files are missing since the repair. It only works while nothing has used that disk since: if the
+  computer has started from it, nothing is changed. The faults that were repaired come back too, so afterwards copy
+  your files off the disk before anything else.
+
+EOF2
+  ask "  Press Y to put it back, any other key to go back. "
+  case $KEY in y|Y) echo; STICK="$STICK" bash "$STICK/ScanAndFix/offline-repair.sh" undo; pause;; esac
+}
+
 desktop_switch() {   # "Use this computer anyway": restart into the desktop layer on the stick
+  if [ "$IN_MEMORY" = yes ]; then
+    echo; echo "  Unbrick is running from memory. To use the desktop, restart with the stick plugged in and choose"
+    echo "  \"Use this computer anyway\" in the start menu."; pause; return
+  fi
   cat <<'EOF2'
 
   USE THIS COMPUTER ANYWAY
@@ -149,22 +191,27 @@ EOF2
 menu_plain() {   # used only if whiptail is missing
   clear
   printf '\n  UNBRICK\n\n%s\n\n' "$1"
-  printf '  1  Repair this computer\n  2  Check only (change nothing)\n  3  Connect to Wi-Fi\n  4  Read the last report\n'
+  printf '  1  Repair this computer\n  2  Check only (change nothing)\n'
+  [ -n "$2" ] && printf '  b  %s\n' "$2"
+  printf '  3  Connect to Wi-Fi\n  4  Read the last report\n'
   printf '  5  Recover deleted files\n  w  Windows Recover\n  d  Copy or Restore a Whole Disk\n  u  Use this computer anyway (simple desktop)\n  i  Install the desktop onto this computer or a memory card\n  m  Quick memory check\n  6  Command line (for experts)\n  7  Restart\n  8  Switch off\n\n'
   printf '  Type a number and press Enter: '; read -r CHOICE
 }
 
 main_menu() {
-  local info
+  local info undo rows
   while true; do
+    undo=""; can_undo && undo="Put the disk back as it was before the repair"
+    rows="24 78 13"; [ -n "$undo" ] && [ "$(stty size </dev/tty | cut -d' ' -f1)" -gt 25 ] && rows="25 78 14"   # (it scrolls on a small screen)
     info="  Internet: $(net_status)
   Secure Boot: $(sb_status)
-  Reports are saved $([ "$WRITABLE" = yes ] && echo "on the stick, in the Reports folder" || echo "in memory only (the stick is read-only)")"
+  Reports are saved $(reports_where)"
     CHOICE=""
     if command -v whiptail >/dev/null; then
-      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" 24 78 13 \
+      CHOICE=$(whiptail --title " Unbrick " --nocancel --menu "$info" $rows \
         1 "Repair this computer" \
         2 "Check only (change nothing)" \
+        ${undo:+b "$undo"} \
         3 "Connect to Wi-Fi" \
         4 "Read the last report" \
         5 "Recover deleted files" \
@@ -176,10 +223,11 @@ main_menu() {
         6 "Command line (for experts)" \
         7 "Restart" \
         8 "Switch off" 2>&1 >/dev/tty)
-    else menu_plain "$info"; fi
+    else menu_plain "$info" "$undo"; fi
     case $CHOICE in
       1) run_repair auto 0;;
       2) run_repair scan;;
+      b|B) [ -n "$undo" ] && undo_repair;;
       3) wifi;;
       4) show_report;;
       5) recover_files;;

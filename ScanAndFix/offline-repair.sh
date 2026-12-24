@@ -11,6 +11,7 @@
 #
 #   bash offline-repair.sh                 repair (safe fixes only)
 #   MODE=scan bash offline-repair.sh       check and report only, change nothing
+#   bash offline-repair.sh undo            put back what the last big disk repair changed (before that disk is used again)
 # Other settings: NOREBOOT=1 (stay in SystemRescue), FULLSCAN=1 (virus-scan all of Windows, slow),
 #   ALLOW_USB=1 (also repair USB disks), UNBRICK_DEVICES="/dev/x /dev/y" (only these; used by the tests),
 #   HANDSFREE=1 (set by the stick's autorun: start countdown, guard against repairing in a loop).
@@ -69,13 +70,15 @@ disks_of() {   # the whole disks (or loop files) a device sits on
 mark_stick() { local d; for d in $(disks_of "$1"); do STICK_DISKS="$STICK_DISKS$d "; done; }
 is_stick() { local d; for d in $(disks_of "$1"); do case "$STICK_DISKS" in *" $d "*) return 0;; esac; done; return 1; }
 is_usb() { local d; for d in $(disks_of "$1"); do [ "$(lsblk -dno TRAN "$d" 2>/dev/null | tr -d ' ')" = usb ] && return 0; done; return 1; }
-FAILING=" "
+FAILING=" "; HEALTHY=" "      # each disk is asked once
 disk_failing() {   # SMART says the disk is dying: then nothing is written to it
   local d
   command -v smartctl >/dev/null || return 1
   for d in $(disks_of "$1"); do
     case "$FAILING" in *" $d "*) return 0;; esac
+    case "$HEALTHY" in *" $d "*) continue;; esac
     if smartctl -H "$d" 2>/dev/null | grep -q -i -E 'result: *FAILED|FAILING_NOW'; then FAILING="$FAILING$d "; return 0; fi
+    HEALTHY="$HEALTHY$d "
   done
   return 1
 }
@@ -90,13 +93,37 @@ find_stick() {
   for d in $(blkid -o device -t LABEL=VTOYEFI) $(blkid -o device -t LABEL=Unbrick); do mark_stick "$d"; done
 }
 
+# ---------- undo the last big disk repair ----------
+undo_last() {
+  local d f s uuid pu dev hits seen="" bad=""
+  for d in $(ls -1d "$STICK/Undo/offline-repair"/*/ /tmp/unbrick-undo/*/ 2>/dev/null | tr ' ' '\001' | awk -F/ '{print $(NF-1) "/" $0}' | sort -r | cut -d/ -f2-); do
+    d=$(printf '%s' "$d" | tr '\001' ' ')
+    for f in "$d"*.e2undo; do
+      [ -f "$f" ] || continue
+      s=${f##*/}; s=${s%.e2undo}; uuid=""; pu=""; read -r uuid pu < "${f%.e2undo}.txt"
+      # the stick may have repaired several computers: only a disk that is here, and only when there is no doubt which one
+      hits=$(for dev in $(blkid -o device -t UUID="$uuid" 2>/dev/null); do [ -z "$pu" ] || [ "$(blkid -o value -s PARTUUID "$dev")" = "$pu" ] && echo "$dev"; done)
+      [ -n "$uuid" ] && [ -n "$hits" ] || continue
+      seen=yes
+      if [ "$(printf '%s\n' "$hits" | wc -l)" != 1 ]; then say "Two disks look the same ($(echo $hits)): one is a copy. Unplug the one that wasn't repaired and try again."; bad=yes; continue; fi
+      if findmnt -n -S "$hits" >/dev/null; then say "$hits is in use, so nothing was put back on it. Start the computer from the Unbrick stick and try again."; bad=yes; continue; fi
+      if logrun e2undo "$f" "$hits"; then mv "$f" "$f.undone"; say "$(date +%H:%M:%S) FIXED $hits is back as it was before the repair of $(basename "$d" | cut -c1-10)."
+      else say "$hits has been used since the repair, so the old state no longer fits it. Nothing was changed."; bad=yes; fi
+    done
+    [ -z "$seen" ] || break      # one repair at a time, the newest first
+  done
+  [ -n "$seen" ] || say "Nothing to undo on this computer."
+  [ -z "$bad" ]
+}
+if [ "${1:-}" = undo ]; then undo_last; exit; fi
+
 # ---------- start ----------
 clear 2>/dev/null
 setterm --blank 0 --powerdown 0 2>/dev/null
-cat <<'EOF'
+cat <<EOF
 
   ==============================================
-     UNBRICK  -  repairing this computer
+     UNBRICK  -  $([ "$MODE" = scan ] && echo checking || echo repairing) this computer
   ==============================================
 EOF
 
@@ -186,6 +213,36 @@ if [ -n "$SLEEP_LINUX" ]; then say "The Linux on this computer is asleep (hibern
 asleep() {   # $1 file system type: could this disk belong to a hibernated system?
   case $1 in ntfs) [ -n "$SLEEP_WIN" ];; vfat|exfat) [ -n "$SLEEP_WIN$SLEEP_LINUX" ];; *) [ -n "$SLEEP_LINUX" ];; esac
 }
+NOTOUCH=" "     # disks where a big repair cost many files: left exactly as they are now, so that it can still be undone
+big_repair() {   # $1 dev. The safe repair wasn't enough: this one can lose files, so what it overwrites is kept first.
+  local dev=$1 d u="" need rc out="$WORK/fsck.out" lost found
+  need=$(( $(blockdev --getsize64 "$dev" 2>/dev/null || stat -Lc %s "$dev" || echo 0) / 10485760 ))   # a tenth of the disk, between 50 MB and 1 GB
+  [ "$need" -lt 1024 ] || need=1024; [ "$need" -gt 50 ] || need=50
+  for d in "$STICK/Undo/offline-repair/$STAMP" "/tmp/unbrick-undo/$STAMP"; do
+    mkdir -p "$d" 2>/dev/null || continue
+    if [ "$(df -Pm "$d" | awk 'NR==2{print $4}')" -ge "$need" ] && : > "$d/${dev##*/}.txt"; then u="$d/${dev##*/}.e2undo"; break; fi
+    rmdir "$d" 2>/dev/null
+  done
+  if [ -z "$u" ]; then
+    say "$dev: needs a bigger repair, but there is no room on the stick to keep a way back, so it was not done. Free $need MB on the stick and run this again."
+    done_ "$dev: repair incomplete (free $need MB on the stick, then run this again)"; return; fi
+  echo "$(blkid -p -o value -s UUID "$dev") $(blkid -o value -s PARTUUID "$dev")" > "$d/${dev##*/}.txt"
+  e2fsck -f -y -z "$u" "$dev" > "$out" 2>&1; rc=$?
+  if [ $rc -ge 8 ]; then   # the way back ran out of room (or this e2fsck can't keep one). Half a repair is the worst of all: finish it
+    rm -f "$u" "${u%.e2undo}.txt"; rmdir "$d" 2>/dev/null; u=""; e2fsck -f -y "$dev" >> "$out" 2>&1; rc=$?; fi
+  cat "$out" >> "$LOG"
+  if [ $rc -ge 4 ]; then say "$dev: could not be fully repaired. Copy it with Rescuezilla or ddrescue before trying more."; done_ "$dev: repair incomplete"; return; fi
+  lost=$(grep -c "^Entry '.*Clear? yes" "$out"); found=$(grep -c 'Connect to /lost+found? yes' "$out")
+  if [ $((lost + found)) = 0 ]; then say "$dev: repaired"; done_ "Repaired the file system on $dev"
+  else
+    say "$dev: repaired, but $lost damaged files or folders could not be saved, and $found lost their names (they are in the lost+found folder on that disk)."
+    done_ "Repaired the file system on $dev ($lost files or folders could not be saved, $found are in lost+found)"
+  fi
+  [ -n "$u" ] || return
+  quiet "  What this repair overwrote is kept in ${u#$STICK/}. To put it back, before anything else uses this disk:  bash \"$SELF\" undo"
+  if [ $((lost + found)) -gt 200 ]; then NOTOUCH="$NOTOUCH$dev "
+    say "  That is a lot, so nothing more is changed on this disk now. Look at your files first."; fi
+}
 check_fs() {   # $1 dev, $2 type. Repairs only in automatic mode, only on healthy disks, never while mounted.
   local dev=$1 t=$2 rc can=yes tool=""
   case $t in ext2|ext3|ext4) tool=e2fsck;; xfs) tool=xfs_repair;; btrfs) tool=btrfs;; vfat) tool=fsck.fat;; esac
@@ -196,16 +253,15 @@ check_fs() {   # $1 dev, $2 type. Repairs only in automatic mode, only on health
     ext2|ext3|ext4)
       logrun e2fsck -f -n "$dev"; rc=$?
       [ $rc -eq 0 ] && { say "$dev: no errors"; return; }
-      [ $rc -ge 8 ] && { say "$dev: could not be checked here (it may be in use); left as it is"; done_ "$dev could not be checked"; return; }
+      # 8 alone: couldn't look. With 4 in it (12): so damaged that the check gave up half way, so it does need repairing
+      [ $rc -ge 8 ] && [ $((rc & 4)) = 0 ] && { say "$dev: could not be checked here (it may be in use); left as it is"; done_ "$dev could not be checked"; return; }
       # looking only: a computer that was just switched off has unfinished writes, which it completes by itself at the next start
       if [ $can = no ] && command -v dumpe2fs >/dev/null && dumpe2fs -h "$dev" 2>/dev/null | grep -q needs_recovery; then
         say "$dev: has errors, or was only switched off without shutting down (the check can't tell without repairing it)"; done_ "$dev was not shut down cleanly: it may need repairing"; return; fi
       if [ $can = no ]; then say "$dev: has errors (not repaired$([ "$MODE" = scan ] && echo ': check only'))"; done_ "$dev has file system errors"; return; fi
       say "$dev: has errors, repairing..."
       logrun e2fsck -f -p "$dev"; rc=$?
-      if [ $rc -ge 4 ]; then logrun e2fsck -f -y "$dev"; rc=$?; fi
-      if [ $rc -lt 4 ]; then say "$dev: repaired"; done_ "Repaired the file system on $dev"
-      else say "$dev: could not be fully repaired. Copy it with Rescuezilla or ddrescue before trying more."; done_ "$dev: repair incomplete"; fi;;
+      if [ $rc -lt 4 ]; then say "$dev: repaired"; done_ "Repaired the file system on $dev"; else big_repair "$dev"; fi;;
     xfs)
       logrun xfs_repair -n "$dev"; rc=$?
       [ $rc -eq 0 ] && { say "$dev: no errors"; return; }
@@ -361,6 +417,7 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
   local dev=$1 t=$2 sv=$3 rw=rw opts what mp fst fopts dev2 sub bad p f have=0 missing="" works=yes scanrep ver kv kernels need_initrd="" grubcfg unopened="" grc
   n=$((n+1)); T="$WORK/linux$n"; mkdir -p "$T"
   { [ "$MODE" = scan ] || disk_failing "$dev" || asleep "$t"; } && rw=ro
+  case "$NOTOUCH" in *" $dev "*) rw=ro;; esac
   opts=$rw${sv:+,subvol=$sv}
   if [ $rw = ro ]; then ro_mount "$dev" "$t" "$T" "$sv"; else mount -o "$opts" "$dev" "$T"; fi
   if [ $? != 0 ]; then say "$dev: could not be opened. Skipped."; done_ "$dev: Linux could not be opened"; return; fi
@@ -377,7 +434,7 @@ repair_linux() {   # $1 dev, $2 type, $3 btrfs subvolume
     is_stick "$dev2" && continue
     sub=$(printf '%s' "$fopts" | tr ',' '\n' | sed -n 's/^subvol=//p' | head -1)
     [ -d "$T$mp" ] || { [ $rw = rw ] && mkdir -p "$T$mp"; }
-    if [ $rw = ro ] || disk_failing "$dev2"; then ro_mount "$dev2" "$(fstype "$dev2")" "$T$mp" "$sub"; else mount -o "rw${sub:+,subvol=$sub}" "$dev2" "$T$mp"; fi \
+    if [ $rw = ro ] || disk_failing "$dev2" || case "$NOTOUCH" in *" $dev2 "*) true;; *) false;; esac; then ro_mount "$dev2" "$(fstype "$dev2")" "$T$mp" "$sub"; else mount -o "rw${sub:+,subvol=$sub}" "$dev2" "$T$mp"; fi \
       && quiet "  $mp opened from $dev2" || { say "  $mp ($dev2) could not be opened"; unopened="$unopened $mp"; }
   done
   # with /usr or /var not there, everything looks damaged and repairs would land in the wrong place
@@ -565,7 +622,14 @@ repair_windows() {   # $1 dev
   # ntfs-3g quietly falls back to read-only (for example on a hibernated Windows): go by what it really did
   case ",$(findmnt -n -o OPTIONS --target "$W" | head -1)," in *,ro,*) rw=ro;; esac
   say "Windows on $dev opened$([ $rw = ro ] && echo ' (look only)')"
-  [ -f "$W/Windows/WinSxS/pending.xml" ] && { say "  Windows was in the middle of installing updates."; done_ "Windows on $dev: unfinished updates (in Hiren's: dism /image:X:\\ /cleanup-image /revertpendingactions)"; }
+  [ -f "$W/Windows/WinSxS/pending.xml" ] && { say "  Windows was in the middle of installing an update."; done_ "Windows on $dev: an update is half installed (if Windows won't start, the report says how to take it back)"
+    cat >> "$REPORT" <<'EOF'
+    To take a half-installed update back (only Windows' own tools can do that safely):
+      1. Switch the computer on and hold the power button as the Windows logo appears. Do this 3 times to get the recovery screen.
+      2. Choose Troubleshoot > Advanced options > Uninstall Updates > Uninstall latest quality update.
+      3. If that fails, choose Command Prompt there and type:   dism /image:C:\ /cleanup-image /revertpendingactions
+EOF
+  }
 
   # viruses
   setup_clam
@@ -654,10 +718,29 @@ fi
 step "Summary"
 [ -z "$SUMMARY" ] && SUMMARY="
   - Nothing needed repairing"
+[ "$RDIR" = /tmp/unbrick-reports ] && WHERE="only in memory, until the restart: $REPORT" || WHERE="on the stick: Reports/$(basename "$REPORT")"
 printf '%s\n' "$SUMMARY" | sed '/^$/d' | tee -a "$REPORT"
-[ -n "$boot_problem" ] && say "Some start-up problems remain: see the report."
-say ""
-say "Report saved on the stick: Reports/$(basename "$REPORT")"
+next_step() {   # the one thing to do now, the most urgent first
+  local again="run this again and choose to repair"
+  case "$SUMMARY" in
+    *"A disk is failing"*) echo "Copy your files off the failing disk before anything else. Then replace it."; return;;
+    *"No internal disks found"*) echo "Check the disk's cable. If the disk still isn't found, it has probably failed."; return;; esac
+  [ -z "${NOTOUCH# }" ] || { echo "Look at your files on$NOTOUCH""first. If they are worse than before, put the old state back:  bash \"$SELF\" undo"; return; }
+  case "$SUMMARY" in
+    *"repair incomplete"*|*"copy your files off"*) echo "Copy your files off the disk that couldn't be repaired before you try anything more.";;
+    *"start-up file for "*" still broken"*|*"GRUB menu still broken"*|*"kernel missing"*|*"still damaged (needs internet)"*) echo "Linux may not start yet. Connect this computer to the internet and run this again.";;
+    *"Linux was hibernated"*) echo "Start Linux, shut it down fully, then run this again.";;
+    *"start-up files need rebuilding"*) echo "Rebuild Windows' start-up files. The steps are in the report.";;
+    *"Nothing needed repairing"*) echo "Take the stick out and start the computer normally.";;
+    *"file system errors"*|*"marked damaged"*|*"damaged packages:"*|*"start-up files broken"*) if [ "$MODE" = scan ]; then echo "Nothing was changed. To repair what was found, $again."; else echo "Take the stick out and start the computer. If it doesn't start, read the report."; fi;;
+    *"Fast Startup"*|*"half installed"*|*chkdsk*) echo "Take the stick out and start the computer. If it doesn't start, the report says what to do.";;
+    *BitLocker*) echo "Take the stick out and start the computer. If Windows doesn't start, you need its recovery key: aka.ms/myrecoverykey";;
+    *) echo "Take the stick out and start the computer normally.";;
+  esac
+}
+NEXT=$(next_step)
+say "Report saved $WHERE"
+say "What to do now: $NEXT"
 sync
 
 # next start: the computer's own disk, once, even with the stick still in (UEFI only; nothing permanent)
@@ -680,6 +763,7 @@ bootnext() {
 if [ "${HANDSFREE:-0}" = 1 ]; then echo "$(date +%s) $(machine_tag)" > "$MARK"; sync; fi
 # started by hand on a normal, running computer: never restart that (people have work open)
 [ "${HANDSFREE:-0}" = 1 ] || [ -d /run/archiso ] || [ -d /run/live ] || NOREBOOT=1
+[ -z "${NOTOUCH# }" ] || NOREBOOT=1      # starting the computer's own system would write to the disk that should be looked at first
 if [ "${NOREBOOT:-0}" = 1 ]; then echo; echo "  Finished. The computer was not restarted."; exit 0; fi
 cleanup
 if [ "$MODE" = auto ] && [ -n "$LINUX$WINDOWS" ] && bootnext; then echo "  Next start: this computer's own disk, even if the stick is still in."

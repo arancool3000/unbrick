@@ -26,4 +26,3 @@ tool: hwdetective, lifesupport
 
 ## When to stop and get a pro
 - It shuts down from heat even when idle.
-- Always back up important files before bigger fixes.

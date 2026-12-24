@@ -14,7 +14,8 @@ It checks, in order, and stops where something is wrong:
    "what to check first" and "can I keep driving"
 6. live sensors: the engine warming up (a stuck thermostat), fuel trims (air leaks, leaking injectors),
    the oxygen sensor, the air-flow sensor, and the misfire counters if the car shares them
-7. whether the car is ready for an MOT / emissions test
+7. whether the car's own self-tests have finished. US emissions inspections check this. A UK MOT doesn't, but it does
+   fail a car whose engine light is on
 
 **Check** only reads. **Fix** reads too, but tries every adapter speed and protocol by hand (for awkward
 older cars) and records a longer live-data sample. Neither changes anything on the car.
@@ -30,8 +31,8 @@ It saves the codes and the "freeze frame" (a snapshot of the moment the fault ha
 then asks you to type `CLEAR`. Know before you do it:
 
 - **It doesn't fix anything.** If the cause is still there the light comes back.
-- It **resets the readiness monitors**, so the car will fail an emissions test until it has been driven
-  normally for a few days. Clear codes after a repair, never just before an MOT.
+- It **resets the car's own self-tests**, so a US emissions inspection will turn it away until it has been driven
+  normally for a few days. Clear codes after a repair, not to hide a light.
 - "Permanent" codes stay until the car has proved the fault is gone. That's by design.
 - Most cars only accept it with the engine **off** and the ignition **on**.
 

@@ -76,11 +76,15 @@ def anon(s):
     return re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}", "IP", s)
 
 
+LOOKED = set()          # programs that answered: silence from a log nobody could open isn't "no errors"
+
+
 def run(cmd, t=20, data=None):
     try:
         kw = {"creationflags": 0x08000000} if OS == "Windows" else {}
         r = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            stdin=None if data is not None else subprocess.DEVNULL, timeout=t, **kw)
+        if r.returncode == 0: LOOKED.add(cmd[0])
         return r.stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
@@ -166,7 +170,10 @@ def collect_linux():
                 evs += [Ev("journal", l, prev) for l in lines]
     out = run(["dmesg", "--level=emerg,alert,crit,err", "--nopager"], 15) or ""
     if not out.strip():
-        out = "\n".join(l for l in run(["dmesg"], 15).splitlines() if re.search(r"error|fail|panic|oom|voltage|thermal|I/O", l, re.I))
+        # no errors at all, or an old dmesg that can't sort by seriousness: then go by the words
+        words = r"temperature above|under-?voltage|clock throttled|I/O error|remount\w* .*read-only" if "dmesg" in LOOKED else \
+            r"error|fail|panic|oom|voltage|thermal|I/O"
+        out = "\n".join(l for l in run(["dmesg"], 15).splitlines() if re.search(words, l, re.I) and not re.search(r"Kernel command line|Registered thermal", l, re.I))
     lines = [DMESG_PREFIX.sub("", l) for l in out.splitlines() if l.strip()]
     if lines:
         srcs.append("kernel messages")
@@ -300,6 +307,7 @@ PS_EVENTS = r"""
 $ErrorActionPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $since=(Get-Date).AddDays(-14)
+if (Get-WinEvent -LogName System -MaxEvents 1) { 'LOOKED' }
 $ev = @(Get-WinEvent -FilterHashtable @{LogName='System';Level=1,2;StartTime=$since} -MaxEvents 80)
 $ev += @(Get-WinEvent -FilterHashtable @{LogName='Application';Level=1,2;StartTime=$since} -MaxEvents 40)
 foreach ($e in $ev) { if (-not $e) { continue }
@@ -386,6 +394,7 @@ def collect_windows():
     enc = base64.b64encode(PS_EVENTS.encode("utf-16-le")).decode()
     out = run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc], 60)
     n = 0
+    if not out.startswith("LOOKED"): LOOKED.discard("powershell")
     for line in out.splitlines():
         p = line.split("\t")
         if len(p) >= 5 and p[0] == "EV":
@@ -406,6 +415,14 @@ def collect_windows():
         if k >= 12: break
     if k: srcs.append("crashed-program records")
     return evs, srcs
+
+
+def could_look():
+    """Could the logs that matter be opened at all?"""
+    if OS == "Darwin": return "log" in LOOKED or os.access("/Library/Logs/DiagnosticReports", os.R_OK)
+    if OS == "Windows": return "powershell" in LOOKED
+    return "dmesg" in LOOKED or ("journalctl" in LOOKED and os.geteuid() == 0) or \
+        any(os.access(f, os.R_OK) for f in ("/var/log/syslog", "/var/log/messages", "/var/log/kern.log"))
 
 
 def dump_text(d):
@@ -987,8 +1004,8 @@ def as_text(r):
     lines = ["What probably broke: " + r["what"],
              "How sure: " + r["confidence"],
              "What to do: " + ACTIONS[r["action"]],
-             "Unbrick action: " + r["action"],
-             "Worked out by: " + src + (" (%s)" % r["ai_skipped"] if r.get("ai_skipped") else "")]
+             "Worked out by: " + src + (" (%s)" % r["ai_skipped"] if r.get("ai_skipped") and
+                                        not re.search(r"isn't on this stick|switched off|nothing for the AI", r["ai_skipped"]) else "")]
     if r.get("note"): lines.append("Note: " + r["note"])
     if r.get("sources"): lines.append("Looked at: " + ", ".join(r["sources"]) + " (%d messages)" % r.get("messages", 0))
     if r.get("lines"):
@@ -1026,6 +1043,9 @@ def main(argv):
         if r_ev: evs += r_ev; srcs.append("the scan report")
     rows = compact(evs)
     rules = rules_explain(rows)
+    if not rows and not (a.log or a.dump) and not could_look():
+        rules = {"what": "This computer's logs couldn't be opened, so this can't say whether anything is wrong. Open Unbrick with admin rights and try again.",
+                 "confidence": "low", "action": "scan", "lines": []}
     ai, model_name, skipped, rejected = None, "", "", ""
     if a.no_ai:
         skipped = "offline AI switched off"

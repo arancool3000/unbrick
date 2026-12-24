@@ -23,4 +23,3 @@ tool: diskspace
 
 ## When to stop and get a pro
 - The disk is full and the Mac won't start: back up from Recovery first.
-- Always back up important files before bigger fixes.

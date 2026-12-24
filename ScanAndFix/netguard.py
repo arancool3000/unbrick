@@ -112,6 +112,7 @@ class Packages:
 
     def load(self):
         self.files, self.sums = set(), {}
+        stamp = self.changed()   # taken first: a change while we read means reading again
         for f in glob.glob("/var/lib/dpkg/info/*.list"):
             try:
                 with open(f, errors="replace") as fh:
@@ -129,17 +130,17 @@ class Packages:
                 pass
         self.rpm = shutil.which("rpm") if not self.files else None
         self.cache = {}
+        self.stamp = stamp
+
+    @staticmethod
+    def changed():
         try:
-            self.stamp = os.stat("/var/lib/dpkg/status").st_mtime
+            return os.stat("/var/lib/dpkg/status").st_mtime, os.stat("/var/lib/dpkg/info").st_mtime
         except OSError:
-            self.stamp = None
+            return None
 
     def refresh(self):   # something was installed or removed
-        try:
-            m = os.stat("/var/lib/dpkg/status").st_mtime
-        except OSError:
-            return
-        if m != self.stamp:
+        if self.changed() != self.stamp:
             self.load()
 
     @staticmethod
@@ -678,6 +679,9 @@ def look(s, pk, new, own):
         if exe.endswith(" (deleted)") and exe[:-10] in known | trust and os.path.isfile(exe[:-10]):
             continue          # a trusted program that updated itself
         why = pk.why_unknown(exe)
+        if why is not None:
+            pk.refresh()          # an update a moment ago explains a changed file: look at the new package list first
+            why = pk.why_unknown(exe)
         if why is None:
             continue
         dest = "%s:%d" % (ra, rp)

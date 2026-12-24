@@ -176,7 +176,7 @@ class LifeSupport(unittest.TestCase):
         self.assertEqual(r, 1); self.assertNotIn("FIXED", o); self.assertTrue(os.path.isfile(ls.LOG)); os.remove(ls.LOG)
     def test_hibernation_already_off_isnt_recorded(self):
         with mock.patch.object(ls, "MODE", "auto"), mock.patch.object(ls, "OS", "Windows"), mock.patch.object(ls, "ps", return_value="0"): o = out(ls.save_disk)[1]
-        self.assertIn("already off", o); self.assertEqual(ls.saved(), [])
+        self.assertIn("already off", o); self.assertFalse(os.path.exists(ls.LOG))      # an empty note would look like something to undo
     def test_managed_update_rules_left_alone(self):
         cmds = []
         def ps(s): cmds.append(s); return "WUServer" if "Property -join" in s else "22H2"

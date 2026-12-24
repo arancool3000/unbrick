@@ -236,7 +236,19 @@ _WIN_PS = (
     "-Name PortName -ErrorAction SilentlyContinue).PortName } }" % PRODUCT)
 
 
+def _windows_has_ports():
+    """False only when Windows itself lists no serial port at all, as on most PCs: PowerShell (seconds of work on an old
+    PC, at the start of every job) then has nothing to look for."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as k:
+            return winreg.QueryInfoKey(k)[1] > 0
+    except FileNotFoundError: return False
+    except Exception: return True
+
+
 def _windows_candidates():
+    if not _windows_has_ports(): return []
     out = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WIN_PS], WIN_PS_TIMEOUT)
     return [l.strip() for l in out.splitlines() if re.fullmatch(r"COM\d{1,3}", l.strip())]
 

@@ -11,7 +11,7 @@ MODE=scan only explains. MODE=auto copies photos out; the backup itself is never
 Encrypted backups need the owner's own backup password; Unbrick does not try to break it.
 Usage: phonebackups.py [undo] [--root DIR ...] [--out DIR]
 """
-import os, sys, re, glob, time, json, shutil, sqlite3, plistlib, platform, traceback, zipfile, pathlib
+import os, sys, re, glob, time, json, shutil, signal, sqlite3, plistlib, platform, traceback, zipfile, pathlib
 
 OS = platform.system(); MODE = (os.environ.get("MODE") or "scan").lower()
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,12 +33,29 @@ def human(n):
         if n < 1024 or u == "TB": return f"{n:.0f} {u}" if u == "bytes" else f"{n:.1f} {u}"
         n /= 1024.0
 def dirsize(p):
-    t = 0
-    for d, _, fs in os.walk(p):
-        for f in fs:
-            try: t += os.path.getsize(os.path.join(d, f))
-            except OSError: pass
+    """A backup is a few hundred folders with up to hundreds of thousands of files, so ask for each folder's sizes in one go."""
+    t = 0; todo = [p]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False): todo.append(e.path)
+                        else: t += e.stat(follow_symlinks=False).st_size
+                    except OSError: pass
+        except OSError: pass
     return t
+def home(): return os.environ.get("UNBRICK_HOME") or os.path.expanduser("~")     # as administrator "~" is not the person's own folder
+def give_back(p):
+    """Made as administrator: a new file belongs to whoever owns the folder it is in, or they couldn't change or delete it."""
+    try:
+        o = os.stat(os.path.dirname(p))
+        if os.geteuid() == 0 and o.st_uid: os.lchown(p, o.st_uid, o.st_gid)
+    except (OSError, AttributeError): pass
+def mkdirs(d):
+    if os.path.isdir(d): return
+    if os.path.dirname(d) != d: mkdirs(os.path.dirname(d))
+    os.mkdir(d); give_back(d)
 
 def home_dirs():
     if OS == "Windows":
@@ -46,7 +63,7 @@ def home_dirs():
     elif OS == "Darwin": base = "/Users"
     else: base = "/home"
     hs = [h for h in glob.glob(os.path.join(base, "*")) if os.path.isdir(h)]
-    me = os.path.expanduser("~")
+    me = home()
     return list(dict.fromkeys([me] + hs + (["/root"] if OS == "Linux" else [])))
 
 def ios_roots(homes):
@@ -98,7 +115,8 @@ def file_mtime(blob):
 
 def ios_media(d):
     """Camera-roll files: Manifest.db maps each hashed file name (fileID) to its real path on the phone."""
-    con = sqlite3.connect(pathlib.Path(os.path.abspath(os.path.join(d, "Manifest.db"))).as_uri() + "?mode=ro", uri=True)
+    db = os.path.abspath(os.path.join(d, "Manifest.db"))      # immutable: SQLite makes no files of its own inside the backup
+    con = sqlite3.connect(pathlib.Path(db).as_uri() + "?mode=ro" + ("" if os.path.exists(db + "-wal") else "&immutable=1"), uri=True)
     try:
         rows = con.execute("SELECT fileID, domain, relativePath, flags, file FROM Files WHERE flags=1 AND "
                            "(domain='CameraRollDomain' OR domain LIKE 'AppDomainGroup-group.com.apple.%' OR domain='MediaDomain')").fetchall()
@@ -151,8 +169,8 @@ def find_android(homes, extra):
     return out
 
 def default_out():
-    desk = os.path.join(os.path.expanduser("~"), "Desktop")
-    return os.path.join(desk if os.path.isdir(desk) else os.path.expanduser("~"), "Photos from phone backups")
+    desk = os.path.join(home(), "Desktop")
+    return os.path.join(desk if os.path.isdir(desk) else home(), "Photos from phone backups")
 
 def same(a, b):
     if os.path.getsize(a) != os.path.getsize(b): return False
@@ -162,24 +180,27 @@ def same(a, b):
             if p != q: return False
             if not p: return True
 
-def extract(b, files, out_root, done):
+def extract(b, files, out_root, done, size=0):
     """Copies files out; every copy is added to done (path -> [size, mtime]) for undo. Returns folder, copied, already there, failed."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", f"{b['name']} {b['date'][:10]}")
     dest = os.path.join(out_root, name)
-    n = skipped = failed = 0; last = time.time()
+    n = skipped = failed = moved = 0; last = t0 = time.time(); tell = t0 + 10; gap = 20
     for src, rel, mt in files:
+        if time.time() > tell:      # now and then, less and less often
+            left = max(0, size - moved) * (time.time() - t0) / max(1, moved) / 60
+            say(f"  copied {n + skipped:,} of {len(files):,}" + (f", about {left:.0f} minutes left" if 1.5 <= left < 600 else "")); tell = time.time() + gap; gap = min(gap * 1.5, 300)
         target = os.path.join(dest, rel.replace("Media/DCIM/", "").replace("/", os.sep))
         part = target + ".unbrick-part"
         try:
             base, ext = os.path.splitext(target); i = 2; there = False
             while os.path.exists(target):       # already copied, or another phone's photo (or half a copy) with the same name?
-                if same(src, target): there = True; break
+                if same(src, target): there = True; moved += os.path.getsize(src); break
                 target = f"{base} ({i}){ext}"; i += 1
             if there: skipped += 1; continue
-            os.makedirs(os.path.dirname(target), exist_ok=True); shutil.copyfile(src, part)
+            mkdirs(os.path.dirname(target)); shutil.copyfile(src, part)
             if not same(src, part): raise OSError("the copy differs")
             if mt: os.utime(part, (mt, mt))
-            os.rename(part, target); n += 1
+            give_back(part); os.rename(part, target); n += 1; moved += os.path.getsize(target)
             st = os.stat(target); done[target] = [st.st_size, st.st_mtime]
             if time.time() - last > 5: save_state(done, out_root); last = time.time()   # so a copy that is cut off can be undone
         except OSError as e:
@@ -207,6 +228,13 @@ def undo():
     if files is None:      # made by an older Unbrick, which only noted the folder
         files = {os.path.join(d, x): None for top in st.get("folders", []) for d, _, fs in os.walk(top) for x in fs}
     q = os.path.join(REPORTS, "quarantine", "phonebackups-" + time.strftime("%Y%m%d-%H%M%S"))
+    here = [f for f in files if os.path.isfile(f)]; size = sum(os.path.getsize(f) for f in here)
+    try:      # moving them to the stick needs room there; find out now, not half-way through thousands of photos
+        os.makedirs(REPORTS, exist_ok=True)
+        if here and os.stat(here[0]).st_dev != os.stat(REPORTS).st_dev and size > shutil.disk_usage(REPORTS).free:
+            say(f"Nothing was moved: the stick has no room for {human(size)} of photos. They are only copies, so if you don't want them, delete this folder yourself: {st.get('top') or os.path.dirname(here[0])}"); return 1
+    except OSError: pass
+    if size > 1e9: say(f"  Moving {len(here):,} photos/videos ({human(size)}); this can take a while.")
     top = st.get("top") or os.path.dirname(os.path.commonpath([os.path.dirname(f) for f in files])) if files else ""
     n = edited = 0; left = {}
     for f, was in files.items():
@@ -244,15 +272,16 @@ def main():
     ios = find_ios(roots + ios_roots(homes)); andr = find_android(homes, roots)
     if NOLOOK:
         say(f"  WARNING: could not look inside {len(NOLOOK)} backup folder(s), so this list may be missing backups: " + ", ".join(NOLOOK[:3]))
-        say("  On a Mac, give Terminal (or Unbrick) Full Disk Access in System Settings > Privacy & Security, then check again.")
+        if OS == "Darwin": say("  Give Unbrick (or Terminal) Full Disk Access in System Settings > Privacy & Security, then check again.")
     if not ios and not andr and NOLOOK: return 1
     if not ios and not andr:
         say("  No phone backups found on this computer. If the phone is still alive, make a backup first (Finder, iTunes, Apple Devices, or Smart Switch)."); return
     say(f"  Found {len(ios)} iPhone/iPad backup(s) and {len(andr)} Android backup/export(s).")
     say("\n[2/4] List  How it works: each backup carries a small label file saying which phone it is, when it was made and whether it is locked.")
-    infos = [ios_info(d) for d in ios]
-    for b in infos + andr:
-        extra = f", {b['model']} iOS {b['ios']}" if b.get("model") else ""
+    infos = []
+    for b in ios + andr:
+        if not isinstance(b, dict): b = ios_info(b); infos.append(b)      # one at a time: adding up a big backup takes a while
+        extra = f", iOS {b['ios']}" if b.get("ios") else ""
         say(f"  - {b['name']}{extra}: {b['kind']}, {b['date']}, {human(b['size'])}, {'LOCKED with a backup password' if b['encrypted'] else 'not encrypted'}")
         say(f"      {b['path']}")
     say("\n[3/4] Photos  How it works: an iPhone backup stores files under scrambled names; its index (Manifest.db) says which scrambled file is which photo.")
@@ -269,7 +298,8 @@ def main():
         except Exception as e:
             log(f"manifest {b['path']}: {traceback.format_exc()}"); say(f"  {b['name']}: the backup's index could not be read (it may be damaged or still being written)."); continue
         size = sum(os.path.getsize(f[0]) for f in files)
-        say(f"  {b['name']}: {len(files)} photos and videos ({human(size)}) can be copied out.")
+        if files: say(f"  {b['name']}: {len(files):,} photos and videos ({human(size)}) can be copied out.")
+        else: say(f"  {b['name']}: no photos in this backup. They may be kept in iCloud Photos instead: look at icloud.com/photos.")
         if MISSING.get(b["path"]): say(f"      WARNING: {MISSING[b['path']]} more are listed in the backup but their files are missing, so the backup is not complete.")
         if files: todo.append((b, files))
     for b in andr:
@@ -278,10 +308,15 @@ def main():
         elif b["kind"].startswith("Android"): say(f"  {b['name']}: adb backups hold app data, not the camera roll; restore with 'adb restore' on the phone.")
         else: say(f"  {b['name']}: Smart Switch backup; restore it with Samsung Smart Switch (official, samsung.com) to get the photos back.")
     say("\n[4/4] Copy out  How it works: each photo is copied (never moved) to a normal folder with its real name and its original date.")
-    if not todo: say("  Nothing to copy out."); return
-    if MODE != "auto": say("  Press Fix to copy them out. The backup itself is never changed."); return
+    if not todo:
+        say("  Nothing to copy out." + (" The locked backup needs its owner's password: put it back on an iPhone with " + ("Finder" if OS == "Darwin" else "iTunes or Apple Devices") + "." if any(b["encrypted"] for b in infos) else "")); return
     out = os.path.abspath(out or default_out()); done = {}; bad = 0
     need = sum(os.path.getsize(f[0]) for _, files in todo for f in files); there = 0
+    if MODE != "auto": say(f"  {sum(len(f) for _, f in todo):,} photos and videos ({human(need)}) can be copied out. Press Fix to put them in \"{out}\"."); return
+    try:      # photos copied out earlier stay on the list, so Undo covers them too
+        with open(STATE) as f: old = json.load(f)
+        if old.get("top") == out and isinstance(old.get("files"), dict): done = {f: w for f, w in old["files"].items() if os.path.isfile(f)}
+    except (OSError, ValueError, AttributeError): pass
     p = out
     while not os.path.isdir(p): p = os.path.dirname(p)
     for d, _, fs in os.walk(out):
@@ -289,15 +324,17 @@ def main():
     if need - there + 500e6 > shutil.disk_usage(p).free:      # never fill the computer's own disk to the brim
         say(f"  WARNING: not enough room for {human(need)} of photos in \"{out}\", so nothing was copied. Make room, or choose a bigger drive with --out."); return 1
     for b, files in todo:
-        dest, n, sk, failed = extract(b, files, out, done); bad += failed
+        dest, n, sk, failed = extract(b, files, out, done, sum(os.path.getsize(f[0]) for f in files)); bad += failed
         if n or not failed: say(f"  {time.strftime('%H:%M:%S')} FIXED copied {n} photos/videos from {b['name']} to \"{dest}\"" + (f" ({sk} already there, skipped)" if sk else ""))
         if failed: say(f"  WARNING: {failed} photos/videos from {b['name']} could NOT be copied (disk full, or a damaged backup). Names are in Reports/details/phonebackups.log.")
     if done and not save_state(done, out): say("  WARNING: the list for Undo could not be saved (is the stick full?). To undo, delete the copied folder yourself.")
-    elif done: say("  Undo moves the copied photos to Unbrick's quarantine; the backups stay as they were.")
+    elif done: say(("  Some photos could not be copied (see WARNING above); press Fix to try those again." if bad else f"  Done. Your photos are in \"{out}\".") + " Undo moves them to Unbrick's quarantine; the phone backups stay as they were.")
     return 1 if bad else 0
 
+def _stop(*_): raise KeyboardInterrupt      # Stop in the app: tidy up the photo being copied first
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _stop)
     try: sys.exit(main())
-    except KeyboardInterrupt: say("Stopped.")
+    except KeyboardInterrupt: say("Stopped. Photos copied so far are kept; press Fix to carry on, or Undo to move them away." if MODE == "auto" else "Stopped."); sys.exit(130)
     except Exception:
-        log(traceback.format_exc()); say("Something went wrong reading the backups. Details were saved in Reports/details/phonebackups.log.")
+        log(traceback.format_exc()); say("Something went wrong reading the backups. Details were saved in Reports/details/phonebackups.log."); sys.exit(1)

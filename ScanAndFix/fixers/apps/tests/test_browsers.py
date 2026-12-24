@@ -38,7 +38,7 @@ class Rules(unittest.TestCase):
         self.assertIsNone(B.search_problem("{google:baseURL}search?q={searchTerms}"))
         self.assertIsNone(B.search_problem("https://duckduckgo.com/?q={searchTerms}"))
         self.assertIsNone(B.search_problem("https://www.google.co.uk/search?q=x"))
-        self.assertIn("unknown", B.search_problem("http://search.hijack-sample.test/q?s=x"))
+        self.assertIn("doesn't know", B.search_problem("http://search.hijack-sample.test/q?s=x"))
         self.assertIn("tracking", B.search_problem("https://search.yahoo.com/yhs/search?hspart=abc&p=x"))
 
     def test_pages(self):
@@ -91,16 +91,17 @@ class Profiles(unittest.TestCase):
         rc, out, err = run("scan", "--home", self.home, "--managed", "no")
         self.assertEqual(err, "")
         self.assertEqual(rc, 2, out)
-        for s in ('Chrome (profile "Default"): search engine changed to a known hijacker (search.searchmarquis.test)',
-                  'Chrome (profile "Default"): home page changed',
+        for s in ('Chrome (profile "Default"): search engine changed to a known hijacker (search.searchmarquis.test), and 2 more problems',
                   'Chrome (profile "Profile 1"): its settings file is damaged',
-                  'extension "Super Search Tab": it changes the search engine to a known hijacker (feed.searchbaron.test)',
-                  'Firefox (profile "default-release"): a user.js file forces',
-                  'Firefox (profile "default-release"): home page changed',
-                  "its own proxy (127.0.0.1:3999) doesn't answer",
-                  'Firefox (profile "default-release"): search engine changed to a known hijacker (www.nationzoom.test)',
-                  'add-on "Fast Find"'):
+                  'Firefox (profile "default-release"): a user.js file forces'):
             self.assertIn(s, out)
+        self.assertEqual(out.count("FOUND"), 3)                  # one line a browser
+        issues = " | ".join(w for r, d, f in os.walk(self.home) for w, k in
+                            (B.check_chromium_profile("Chrome", r) if "Preferences" in f else B.check_firefox_profile(r, False) if "prefs.js" in f else []))
+        for s in ('extension "Super Search Tab": it changes the search engine to a known hijacker (feed.searchbaron.test)',
+                  "home page changed to a known hijacker (www.nationzoom.test)", "its own proxy (127.0.0.1:3999) doesn't answer",
+                  "search engine changed to a known hijacker (www.nationzoom.test)", 'add-on "Fast Find"'):
+            self.assertIn(s, issues)
         self.assertNotIn("Edge", out)
         self.assertNotIn('"clean"', out)
         after = sorted(os.path.relpath(os.path.join(r, f), self.home) for r, d, fs in os.walk(self.home) for f in fs)

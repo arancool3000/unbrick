@@ -38,9 +38,10 @@ def say(msg=""):
 
 def ts(): return time.strftime("%H:%M:%S")
 def step(title): say(""); say(f"[gadgets] {title}")
-def found(msg): say(f"FOUND: {msg}")                      # a live problem (the app counts these)
-def fixed(msg): say(f"{ts()} FIXED {msg}")
-def warn(msg): say(f"{ts()} WARNING {msg}")
+TALLY = {"found": [], "fixed": [], "warn": [], "unchecked": []}      # for the one closing line
+def found(msg): TALLY["found"].append(msg); say(f"FOUND: {msg}")     # a live problem (the app counts these)
+def fixed(msg): TALLY["fixed"].append(msg); say(f"{ts()} FIXED {msg}")
+def warn(msg): TALLY["warn"].append(msg); say(f"{ts()} WARNING {msg}")
 def note(msg): say(f"  {msg}")
 def tip(msg): say(f"  TIP: {msg}")
 
@@ -156,7 +157,9 @@ def free_space(path):
     except OSError: return None
 
 def user_home():
-    """The real person's home folder, even when running as root through sudo."""
+    """The real person's home folder, even when running as root through sudo or the app's administrator prompt."""
+    h = os.environ.get("UNBRICK_HOME")
+    if h and os.path.isdir(h): return h
     u = os.environ.get("SUDO_USER")
     if u and OS != "windows":
         try:
@@ -170,11 +173,13 @@ def chown_like_user(path):
     """Files made for the person while running as root should belong to them."""
     if OS == "windows" or os.geteuid() != 0: return
     try:
-        uid, gid = int(os.environ.get("SUDO_UID", "-1")), int(os.environ.get("SUDO_GID", "-1"))
-        if uid >= 0:
+        st = os.stat(user_home())
+        uid, gid = int(os.environ.get("SUDO_UID") or st.st_uid), int(os.environ.get("SUDO_GID") or st.st_gid)
+        if uid > 0:
             for r, ds, fs in os.walk(path):
                 for n in ds + fs: os.lchown(os.path.join(r, n), uid, gid)
-            os.lchown(path, uid, gid)
+            path, top = os.path.realpath(path), os.path.realpath(user_home())
+            while path.startswith(top + os.sep): os.lchown(path, uid, gid); path = os.path.dirname(path)     # and the folders made on the way there
     except OSError:
         pass
 
@@ -576,9 +581,12 @@ class Card:
 
 
 def _is_stick(path):
+    """The Unbrick stick, in any of its layouts: its files can sit in a folder such as "System files"."""
     try:
-        return bool(path) and (os.path.realpath(path) == os.path.realpath(STICK) or
-                               os.path.isfile(os.path.join(path, "ScanAndFix", "gui.py")))
+        if not path: return False
+        r, me = os.path.realpath(path), os.path.realpath(STICK)
+        if r == me or (os.path.ismount(r) and me.startswith(r.rstrip(os.sep) + os.sep)): return True
+        return any(os.path.isfile(os.path.join(path, *d, "ScanAndFix", "gui.py")) for d in ((), ("System files",), ("Unbrick-USB",)))
     except OSError:
         return False
 
@@ -821,6 +829,7 @@ def _fsck_cmd(card, repair, undo_file=None):
 def check_fs(card):
     """('clean'|'problems'|'unknown', [plain issues]) without changing anything."""
     if card.image and not card.is_fat(): return "unknown", []
+    if not card.raw_path: return "unknown", ["this is a folder, not a whole card"]
     # without the rights to read the card a checker only prints 'denied', which must not be reported as damage
     if not card.image and not is_admin() and (OS == "windows" or not (card.raw_path and os.access(card.raw_path, os.R_OK))):
         return "unknown", ["checking the card needs administrator rights; run Unbrick as administrator"]

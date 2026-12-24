@@ -24,6 +24,9 @@ def find_stick():
 STICK = find_stick()
 
 
+REST = "The rest is not in this file, so copy or download it again if you can."
+
+
 class Outcome(object):
     """What a repair achieved.
 
@@ -51,6 +54,32 @@ class Plain(Exception):
 
 class NeedsTool(Plain):
     """This file can't be checked here because a helper program is missing (not a failure of the file)."""
+
+
+class Fine(Plain):
+    """Raised by a check: nothing to repair, but one sentence is worth saying."""
+
+
+def home():
+    """The person's own folder. With administrator rights "~" is the administrator's, so the app says whose it is."""
+    return os.environ.get("UNBRICK_HOME") or os.path.expanduser("~")
+
+
+def give_back(path, like):
+    """A new file made with administrator rights belongs to the owner of the file it was made from, and the copy of a
+    private file stays private."""
+    if SYSTEM == "Windows":
+        return
+    try:
+        st = os.stat(like); private = not st.st_mode & 0o077
+        root = os.geteuid() == 0
+        for p in [path] + [os.path.join(r, n) for r, ds, fs in os.walk(path) for n in ds + fs]:
+            if root:
+                os.lchown(p, st.st_uid, st.st_gid)
+        if private and not os.path.islink(path):
+            os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+    except OSError:
+        pass
 
 
 def cloud_only(path):
@@ -99,16 +128,16 @@ def plain_error(e):
     if isinstance(e, MemoryError):
         return "the file is too big to repair with this computer's memory"
     if isinstance(e, PermissionError):
-        return "no permission to read or write here (run Unbrick as administrator, or save the result on the stick with --out)"
+        return "this computer didn't allow reading or writing here"
     if isinstance(e, FileNotFoundError):
         return "the file disappeared while it was being repaired"
     if isinstance(e, OSError):
         if e.errno == errno.ENOSPC:
-            return "the disk is full: free some space, or save the result on the stick with --out"
+            return "the disk is full: free some space, then try again"
         if e.errno in (errno.EIO,):
             return "the disk could not read part of the file (the drive itself may be failing: copy what you can first)"
         if e.errno == errno.EROFS:
-            return "this disk is read-only: save the result somewhere else with --out"
+            return "this disk is read-only: copy the file to another drive, then try again"
         return "the computer could not read or write the file"
     return "something unexpected went wrong with this file (it was left untouched)"
 

@@ -12,7 +12,9 @@ tool: apps, reinstall
 - Restart Windows Explorer from Task Manager.
 
 ## Fixes (safest first)
-1. Run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow.
+Copy anything you can't lose to another drive before the bigger steps.
+
+1. Right-click Start > Terminal (Admin). Run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow.
 2. Install updates: Settings > Windows Update.
 3. Create a new user to test.
 
@@ -22,4 +24,3 @@ tool: apps, reinstall
 
 ## When to stop and get a pro
 - Still broken after a repair install.
-- Always back up important files before bigger fixes.

@@ -6,7 +6,7 @@ Run **More tools > Consoles and TVs** (or `MODE=scan python3 ScanAndFix/consoles
 |---|---|---|---|
 | PlayStation 5 | PS5UPDATE.PUP (playstation.com) | FAT32 or exFAT, MBR | `PS5/UPDATE/PS5UPDATE.PUP` |
 | PlayStation 4 | PS4UPDATE.PUP | FAT32 or exFAT, MBR | `PS4/UPDATE/PS4UPDATE.PUP` |
-| Xbox One / Series | OSU1.zip (support.xbox.com) | NTFS, 6 GB+ | `$SystemUpdate/` at the top |
+| Xbox One / Series | OSU1.zip (support.xbox.com) | NTFS, 8 GB+ | `$SystemUpdate/` at the top |
 | Samsung TV | T-xxxx zip (samsung.com) | FAT32 | `T-xxxx/` folder at the top |
 | LG TV | .epk in a zip (lg.com) | FAT32 | `LG_DTV/` |
 | Sony Android/Google TV | file from sony.com | FAT32 | top of the stick |

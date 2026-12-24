@@ -45,7 +45,9 @@ ASKED = re.compile(r"^(.*?)\s*->\s*(yes \(automatic\)|yes|no|skipped \(scan only
                    r"left for you to decide.*|not done automatically.*)\s*$")
 STILL = re.compile(r"changed file|missing file|could not unlock|repair incomplete|unpacked but not yet configured|"
                    r"could not restart|still differ|still failing|^locked: ", re.I)
-COULDNT = re.compile(r"could not finish|couldn't finish|was skipped|^skipped\b|no virus scanner|needs python3", re.I)
+COULDNT = re.compile(r"could not finish|couldn't finish|was skipped|^skipped\b|no virus scanner|needs python3|^not checked\b|were not checked|"
+                     r"can't be checked now|is not on the stick|so it was not used|did not give its results", re.I)
+CLEAR = re.compile(r"^(?:ClamAV: |Defender: )?nothing found\b", re.I)
 UNDO_CMD = re.compile(r"(?:to undo(?: later)?(?: run)?|To undo)\s*:\s*(.+?)\)?\s*$")
 OFF = re.compile(r"FIXED:? switched (\S+) off .*rename it back to undo")
 BACKUPS = re.compile(r"^Copies of every system file that was changed: (.+?)(?: \(and (.+?) on this computer\))?\s*$")
@@ -83,7 +85,8 @@ def parse(text):
         if m and not s.startswith("[[") and len(s) < 120:
             if cur.title != "Before the checks" or any(k not in ("info", "detail") for k, _ in cur.items):
                 rep["checks"].append(cur)
-            cur = Check(m.group(4), m.group(1) or m.group(3) or "")
+            named = m.group(3) and m.group(4).startswith("(")               # "[Scam check] (remote control, ...)"
+            cur = Check(m.group(3) if named else m.group(4), m.group(1) or m.group(3) or "")
             continue
         m = BACKUPS.match(s)
         if m:
@@ -124,10 +127,12 @@ def classify(line):
         q, a = m.group(1), m.group(2)
         if a.startswith("yes"): return ("done", "%s Done%s." % (q.rstrip("?").rstrip() + "?", " automatically" if "auto" in a else ""))
         if a == "no": return ("declined", "%s You said no." % q)
-        if a.startswith("skipped (scan only"): return ("skipped", "%s Not done (check only)." % q)
+        # a check only offers a repair when it found something to repair, or a tidy-up it calls safe
+        if a.startswith("skipped (scan only"): return ("declined" if "(safe" in q else "needs", "%s Not done (check only)." % q)
         return ("needs", "%s Left for you to decide." % q)
     if STILL.search(s): return ("amber", s)
     if COULDNT.search(s): return ("skipped", s)
+    if CLEAR.search(s): return ("ok", s)
     if indent >= 4: return ("detail", s)
     return ("info", s)
 
@@ -383,6 +388,17 @@ def more(xs, n):
     return '<li class="info">and %d more (in the full text report below)</li>' % (len(xs) - n) if len(xs) > n else ""
 
 
+def by_check(needs, each=3, most=60):
+    """What needs the person, worst first: a few lines from each check, so one long list can't hide the rest."""
+    out, seen, total = [], {}, {}
+    for w, _, _ in needs: total[w] = total.get(w, 0) + 1
+    for w, k, t in needs:
+        seen[w] = seen.get(w, 0) + 1
+        if k == "red" or seen[w] <= each: out.append(li(k, t, w))
+        if seen[w] == total[w] > each and k != "red": out.append('<li class="info">and %d more under "%s" below</li>' % (total[w] - each, E(w)))
+    return "".join(out[:most]) + more(out, most)
+
+
 def backup_cmds(folder):
     """Restore commands for the copies the Linux/Mac scan keeps (<folder>/etc__sudoers -> /etc/sudoers)."""
     out = []
@@ -436,6 +452,8 @@ def page(rep, text, share=False, explain=None, local_undo=None):
     if not checks: verdict = "This report has no finished checks in it, so it can't say whether the computer is fine. Run Check only again."
     elif unfinished: verdict = ("This scan stopped before the end, so some checks never ran. " + ("Some problems need your attention." if worst == "red" else "Run it again to be sure."))
     elif counts["grey"]: verdict += " %d check%s couldn't be done." % (counts["grey"], "" if counts["grey"] == 1 else "s")
+    if any(k == "needs" and t.endswith("Not done (check only).") for _, k, t in needs):
+        verdict += " Next: run Repair, which keeps a copy of every system file it changes."
     mode = {"auto": "Repair (automatic)", "scan": "Check only (nothing changed)", "ask": "Asked before each fix"}.get(rep["mode"], "")
     title = "Scan & Fix report" + (" (for sharing)" if share else "")
     when = rep["date"] or ""
@@ -469,7 +487,7 @@ def page(rep, text, share=False, explain=None, local_undo=None):
         h.append('<p class="muted">From the computer\'s own error logs, worked out by %s. Nothing was sent anywhere.</p></div>' % E(src))
     h.append("<h2>What needs you</h2>")
     if needs:
-        h.append('<div class="card"><ul class="items">%s</ul></div>' % "".join(li(k, t, w) for w, k, t in needs[:60]) + more(needs, 60))
+        h.append('<div class="card"><ul class="items">%s</ul></div>' % by_check(needs))
     else:
         h.append('<div class="card">Nothing. %s</div>' % badge("green", "All good"))
     h.append("<h2>What was fixed</h2>")

@@ -7,7 +7,7 @@ MODE=scan (Check) only reports; MODE=auto (Fix) installs with pnputil. Windows o
 Testing: NETDRIVERS_FAKE=<devices.json> uses a fake device list and never installs anything.
 (drivers.py covers every missing driver; this is the focused "get online first" rescue with its own indexed pack.)"""
 import os, re, json, glob, subprocess, time
-from doctorkit import OS, STICK, say, ok, how, problem, fixed, run, ps, wants_fix, header, summary
+from doctorkit import OS, STICK, say, ok, how, problem, fixed, run, ps, wants_fix, header
 
 PACK = os.environ.get("NETDRIVERS_PACK") or os.path.join(STICK, "Tools", "netdrivers")
 FAKE = os.environ.get("NETDRIVERS_FAKE")
@@ -44,13 +44,17 @@ def unpack_cabs():
     for cab in glob.glob(os.path.join(PACK, "**", "*.cab"), recursive=True):
         d = os.path.dirname(cab)
         if not glob.glob(os.path.join(d, "*.inf")) and OS == "Windows":
+            say(f"  Unpacking {os.path.basename(d)[:60]} on the stick (once; it can take a few minutes)...")
             run(["expand", "-F:*", cab, d], 300)
     if FAKE: return
     # re-index anything unpacked or copied in by hand
     try:
         import importlib.util
         s = importlib.util.spec_from_file_location("ndf", os.path.join(os.path.dirname(os.path.abspath(__file__)), "netdrivers-fetch.py"))
-        m = importlib.util.module_from_spec(s); s.loader.exec_module(m); m.build_index(PACK)
+        m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+        try: known = json.load(open(os.path.join(PACK, "index.json"))).get("infs")
+        except (OSError, ValueError, AttributeError): known = None
+        if os.path.isdir(PACK) and known != m.infs_in(PACK): say("  Reading the driver pack on the stick (only after it changes)..."); m.build_index(PACK)
     except Exception: pass
 
 def match(dev, idx):
@@ -92,6 +96,9 @@ def tethering():
     say("      installs with iTunes; if it doesn't appear, use an Android phone or a USB Ethernet adapter instead.)")
     say("  Once online, run 'Missing drivers' (it asks Windows Update for the rest).")
 
+PLANB = "Next: share your phone's internet over its USB cable (steps above)."
+def end(s, rc=0): say(""); say("Result: " + s); return rc
+
 def main():
     header("network driver rescue")
     if OS != "Windows" and not FAKE:
@@ -102,47 +109,51 @@ def main():
     if not idx: say(f"  The driver pack isn't on this stick yet ({PACK}). Prepare it on any computer with: python3 netdrivers-fetch.py")
     found = devices()
     if found is None:
-        say("  Couldn't ask Windows which network chips this PC has (it needs Windows 8.1 or later), so nothing was checked."); tethering(); return 1
+        say("  Couldn't ask Windows which network chips this PC has (it needs Windows 10 or 11), so nothing was checked."); tethering(); return end("nothing could be checked. " + PLANB, 1)
     devs = [d for d in found if is_net(d, idx)]
-    if not devs and online(): say("  This PC is online, so its network driver works. Nothing to do here."); summary(); return 0
+    if not devs and online(): return end("this PC is online, so its network driver works. Nothing to do here.")
     if not devs:
         problem("Windows can't see any network chip at all", "If the PC has Wi-Fi, check it isn't switched off in the BIOS or with a key (F-key with an aerial). Otherwise use phone USB tethering below.")
-        tethering(); summary(); return 1
+        tethering(); return end("Windows can't see any network chip. " + PLANB, 1)
     off = [d for d in devs if d.get("code") == 22]; broken = [d for d in devs if d.get("code") and d not in off]
     for d in off: say(f"  Your {' ('.join(describe(d))}) is switched off in Device Manager. If you want it, right-click it there and choose Enable device.")
     for d in devs:
         if d.get("code"): continue
         kind, nm = describe(d); ok(f"Your {kind} is {nm}, and it has a working driver.")
     if not broken:
-        say("  Network drivers are fine." + ("" if online() else " If there is still no internet, use 'Internet doctor' (router, Wi-Fi password, DNS)."))
-        summary(); return 0
-    nothing = []; left = 0
+        return end("the network drivers are fine." + ("" if online() else " If websites still don't load, run 'Internet doctor' next."))
+    nothing = []; left = 0; done = 0
     for d in broken:
         e = match(d, idx); kind, nm = describe(d, e)
         why = "has no driver" if d.get("code") == 28 else f"has a driver problem (code {d.get('code')})"
         if not e:
-            problem(f"Your {kind} ({nm}) {why}, and no driver for it is on the stick", "See plan B below.")
+            problem(f"Your {kind} ({nm}) {why}, and no driver for it is on the stick", "see below.")
             nothing.append(d); continue
         inf = os.path.join(PACK, e["inf"].replace("/", os.sep))
-        problem(f"Your {kind} is {nm}; it {why}", f"Press Fix to install {e['name']} (version {e.get('ver') or '?'}) from the stick.")
+        problem(f"Your {kind} is {nm}; it {why}", f"{'installing' if wants_fix() else 'press Fix to install'} {e['name']} (version {e.get('ver') or '?'}) from the stick.")
         if not wants_fix(): continue
         if FAKE: say(f"  (test) would run: pnputil /add-driver \"{inf}\" /install"); continue
         try: r = subprocess.run(["pnputil", "/add-driver", inf, "/install"], capture_output=True, text=True, timeout=300, errors="replace"); rc, out = r.returncode, r.stdout
         except Exception as x: rc, out = -1, str(x)
         if rc in (0, 3010):
-            time.sleep(8)
-            now = next((x for x in devices() or [] if x.get("id") == d.get("id")), {})
+            for _ in range(4):   # Windows needs a few seconds to start it
+                time.sleep(2); now = next((x for x in devices() or [] if x.get("id") == d.get("id")), {})
+                if now and not now.get("code"): break
             if now and not now.get("code"):
-                fixed(f"Installed driver {e['name']} {e.get('ver','')}. Your {kind} now works." + (" You're online." if online() else " Connect to your network now."))
+                done += 1; fixed(f"Installed driver {e['name']} {e.get('ver','')}. Your {kind} now works." + (" You're online." if online() else " Connect to your network now."))
             else: left += 1; say(f"  Installed {e['name']}, but Windows hasn't started it yet. Restart the PC and check again.")
         elif rc == 259:   # nothing on this PC took it
             say(f"  This driver doesn't fit your exact chip, or Windows already has a newer one, so nothing changed."); nothing.append(d)
         else:
             say(f"  Windows refused this driver: {(out or '').strip()[-300:]}"); nothing.append(d)
-    if nothing or not idx:
+    if not wants_fix() and len(nothing) < len(broken): return end("the right driver is on this stick. Press Fix to install it.", 1)
+    if nothing:
+        if online(): return end("this PC is online another way, so run 'Missing drivers' next: it asks Windows Update for the rest.", 1)
         tethering()
-        if not idx or nothing: say("  Or on another computer, download the driver from the PC maker's support page (search the model and 'drivers'), copy the folder to the stick's Tools\\netdrivers, and press Fix again.")
-    summary(); return 1 if nothing or left or broken and not wants_fix() else 0
+        say("  Or on another computer, download the driver from the PC maker's support page (search the model and 'drivers'), copy the folder to the stick's Tools\\netdrivers, and press Fix again.")
+        return end("no driver on this stick works for " + ", ".join(describe(d)[1] for d in nothing)[:120] + ". " + PLANB, 1)
+    if left: return end("the driver is installed, but not running yet. Restart the PC, then check again.", 1)
+    return end("the network driver is installed and working. Join your Wi-Fi or plug in the cable now." if done else "(test) nothing was installed.")
 
 if __name__ == "__main__":
     raise SystemExit(main())

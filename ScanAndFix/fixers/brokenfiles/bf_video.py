@@ -11,10 +11,11 @@ Two kinds of damage:
 """
 import os, re, struct
 
-from bf_common import Outcome, Plain, Data, copy_range, duration, find_tool, human, pct, run, write_atomic
+from bf_common import REST, Outcome, Plain, Data, copy_range, duration, find_tool, run, write_atomic
 
 CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"dinf", b"udta", b"mvex"}
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".lrv", ".3gp", ".mts")
+SOUND_EXT = (".m4a", ".m4b", ".m4r")
 
 
 def top_boxes(mm, size):
@@ -284,12 +285,28 @@ def analyse(path):
     return info
 
 
+def is_sound(path):
+    """A voice memo or song (.m4a) is stored just like a video, without the picture."""
+    with open(path, "rb") as f:
+        h = f.read(12)
+    return h[4:8] == b"ftyp" and h[8:11] in (b"M4A", b"M4B") or os.path.splitext(path)[1].lower() in SOUND_EXT
+
+
+CUT = "the end of it is missing (the copy, download or recording stopped early)"
+
+
+def in_pieces(info):
+    return any(t[0] == b"moof" for t in info["tops"])
+
+
 def check(path):
     info = analyse(path)
     if info["moov"] is None:
         if info["mdat"] is not None:
-            return ["the video's index is missing (the recording stopped suddenly, e.g. the battery ran out)"]
-        return ["the video's structure is unreadable"]
+            return ["its index is missing, because the recording or copy stopped before it was finished"]
+        return ["there is no picture or sound data to be found in it"]
+    if in_pieces(info) and info["tops"][-1][0] in (b"moof", b"mdat") and not info["tops"][-1][4]:
+        return [CUT]           # screen recorders and streaming sites save a video as a row of short pieces
     try:
         for t, trak in boxes(body(info["moov"])):
             if t != b"trak":
@@ -300,13 +317,24 @@ def check(path):
             if b"stsz" not in dict(boxes(body(stbl))):
                 continue
             if last_byte(stbl) > info["size"]:
-                return ["the video was cut off: the end of it is missing from the file"]
+                return [CUT]
     except (struct.error, KeyError, IndexError, Plain):
-        return ["the video's index is damaged"]
+        return ["its index is damaged"]
     return []
 
 
 # ---------------------------------------------------------------- finding a reference video
+
+def _picture_track(moov):
+    return next((b for t, b in boxes(body(moov)) if t == b"trak" and handler(b) == b"vide"), None)
+
+
+def _has_timing(path):
+    """Only a video whose index says how long each frame lasts can lend it (one saved in pieces doesn't)."""
+    trak = _picture_track(analyse(path)["moov"])
+    stts = trak and find(boxes(body(trak)), b"mdia", b"minf", b"stbl", b"stts")
+    return bool(stts) and struct.unpack(">I", body(stts)[4:8])[0] > 0
+
 
 def find_reference(path):
     folder = os.path.dirname(os.path.abspath(path))
@@ -325,7 +353,7 @@ def find_reference(path):
             continue
         p = os.path.join(folder, n)
         try:
-            if check(p):
+            if check(p) or not _has_timing(p):
                 continue
             with open(p, "rb") as f:
                 h = f.read(64)
@@ -348,8 +376,7 @@ def trim(path, out, info):
     moov = info["moov"]; size = info["size"]
     mvhd = find(boxes(body(moov)), b"mvhd")
     mv_ts = _timescale(mvhd, b"mvhd")
-    traks = []; others = []
-    kept_total = 0; all_total = 0; longest = 0
+    traks = []; others = []; gone = []; kept = whole = 0; best = -1
     for t, b in boxes(body(moov)):
         if t != b"trak":
             if t not in (b"mvhd",):
@@ -360,8 +387,13 @@ def trim(path, out, info):
         n = 0
         while n < len(sizes) and offsets[n] + sizes[n] <= size:
             n += 1
-        all_total += len(sizes); kept_total += n
+        ts = float(_timescale(find(boxes(body(b)), b"mdia", b"mdhd"), b"mdhd")) or 1.0
+        full = _track_dur(stbl, len(sizes)) / ts; rank = 2 if handler(b) == b"vide" else 1 if handler(b) == b"soun" else 0
+        if rank > best or (rank == best and full > whole):       # the picture's length is what people see
+            best, whole, kept = rank, full, _track_dur(stbl, n) / ts
         if n == 0:
+            if sizes and rank:
+                gone.append("picture" if rank == 2 else "sound")
             continue
         traks.append((b, stbl, sizes[:n], offsets[:n], descs[0] if descs else 1))
     if not traks:
@@ -382,7 +414,7 @@ def trim(path, out, info):
     mend = next(e for t, s, hl, e, c in tops if t == b"moov")
     trial, _ = build(lambda o: 0)
     shift = len(trial) - (mend - mstart)
-    newmoov, dur = build(lambda o: shift if o >= mend else 0)
+    newmoov, _ = build(lambda o: shift if o >= mend else 0)
     with Data(path) as d:
         def writer(f):
             for t, s, hl, e, comp in tops:
@@ -402,10 +434,27 @@ def trim(path, out, info):
             if last < size:
                 copy_range(d.f, f, last, size - last)
         write_atomic(out, writer)
-    frac = kept_total / float(all_total) if all_total else None
-    return Outcome("partial" if frac is not None and frac < 0.999 else "repaired",
-                   "Trimmed the index to what is in the file: %s of video saved (%s of it)." % (
-                       duration(dur / float(mv_ts)), pct(frac)), frac, [out])
+    frac = min(1.0, kept / whole) if whole else None
+    if whole - kept <= 0.1 and not gone:         # a last frame or two: nobody can see that
+        return Outcome("repaired", "All %s of it plays again." % duration(whole), 1.0, [out])
+    if gone:
+        return Outcome("partial", "Saved what is in the file, but its %s is missing." % " and ".join(gone), frac, [out])
+    return Outcome("partial", "Saved the first %s of %s. %s" % (duration(kept), duration(whole), REST), frac, [out])
+
+
+def trim_pieces(path, out, info):
+    """A video saved in pieces: keep every piece that is whole."""
+    end = 0; first = True
+    for t, s, hl, e, complete in info["tops"]:
+        if not complete:
+            break
+        if t != b"moof":
+            end = e; first = first and t != b"mdat"
+    if first:
+        raise Plain("none of its picture or sound is in the file")
+    with Data(path) as d:
+        write_atomic(out, lambda f: copy_range(d.f, f, 0, end))
+    return Outcome("partial", "Saved everything up to where the file breaks off. " + REST, None, [out])
 
 
 # ---------------------------------------------------------------- repair: no index (stdlib, picture only)
@@ -661,10 +710,12 @@ def rebuild_no_index(path, ref, out, info):
         raise Plain("the reference video has no picture track")
     codec, nls = _codec(vtrak)
     if codec is None:
-        raise Plain("the video uses a format that can only be rebuilt with untrunc (put untrunc in Tools/)")
+        raise Plain("this kind of video can only be rebuilt with the free program untrunc")
     stbl = find(boxes(body(vtrak)), b"mdia", b"minf", b"stbl")
     stts = body(dict(boxes(body(stbl)))[b"stts"])
-    delta = struct.unpack(">I", stts[12:16])[0] if struct.unpack(">I", stts[4:8])[0] else 1001
+    if not struct.unpack(">I", stts[4:8])[0]:
+        raise Plain("the good video was saved in pieces, so its timing can't be used; pick one straight from the camera")
+    delta = struct.unpack(">I", stts[12:16])[0]
     ms, mhl, me, _ = info["mdat"]
     import time
     with Data(path) as d:
@@ -702,40 +753,50 @@ def rebuild_no_index(path, ref, out, info):
             f.write(moov)
         write_atomic(out, writer)
     secs = dur / float(ts)
-    covered = sum(s for _, s, _ in samples)
-    frac = min(1.0, covered / float(max(1, data_len - skipped * 0))) if data_len else None
-    notes = ["no sound: with untrunc on the stick (Tools/<system>/untrunc) the sound comes back too"]
+    notes = ["the sound can be brought back too with the free program untrunc: see Repair broken files in the guide"]
     if codec == "h265":
-        notes.append("if the video plays jerkily, that is missing frame-order information; untrunc restores it")
-    return Outcome("partial", "Rebuilt the picture: %s of video (%d frames), without sound." % (
-        duration(secs), len(samples)), None, [out], notes)
+        notes.append("it may play jerkily; untrunc fixes that as well")
+    return Outcome("partial", "Rebuilt the picture, %s of it, but without the sound." % duration(secs), None, [out], notes)
+
+
+def _used(out, data_len):
+    """How much of the recording's data the rebuilt index points at: untrunc stops where it gets lost, without saying."""
+    n = 0
+    for t, b in boxes(body(analyse(out)["moov"])):
+        if t == b"trak":
+            p = body(find(boxes(body(b)), b"mdia", b"minf", b"stbl", b"stsz")); const, k = struct.unpack(">II", p[4:12])
+            n += const * k if const else sum(struct.unpack(">%dI" % k, p[12:12 + 4 * k]))
+    return min(1.0, n / float(max(1, data_len)))
 
 
 def _untrunc(tool, ref, path, out):
     for extra in ([], ["-s"]):
         rc, so, se = run([tool, "-n"] + extra + ["-dst", out, ref, path], timeout=7200)
         if rc == 0 and os.path.exists(out) and os.path.getsize(out) > 1024 and not check(out):
-            return True, so + se
+            return True, bool(extra)
         if os.path.exists(out):
             os.remove(out)        # our own failed output
-    return False, b""
+    return False, False
 
 
 def repair(path, name_for, ref=None, note=None):
     ext = os.path.splitext(path)[1].lower()
-    out = name_for(ext if ext in VIDEO_EXT else ".mp4")
+    out = name_for(ext if ext in VIDEO_EXT + SOUND_EXT else ".mp4")
     info = analyse(path)
     if info["moov"] is not None:
-        return trim(path, out, info)
+        return (trim_pieces if in_pieces(info) else trim)(path, out, info)
     if info["mdat"] is None:
-        raise Plain("no video data was found in the file")
+        raise Plain("there is no picture or sound data in the file")
+    tool = find_tool(["untrunc"])
+    if is_sound(path) and not (tool and ref):
+        raise Plain("its index is written at the very end, and this file stops before that. Copy or download the "
+                    "recording again if you can")
     ref = ref or find_reference(path)
     if not ref:
-        raise Plain("this video has no index. To rebuild it I need a good video from the same camera with the same "
-                    "settings: copy one into the same folder, or run again with --ref <good video>")
-    tool = find_tool(["untrunc"])
+        raise Plain("its index was never written. Copy a good video from the same camera, with the same settings, into "
+                    "the same folder and try again: the index can be worked out from that")
     if tool:
-        ok, log = _untrunc(tool, ref, path, out)
+        ok, stepped = _untrunc(tool, ref, path, out)
         if ok:
             secs = None
             try:
@@ -748,9 +809,17 @@ def repair(path, name_for, ref=None, note=None):
                 secs = dur / float(ts) if ts else None
             except Exception:
                 pass
-            return Outcome("repaired", "Rebuilt the video with untrunc (picture and sound)%s." % (
-                ": " + duration(secs) if secs else ""), None, [out],
-                ["used %s as the reference video" % os.path.basename(ref)])
+            ms, mhl, me, _ = info["mdat"]
+            try:
+                used = _used(out, info["size"] - ms - mhl)
+            except (struct.error, TypeError):
+                used = 0.0
+            what = "%spicture and sound" % (duration(secs) + " of " if secs else "")
+            notes = ["worked out from %s" % os.path.basename(ref)]
+            if stepped or used < 0.9:
+                return Outcome("partial", "Rebuilt %s. Some of the recording could not be read, so parts may be missing."
+                               % what, used, [out], notes)
+            return Outcome("repaired", "Rebuilt %s." % what, 1.0, [out], notes)
     o = rebuild_no_index(path, ref, out, info)
-    o.notes.append("used %s as the reference video" % os.path.basename(ref))
+    o.notes.append("worked out from %s" % os.path.basename(ref))
     return o

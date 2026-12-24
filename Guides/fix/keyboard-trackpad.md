@@ -22,5 +22,4 @@ tool: peripherals
 - More tools > Peripheral doctor
 
 ## When to stop and get a pro
-- Liquid spill: power off immediately and get it checked.
-- Always back up important files before bigger fixes.
+- Something was spilled on it: switch it off now and see the 'Spilled something' guide.

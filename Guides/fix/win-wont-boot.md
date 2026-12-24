@@ -1,8 +1,9 @@
 # Windows won't start or keeps restarting (boot loop)
 
-keywords: computer won't start wont boot boot loop keeps restarting restarting keeps rebooting automatic repair preparing automatic repair stuck spinning dots startup
+keywords: computer won't start wont boot boot loop keeps restarting restarting keeps rebooting automatic repair preparing automatic repair stuck pc keeps restarting spinning dots startup no boot device found operating system not found bootmgr is missing inaccessible boot device
 os: Windows
 tool: grab, reinstall
+next: on the broken PC, unplug every USB device except keyboard and mouse and start it again.
 
 ## Symptoms
 - Loops on 'Preparing Automatic Repair'
@@ -30,4 +31,3 @@ tool: grab, reinstall
 
 ## When to stop and get a pro
 - Disk not detected in the BIOS/UEFI, or clicking noises. If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.
-- Always back up important files before bigger fixes.

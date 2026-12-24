@@ -354,7 +354,8 @@ function Invoke-UbGateCore([string]$Volume, [string]$RepairKind, [string]$Mode, 
     $st = Get-UbBitLockerState $vol
   }
 
-  if ($kind -in 'boot', 'firmware' -and $st.OsVolume -and $st.Protection -eq 'on') {
+  # 'unknown' protection counts as on: guessing "off" could lock someone out
+  if ($kind -in 'boot', 'firmware' -and $st.OsVolume -and $st.Protection -ne 'off') {
     if (-not $typedKey) {
       if (-not $st.HasRecovery) {
         if (-not (Confirm-UbYes "This PC is encrypted with BitLocker but has no recovery key, so a $words could lock you out. Make a recovery key now and show it in a separate window to write down?" $Mode $false)) {
@@ -387,7 +388,7 @@ function Invoke-UbGateCore([string]$Volume, [string]$RepairKind, [string]$Mode, 
       return (New-UbGate 'skip' "BitLocker couldn't be paused for the restart, so the $words wasn't made (it would ask for the recovery key)." $vol 'bitlocker' $notes)
     }
     [void]$notes.Add("BitLocker paused for one restart so the $words doesn't trigger the recovery screen; it turns itself back on after that restart.")
-  } elseif ($kind -in 'boot', 'firmware' -and $st.OsVolume -and $st.Protection -eq 'off') {
+  } elseif ($kind -in 'boot', 'firmware' -and $st.OsVolume) {
     [void]$notes.Add('BitLocker protection is already paused on this PC.')
   }
   if ($typedKey) { return (New-UbGate 'unlocked' '' $vol 'bitlocker' $notes) }
@@ -395,19 +396,35 @@ function Invoke-UbGateCore([string]$Volume, [string]$RepairKind, [string]$Mode, 
 }
 
 function Get-EncryptionStatus {
-  $rows = @()
-  try { $vols = @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop | Where-Object { $_.DriveType -in 2, 3 } | ForEach-Object { $_.DeviceID }) }
+  $rows = @(); $removable = @()
+  try { $vols = @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop | Where-Object { $_.DriveType -in 2, 3 } | ForEach-Object { if ($_.DriveType -eq 2) { $removable += $_.DeviceID }; $_.DeviceID }) }
   catch { $vols = @($env:SystemDrive) }
   foreach ($v in $vols) {
     $s = Get-UbBitLockerState $v
-    if (-not $s.Encrypted -and $s.Locked -ne $true) { continue }
+    if (-not $s.Encrypted -and $s.Locked -ne $true) {
+      # no answer is not "not encrypted" (an empty card reader never answers: that one is no news)
+      if ($s.Source -eq 'none' -and $removable -notcontains $v) { $rows += "$v couldn't be checked" }
+      continue
+    }
     $state = if ($s.Locked) { 'locked' } else { 'unlocked' }
     $prot = if ($s.Protection -eq 'off') { ', protection paused' } else { '' }
     $rk = if ($s.HasRecovery) { ', has a recovery key' } elseif ($s.HasRecovery -eq $false) { ', NO recovery key' } else { '' }
-    $rows += "${v}: BitLocker, $state$prot$rk"
+    $rows += "${v} BitLocker, $state$prot$rk"
   }
   if (Get-UbVeraCryptSystem) { $rows += 'Windows is encrypted with VeraCrypt (system encryption).' }
   return $rows
+}
+
+function Get-EncryptionSummary([string[]]$Rows) {
+  # The last line: what was found and the one thing to do next.
+  if (-not $Rows -or -not $Rows.Count) { return 'No encrypted drives found.' }
+  if ($Rows -match "couldn't be checked$") { return 'Not every drive could be checked. Run it again as administrator.' }
+  $risky = @($Rows | Where-Object { $_ -match 'NO recovery key' -and $_ -notmatch 'protection paused' })
+  if ($risky.Count) { return "$($risky[0].Substring(0, 2)) has no recovery key, so a fault could lock you out of it. Make one now: search Start for Manage BitLocker, choose Back up your recovery key, and keep it away from this PC." }
+  if ($Rows -match ', locked') { return "A locked drive is not a fault: the files are safe. Unlock it with its password or recovery key (aka.ms/myrecoverykey) before repairing it." }
+  if (-not ($Rows -match 'BitLocker')) { return 'Keep the VeraCrypt Rescue Disk made when it was set up: only that can repair its start-up screen.' }
+  if ($Rows -match 'paused, NO recovery key') { return "BitLocker is paused, so it can't lock you out now. If you turn it on, save its recovery key away from this PC." }
+  return 'Working as normal. Make sure the recovery key is also saved away from this PC: look for it at aka.ms/myrecoverykey.'
 }
 
 # ---------- run on its own (not when dot-sourced) ----------
@@ -421,9 +438,8 @@ if ($MyInvocation.InvocationName -ne '.' -and $MyInvocation.Line -notmatch '^\s*
   if (-not $o.Mode) { $o.Mode = 'ask' }
   if ($o.Status) {
     try { $r = @(Get-EncryptionStatus) } catch { $r = $null }
-    if ($null -eq $r) { Write-Output "Couldn't check the drives for encryption this time." }
-    elseif (-not $r.Count) { Write-Output 'No encrypted drives found.' }
-    else { $r | ForEach-Object { Write-Output $_ } }
+    if ($null -eq $r) { Write-Output "Couldn't check the drives for encryption this time. Run it again as administrator." }
+    else { $r | ForEach-Object { Write-Output $_ }; Write-Output (Get-EncryptionSummary $r) }
     exit 0
   }
   if ($o.Gate) {

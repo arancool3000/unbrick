@@ -15,12 +15,15 @@ DST=${1:-}; say() { printf '\n\033[1;36m%s\033[0m\n' "$*"; }
 for t in rsync sfdisk mkfs.ext4 mkfs.vfat; do command -v $t >/dev/null || { echo "Needs $t (apt install rsync fdisk e2fsprogs dosfstools)"; exit 1; }; done
 
 ROOTDEV=$(findmnt -n -o SOURCE /)
-SRC=${SRC_DISK:-/dev/$(lsblk -n -o PKNAME "$ROOTDEV" | head -1)}
+SRC=${SRC_DISK:-/dev/$(lsblk -n -o PKNAME "$ROOTDEV" 2>/dev/null | head -1 || true)}
 [ "$(readlink -f "$SRC")" = "$(readlink -f "$DST")" ] && { echo "That's the disk the system is running from. Pick the NEW drive."; exit 1; }
 [ "$(lsblk -dno TYPE "$DST")" = part ] && { echo "$DST is one part of a drive. Give the whole drive, for example ${DST%%[0-9]*}."; exit 1; }
 # a drive this computer is using is not a spare one
 USEDBY=$(lsblk -nro MOUNTPOINT "$DST" | grep -v -E '^(/media/|/mnt/|/mnt$|/run/media/|$)' | head -3 | tr '\n' ' ' || true)
 [ -n "$USEDBY" ] && { echo "$DST is in use by this computer ($USEDBY), so it can't be erased. Pick the NEW drive."; exit 1; }
+# everything that can rule this out is checked before the drive is touched
+LABEL=$(sfdisk -d "$SRC" 2>/dev/null | awk '/^label:/{print $2}' || true)
+[ "$LABEL" = dos ] || { echo "This system can't be moved this way: it only works for a Raspberry Pi (or another Linux on a disk with the older MBR layout). Nothing was changed."; exit 1; }
 part() { [[ $1 =~ [0-9]$ ]] && echo "${1}p$2" || echo "$1$2"; }
 
 say "Source (failing): $SRC"; lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$SRC"
@@ -35,8 +38,6 @@ read -r -p "Type MIGRATE to erase $DST and copy the running system onto it: " ok
 say "1/6 Copying the partition layout"
 umount "$DST"* 2>/dev/null || true
 LAYOUT=$(sfdisk -d "$SRC" | grep -v -E '^(label-id|device|last-lba|sector-size)')
-LABEL=$(sfdisk -d "$SRC" | awk '/^label:/{print $2}')
-[ "$LABEL" = dos ] || { echo "Only MBR (dos) disks are supported (Raspberry Pi OS uses MBR)."; exit 1; }
 NEWID=$(printf '0x%08x' $(( (RANDOM << 16) ^ RANDOM ^ ($(date +%s) & 0xffff) )))
 # drop the size of the last partition so it grows to fill the new drive
 echo "$LAYOUT" | sed -E '$ s/, *size= *[0-9]+//' | { echo "label-id: $NEWID"; cat; } | sfdisk -q --wipe always "$DST"
@@ -44,8 +45,10 @@ partprobe "$DST" 2>/dev/null || true; sleep 2
 OLDPU=$(sfdisk --disk-id "$SRC" | sed 's/^0x//'); NEWPU=${NEWID#0x}
 
 say "2/6 Formatting and copying each partition (system keeps running)"
-N=$(lsblk -n -o NAME "$SRC" | tail -n +2 | wc -l); MNT=$(mktemp -d); declare -A FROM
-for i in $(seq 1 "$N"); do
+# the numbers can have gaps: a card with several systems on it (NOOBS, PINN) has 1, 2, 5, 6, 7, where 2 only holds the others
+NUMS=$(sfdisk -d "$SRC" | awk -v s="$SRC" '/start=/ && $0 !~ /type= *(5|f|85)(,|$)/ {n = substr($1, length(s) + 1); sub(/^p/, "", n); print n + 0}')
+MNT=$(mktemp -d); declare -A FROM
+for i in $NUMS; do
   s=$(part "$SRC" "$i"); d=$(part "$DST" "$i")
   fs=$(lsblk -n -o FSTYPE "$s"); lab=$(lsblk -n -o LABEL "$s"); mp=$(findmnt -n -o TARGET -S "$s" | head -1 || true)
   case $fs in
@@ -80,25 +83,32 @@ for i in "${!FROM[@]}"; do
   done
 done
 # the copy only starts by itself if its own settings now name the new drive
-OLDREF=""; for f in "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt; do [ -f "$f" ] && grep -v '^[[:space:]]*#' "$f" | grep -q -E "(^|root=)(UUID=|/dev/(mmcblk|sd|nvme))" && OLDREF=1; done
-grep -h "PARTUUID" "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt 2>/dev/null | sed 's/^/    /'
+OLDREF=""; BADCOPY=""; for f in "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt; do [ -f "$f" ] && grep -v '^[[:space:]]*#' "$f" | grep -q -E "(^|root=)(UUID=|/dev/(mmcblk|sd|nvme))" && OLDREF=1; done
+# a PC starts through GRUB, which lives outside the files that were copied; a Pi has no such thing
+[ -z "$(ls "$MNT"/*/cmdline.txt 2>/dev/null)" ] && [ -n "$(ls "$MNT"/*/boot/grub/grub.cfg "$MNT"/*/grub/grub.cfg 2>/dev/null)" ] && OLDREF=1
+grep -h "PARTUUID" "$MNT"/*/etc/fstab "$MNT"/*/cmdline.txt 2>/dev/null | sed 's/^/    /' || true
 
 say "5/6 Checking the copy"
 for i in "${!FROM[@]}"; do
-  a=$(find "${FROM[$i]}" -xdev -type f 2>/dev/null | wc -l); b=$(find "$MNT/$i" -xdev -type f 2>/dev/null | wc -l)
+  a=$(find "${FROM[$i]}" -xdev -type f 2>/dev/null | wc -l || true); b=$(find "$MNT/$i" -xdev -type f 2>/dev/null | wc -l || true)   # files come and go while find looks
   echo "  partition $i: $a files on the card, $b on the new drive"
+  [ "$b" -ge $(( a - a / 50 )) ] || BADCOPY=1      # a running system makes and removes a few files all the time, not one in fifty
 done
 for i in "${!FROM[@]}"; do umount "$MNT/$i"; done
-for i in $(seq 1 "$N"); do d=$(part "$DST" "$i"); [[ $(lsblk -n -o FSTYPE "$d") == ext* ]] && { e2fsck -f -n "$d" >/dev/null 2>&1 && echo "  $d: file system clean" || echo "  WARNING $d: the file system on the new drive has errors. Don't rely on this copy: try another drive."; }; done
+for i in $NUMS; do d=$(part "$DST" "$i"); [[ $(lsblk -n -o FSTYPE "$d") == ext* ]] || continue
+  if e2fsck -f -n "$d" >/dev/null 2>&1; then echo "  $d: no errors"; else echo "  WARNING $d: errors on the new drive"; BADCOPY=1; fi; done
+if [ -n "$BADCOPY" ]; then
+  say "NOT READY: the copy on the new drive is not complete or has errors, so don't use it. Keep the old card in, and try again with another drive."; exit 1; fi
+if [ -n "$OLDREF" ]; then
+  say "Your files are all on the new drive, but it won't start by itself: this system's start-up settings still point at the old card. Keep the old card in."; exit 1; fi
 
 say "6/6 Booting from the new drive"
 if command -v rpi-eeprom-config >/dev/null; then
   echo "  Pi 4/5: safest is to shut down, REMOVE the SD card, and power on. With no card, the Pi boots from USB."
   read -r -p "  Or make the Pi always try USB first, even with the card in? [y/N] " a
   if [[ $a =~ ^[yY] ]]; then
-    rpi-eeprom-config > /tmp/boot.conf; sed -i '/^BOOT_ORDER=/d' /tmp/boot.conf; echo "BOOT_ORDER=0xf14" >> /tmp/boot.conf
-    rpi-eeprom-config --apply /tmp/boot.conf && echo "  boot order: USB, then SD card (takes effect after reboot)"
+    BC=$(mktemp); rpi-eeprom-config > "$BC"; sed -i '/^BOOT_ORDER=/d' "$BC"; echo "BOOT_ORDER=0xf14" >> "$BC"
+    rpi-eeprom-config --apply "$BC" && echo "  boot order: USB, then SD card (takes effect after reboot)"
   fi
-else echo "  Shut down, remove the old card, and boot from the new drive (choose it in the boot menu if needed)."; fi
-[ -n "$OLDREF" ] && echo "WARNING this system names its disks in a way that still points at the old card, so the new drive won't start by itself yet. Keep the old card."
-say "Done. The old card is untouched: if anything is wrong, put it back and you're where you started."
+else echo "  A Raspberry Pi 3B or older may need USB start-up switched on first; a 3B+ does it by itself."; fi
+say "Done. Shut down, take the old card out and start from the new drive. The old card is untouched: if anything is wrong, put it back and you're where you started."

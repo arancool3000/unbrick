@@ -10,6 +10,9 @@
   Nothing is deleted: files are moved to Quarantine\apps\<run>\files (big system folders are renamed in place),
   registry values and keys are saved first, and every change is written to Quarantine\apps\<run>\restore.log
   BEFORE it is made. -Undo reverses a whole run. Output is plain English; errors never show as red text.
+  The last line is always "Summary: ...": what was found or fixed and the one best next step.
+  Exit codes: 0 nothing wrong, or everything that was wrong is fixed; 1 problems found that a repair can fix;
+  2 something needs the person; 3 it could not run.
 #>
 param(
   [string]$Mode = 'auto',
@@ -34,6 +37,7 @@ $Utf8  = New-Object System.Text.UTF8Encoding $false
 $script:Found = 0; $script:FixedN = 0; $script:Left = 0
 $script:RunDir = $null; $script:RunId = $null; $script:RunN = 0
 if ($Mode -notin 'auto', 'scan', 'ask') { $Mode = 'ask' }
+$InApp = [bool]$env:PYTHONUNBUFFERED   # the app sets this for everything it runs: there, buttons are named instead of commands
 $StuckMin = 30; if ($env:APPS_STUCK_MIN) { $StuckMin = [int]$env:APPS_STUCK_MIN }
 
 # ---------------------------------------------------------------- output
@@ -49,11 +53,44 @@ function Line([string]$t) {
   [Console]::Out.WriteLine($t)
   if ($Report) { try { [IO.File]::AppendAllText($Report, $t + "`r`n", $Utf8) } catch {} }
 }
-function Ok([string]$a, [string]$t)      { Line "  OK ${a}: $t" }
-function Found([string]$a, [string]$t)   { $script:Found++;  Line "  FOUND ${a}: $t" }
-function Fixed([string]$a, [string]$t)   { $script:FixedN++; Line ("  {0} FIXED {1}: {2}" -f (Get-Date -Format 'HH:mm:ss'), $a, $t) }
-function Warn([string]$a, [string]$t)    { $script:Left++;   Line "  WARNING: ${a}: $t" }
-function Skipped([string]$a, [string]$t) { Line "  SKIPPED ${a}: $t" }
+$Labels = @{ update = 'Windows Update'; store = 'Microsoft Store'; office = 'Office'; audio = 'sound'; bluetooth = 'Bluetooth'; wifi = 'Wi-Fi'; shell = 'desktop'; iconcache = 'icons'; startup = 'start-up' }
+function Lbl([string]$a) { if ($Labels[$a]) { return $Labels[$a] }; return $a }   # the word the person sees (-Only and -Force keep the short names)
+$script:LFound = @(); $script:LFixed = @(); $script:LLeft = @(); $script:NextArea = ''; $script:NextStep = ''
+function CountFound([string]$a) { $script:Found++;  if ($script:LFound -notcontains (Lbl $a)) { $script:LFound += (Lbl $a) } }
+function CountFixed([string]$a) { $script:FixedN++; if ($script:LFixed -notcontains (Lbl $a)) { $script:LFixed += (Lbl $a) } }
+function CountLeft([string]$a, [string]$t) {   # what to do is everything after the first sentence
+  $script:Left++; if ($script:LLeft -notcontains (Lbl $a)) { $script:LLeft += (Lbl $a) }
+  if (-not $script:NextStep) { $script:NextArea = Lbl $a; $script:NextStep = $t -replace '^.*?\. ', '' }
+}
+function Ok([string]$a, [string]$t)      { Line "  OK $(Lbl $a): $t" }
+function Found([string]$a, [string]$t)   { CountFound $a; Line "  FOUND $(Lbl $a): $t" }
+function Fixed([string]$a, [string]$t)   { CountFixed $a; Line ("  {0} FIXED {1}: {2}" -f (Get-Date -Format 'HH:mm:ss'), (Lbl $a), $t) }
+function Warn([string]$a, [string]$t)    { CountLeft $a $t; Line "  WARNING: $(Lbl $a): $t" }
+function Skipped([string]$a, [string]$t) { Line "  SKIPPED $(Lbl $a): $t" }
+function Note([string]$t) { Line "  $t" }   # said before anything slow, so a wait is never a mystery
+function Some([int]$n, [string]$one) { if ($n -eq 1) { return "1 $one" }; return "$n ${one}s" }
+function HowLong([double]$sec) { if ($sec -ge 172800) { return Some ([int][Math]::Floor($sec / 86400)) 'day' }; if ($sec -ge 7200) { return Some ([int][Math]::Floor($sec / 3600)) 'hour' }; return Some ([int][Math]::Floor($sec / 60)) 'minute' }
+function WaitFor([int]$sec, [scriptblock]$yes) {   # waits only until it is true
+  while ($true) { $r = $false; try { $r = [bool](& $yes) } catch {}; if ($r) { return $true }; $sec--; if ($sec -lt 0) { return $false }; Start-Sleep -Seconds 1 }
+}
+function Summary {
+  $open = @($script:LFound | Where-Object { $script:LFixed -notcontains $_ -and $script:LLeft -notcontains $_ })
+  $script:Open = $open.Count
+  $t = @()
+  $next = if ($script:LLeft.Count -eq 1) { 'Next step' } else { "Next step for $($script:NextArea)" }
+  if (-not $script:Found -and -not $script:Left) { $t += $(if ($Mode -eq 'scan') { 'nothing needs fixing.' } else { 'nothing needed fixing.' }) }
+  elseif ($Mode -eq 'scan') {
+    if ($script:Found) { $t += "problems with $($script:LFound -join ', '). Nothing was changed." }
+    if ($script:Left) { $t += "Needs you: $($script:LLeft -join ', ')." }
+    $t += $(if (-not $script:Found) { "${next}: $($script:NextStep)" } elseif ($InApp) { 'Next step: press Fix.' } else { 'Next step: run this again as administrator with -Mode auto to fix what it can.' })
+  } else {
+    if ($script:LFixed.Count) { $t += "fixed $($script:LFixed -join ', ')." }
+    if ($open.Count) { $t += "Left as it was: $($open -join ', ')." }
+    if ($script:Left) { $t += "Needs you: $($script:LLeft -join ', '). ${next}: $($script:NextStep)" }
+    elseif (-not $open.Count) { $t += 'Nothing else to do.' }
+  }
+  Line ('Summary: ' + ($t -join ' '))
+}
 function Detail([string]$t) {
   if (-not $DLog) { return }
   $t = $t -replace '(?i)([a-z]:\\users\\)[^\\\s]+', '$1~'
@@ -73,15 +110,19 @@ function MayFix([string]$a, [string]$q) {
 }
 
 # quiet native command: output as text, errors to the details log, never on screen
+function StartQuiet([string]$exe, [string[]]$argv, $encoding) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $exe
+  $psi.Arguments = ($argv | ForEach-Object {
+      if ($_ -match '^([A-Za-z][\w-]*)=(.*[\s"].*)$') { $Matches[1] + '="' + ($Matches[2] -replace '"', '') + '"' }   # netsh style: name="My Wi-Fi"
+      elseif ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+  $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+  if ($encoding) { $psi.StandardOutputEncoding = $encoding }
+  return [Diagnostics.Process]::Start($psi)
+}
 function Native([string]$exe, [string[]]$argv, [int]$timeoutSec = 120) {
   try {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.Arguments = ($argv | ForEach-Object {
-        if ($_ -match '^([A-Za-z][\w-]*)=(.*[\s"].*)$') { $Matches[1] + '="' + ($Matches[2] -replace '"', '') + '"' }   # netsh style: name="My Wi-Fi"
-        elseif ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
-    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
-    $p = [Diagnostics.Process]::Start($psi)
+    $p = StartQuiet $exe $argv $null
     $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit($timeoutSec * 1000)) { try { $p.Kill() } catch {}; Detail "$exe timed out"; $script:NativeRc = -1; return '' }
     $script:NativeRc = $p.ExitCode
@@ -89,15 +130,33 @@ function Native([string]$exe, [string[]]$argv, [int]$timeoutSec = 120) {
     return $outTask.Result
   } catch { Detail "$exe could not run: $($_.Exception.Message)"; $script:NativeRc = -2; return '' }
 }
+function NativeLines([string]$exe, [string[]]$argv, [int]$timeoutSec, [scriptblock]$each) {   # like Native, but each line is used as it comes
+  try {
+    $p = StartQuiet $exe $argv $Utf8
+    $errTask = $p.StandardError.ReadToEndAsync(); $end = (Get-Date).AddSeconds($timeoutSec)
+    while ($true) {
+      $t = $p.StandardOutput.ReadLineAsync()
+      if (-not $t.Wait([int][Math]::Max(1, ($end - (Get-Date)).TotalMilliseconds))) { try { $p.Kill() } catch {}; Detail "$exe timed out"; return $false }
+      if ($null -eq $t.Result) { break }
+      if ($t.Result) { & $each $t.Result }
+    }
+    [void]$p.WaitForExit(5000)
+    $e = $errTask.Result; if ($e) { Detail "$exe : $e" }
+    return $true
+  } catch { Detail "$exe could not run: $($_.Exception.Message)"; return $false }
+}
 
-function Area([string]$name, [scriptblock]$body) {
+$AreaNames = 'browsers', 'proxy', 'update', 'store', 'office', 'printers', 'audio', 'bluetooth', 'wifi', 'search', 'shell', 'iconcache', 'startup', 'clock'
+$script:Step = 0; $Steps = @($AreaNames | Where-Object { Want $_ }).Count
+function Area([string]$name, [string]$title, [scriptblock]$body) {
   if (-not (Want $name)) { return }
+  $script:Step++; Line "[$($script:Step)/$Steps] $title"
   try {
     # non-terminating errors go to the details log (never red text on screen); stray output is dropped
     & $body 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { Detail "$name : $($_.Exception.Message)" } }
   } catch {
     Detail "$name : $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"
-    Warn $name 'this check stopped unexpectedly; nothing more was changed in this part. Anything already changed is in the undo log.'
+    Warn $name 'this check stopped unexpectedly, so nothing more was changed in this part. Restart the computer and run this again.'
   }
 }
 
@@ -145,12 +204,35 @@ function EnsureRun {
 }
 function NeedRun([string]$a) {
   if (EnsureRun) { return $true }
-  Warn $a "the stick can't be written to, so nothing was changed (there is nowhere to keep the backup)."
+  Warn $a "the stick can't be written to, so nothing was changed. Check it isn't full or locked, then run this again."
   return $false
 }
 function Record([string[]]$fields) {
   foreach ($f in $fields) { if ($f -match "[`t`r`n]") { throw 'odd name' } }
   [IO.File]::AppendAllText((Join-Path $script:RunDir 'restore.log'), (($fields -join "`t") + "`n"), $Utf8)
+}
+# When a repair was last done on this computer, so faults from before it aren't "repaired" again and again.
+function MachineId {   # a short fingerprint: one stick is often used on several computers
+  try {
+    $g = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop).MachineGuid
+    return ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($Utf8.GetBytes($g))) -replace '-', '').Substring(0, 12)
+  } catch { return 'unknown' }
+}
+function MarkDone([string]$a) { if (EnsureRun) { Record @('NOTE', "repaired $a", [string][int64]([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds, (MachineId)) } }
+function LastDone([string]$a) {   # local time of the last repair of this area here, or $null (never, or undone)
+  $best = [int64]0; $now = [int64]([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds; $id = MachineId
+  foreach ($d in (Get-ChildItem -LiteralPath (Join-Path $Stick 'Quarantine\apps') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'windows-*' })) {
+    if (Test-Path -LiteralPath (Join-Path $d.FullName 'UNDONE')) { continue }
+    foreach ($l in (Get-Content -LiteralPath (Join-Path $d.FullName 'restore.log') -ErrorAction SilentlyContinue)) {
+      $f = $l.Split("`t")
+      if ($f.Count -ge 4 -and $f[0] -eq 'NOTE' -and $f[1] -eq "repaired $a" -and $f[3] -eq $id -and [int64]$f[2] -gt $best -and [int64]$f[2] -le $now) { $best = [int64]$f[2] }
+    }
+  }
+  if ($best) { return ([DateTime]'1970-01-01').AddSeconds($best).ToLocalTime() }
+  return $null
+}
+function CanUndo([string]$log) {   # anything in this restore log that undo would put back?
+  return [bool](Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Where-Object { $_ -and $_ -notmatch "^(NOTE|BACKUP)`t" } | Select-Object -First 1)
 }
 function SafeName([string]$n) { $n = ($n -replace '[^A-Za-z0-9._() -]', '_'); if ($n.Length -gt 60) { $n = $n.Substring(0, 60) }; return $n }
 
@@ -264,25 +346,47 @@ function Managed {
   return $false
 }
 
-function RecentEvents([string]$log, [string]$provider, [int[]]$ids, [int]$days, [int]$level = 0) {
+function RecentEvents([string]$log, [string]$provider, [int[]]$ids, [int]$days, [int]$level = 0, [string]$area = '') {
   $f = @{ LogName = $log; StartTime = (Get-Date).AddDays(-$days) }
+  if ($area) { $t = LastDone $area; if ($t -and $t -gt $f.StartTime) { $f.StartTime = $t } }   # not the ones from before the last repair
   if ($provider) { $f.ProviderName = $provider }
   if ($ids) { $f.Id = $ids }
   if ($level) { $f.Level = $level }
   try { return @(Get-WinEvent -FilterHashtable $f -MaxEvents 500 -ErrorAction Stop) } catch { return @() }
 }
-function AppCrashes([string]$exe, [int]$days) {   # Application Error (1000) events for one program
-  return @(RecentEvents 'Application' 'Application Error' @(1000) $days | Where-Object { $_.Properties.Count -gt 0 -and ([string]$_.Properties[0].Value) -ieq $exe })
+$script:Crashes = $null
+function AppCrashes([string]$exe, [int]$days, [string]$area) {   # Application Error (1000) events for one program; the log is read once
+  if ($null -eq $script:Crashes) {
+    $script:Crashes = @(RecentEvents 'Application' 'Application Error' @(1000) 14 | Where-Object { $_.Properties.Count -gt 3 } |
+      ForEach-Object { [pscustomobject]@{ Exe = [string]$_.Properties[0].Value; Module = [string]$_.Properties[3].Value; Time = $_.TimeCreated } })
+  }
+  $from = (Get-Date).AddDays(-$days); $t = LastDone $area; if ($t -and $t -gt $from) { $from = $t }
+  return @($script:Crashes | Where-Object { $_.Exe -ieq $exe -and $_.Time -ge $from })
 }
-function FaultModule($ev) { try { return [string]$ev.Properties[3].Value } catch { return '' } }
+function FaultModule($ev) { if ($ev) { return [string]$ev.Module }; return '' }
 
-function InternetUtc {
+function HttpTime([string]$url) {   # the time a connection-test page gives, or $null. Plain http on purpose: https refuses a computer whose clock is wrong
   try {
-    $r = [Net.WebRequest]::Create('http://www.msftconnecttest.com/connecttest.txt')
-    $r.Method = 'HEAD'; $r.Timeout = 6000
-    $resp = $r.GetResponse(); $d = $resp.Headers['Date']; $resp.Close()
-    if ($d) { return [DateTime]::Parse($d, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) }
+    $r = [Net.WebRequest]::Create($url); $r.Timeout = 6000; $r.AllowAutoRedirect = $false
+    $resp = $r.GetResponse()
+    try {
+      $sr = New-Object IO.StreamReader $resp.GetResponseStream(); $body = $sr.ReadToEnd(); $d = $resp.Headers['Date']; $age = 0; [void][int]::TryParse([string]$resp.Headers['Age'], [ref]$age)
+    } finally { $resp.Close() }
+    if ($body -notmatch 'Microsoft Connect Test|success') { return $null }   # a hotel's or router's own page, not the internet
+    # Age: how many seconds ago a store on the way kept this answer; without it a right clock looks days wrong
+    if ($d) { return [DateTime]::Parse($d, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal).AddSeconds($age) }
   } catch {}
+  return $null
+}
+function InternetUtc {   # internet time, or $null. A clock is only called wrong when two sites agree with each other and not with it
+  $a = $null
+  foreach ($u in 'http://www.msftconnecttest.com/connecttest.txt', 'http://captive.apple.com/hotspot-detect.html', 'http://detectportal.firefox.com/success.txt') {
+    $b = HttpTime $u
+    if (-not $b) { continue }
+    if ([Math]::Abs(((Get-Date).ToUniversalTime() - $b).TotalSeconds) -lt 120) { return $b }
+    if ($a -and [Math]::Abs(($a - $b).TotalSeconds) -lt 300) { return $b }
+    $a = $b
+  }
   return $null
 }
 
@@ -292,7 +396,7 @@ function UndoRun([string]$id) {
   $base = Join-Path $Stick 'Quarantine\apps'
   if ($id -eq 'last' -or -not $id) {
     $id = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
-      Where-Object { $_.Name -match '^windows-\d{8}-\d{6}(-\d+)?$' -and -not (Test-Path (Join-Path $_.FullName 'UNDONE')) } |
+      Where-Object { $_.Name -match '^windows-\d{8}-\d{6}(-\d+)?$' -and -not (Test-Path (Join-Path $_.FullName 'UNDONE')) -and (CanUndo (Join-Path $_.FullName 'restore.log')) } |
       Sort-Object { $_.Name.Substring(0, 23) }, { if ($_.Name.Length -gt 23) { [int]$_.Name.Substring(24) } else { 0 } } | Select-Object -Last 1 -ExpandProperty Name
   }
   if (-not $id -or $id -notmatch '^[A-Za-z0-9-]+$') { Line '  WARNING: undo: there is no earlier run to undo.'; return 2 }
@@ -328,7 +432,10 @@ function UndoRun([string]$id) {
         'MOVED' {
           $dst = Untok $f[1]; $src = Join-Path $dir ($f[2].Replace('/', '\'))
           if (-not $dst) { $bad++; break }
-          if (-not (Test-Path -LiteralPath $src)) { break }
+          if (-not (Test-Path -LiteralPath $src)) {   # never moved, so nothing to put back; unless it is now in neither place
+            if (-not (Test-Path -LiteralPath $dst)) { $bad++; Detail "undo: $($f[2]) is no longer on the stick" }
+            break
+          }
           if (Test-Path -LiteralPath $dst) { Rename-Item -LiteralPath $dst -NewName ((Split-Path -Leaf $dst) + ".unbrick-new-$Stamp") -ErrorAction Stop }
           New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
           MoveBack $src $dst; $n++
@@ -388,8 +495,8 @@ function UndoRun([string]$id) {
   }
   foreach ($s in ($stop | Select-Object -Unique)) { try { Start-Service -Name $s -ErrorAction Stop } catch {} }
   if ($bad -eq 0) { Set-Content -LiteralPath (Join-Path $dir 'UNDONE') -Value (Get-Date).ToString('s') -ErrorAction SilentlyContinue }
-  if ($bad -eq 0) { Line ("  {0} FIXED undo: run {1} put back ({2} change(s) reversed)." -f (Get-Date -Format 'HH:mm:ss'), $id, $n); return 0 }
-  Line "  WARNING: undo: $n change(s) reversed, $bad could not be (they are still in Quarantine\apps\$id; run the same undo again later to retry just those)."
+  if ($bad -eq 0) { Line ("  {0} FIXED undo: run {1} put back ({2} reversed)." -f (Get-Date -Format 'HH:mm:ss'), $id, (Some $n 'change')); return 0 }
+  Line "  WARNING: undo: $(Some $n 'change') reversed, but $bad could not be. Nothing is lost (it is all in Quarantine\apps\$id on the stick); run the same undo again to retry just those."
   return 2
 }
 
@@ -505,7 +612,7 @@ if ($Undo) {
 }
 if (-not $IsAdmin -and $Mode -ne 'scan') { Line '  SKIPPED apps: needs administrator rights to repair (right-click, Run as administrator). Checking only.'; $Mode = 'scan' }
 
-Line ("=== Apps and features (Windows), {0}, mode: {1} ===" -f (Get-Date -Format 'dd MMM yyyy HH:mm'), $Mode)
+Line "Unbrick everyday fixes ($(if ($Mode -eq 'scan') { 'check only, nothing is changed' } else { 'fix mode' }))"
 $IsManaged = Managed
 
 # ---------------------------------------------------------------- browsers
@@ -533,6 +640,9 @@ function SearchBad([string]$u) {
   return ($h -match $Hijacker)
 }
 
+$KnownSearch = '(^|\.)(google\.[a-z.]{2,8}|bing\.com|duckduckgo\.com|yahoo\.com|yahoo\.co\.jp|ecosia\.org|startpage\.com|brave\.com|qwant\.com|yandex\.[a-z.]{2,8}|ya\.ru|baidu\.com|naver\.com|seznam\.cz|kagi\.com|msn\.com|microsoft\.com|mozilla\.org|wikipedia\.org)$'
+function SearchOdd([string]$u) { $h = HostOf $u; return ($h -match '\.' -and $u -notmatch '^\{google:baseURL\}' -and $h -notmatch $KnownSearch) }   # not proof, but worth saying
+
 function PolicyProblems([string]$key, [string]$browser) {   # returns @(@{What; Kind; Name})  Kind: subkey | value
   $out = @()
   if (-not (Test-Path -LiteralPath $key)) { return $out }
@@ -549,12 +659,13 @@ function PolicyProblems([string]$key, [string]$browser) {   # returns @(@{What; 
   }
   if ((Test-Path -LiteralPath "$key\ExtensionInstallForcelist") -and (Get-Item -LiteralPath "$key\ExtensionInstallForcelist").ValueCount -gt 0) {
     $n = (Get-Item -LiteralPath "$key\ExtensionInstallForcelist").ValueCount
-    $out += @{ What = "forces $n extension(s) that cannot be removed"; Kind = 'subkey'; Name = 'ExtensionInstallForcelist' }
+    $out += @{ What = "forces $(Some $n 'extension') on it that cannot be removed"; Kind = 'subkey'; Name = 'ExtensionInstallForcelist' }
   }
   if ($vals.ContainsKey('ExtensionSettings') -and [string]$vals['ExtensionSettings'] -match 'force_installed|normal_installed') { $out += @{ What = 'forces extensions through extension settings'; Kind = 'value'; Name = 'ExtensionSettings' } }
   if ($vals.ContainsKey('HomepageLocation') -and (PageBad ([string]$vals['HomepageLocation']))) { $out += @{ What = 'locks the home page to a search-redirect site'; Kind = 'value'; Name = 'HomepageLocation' } }
   if ($vals.ContainsKey('NewTabPageLocation') -and (PageBad ([string]$vals['NewTabPageLocation']))) { $out += @{ What = 'locks the new-tab page to a search-redirect site'; Kind = 'value'; Name = 'NewTabPageLocation' } }
   if ($vals.ContainsKey('DefaultSearchProviderSearchURL') -and (SearchBad ([string]$vals['DefaultSearchProviderSearchURL']))) { $out += @{ What = "locks the search engine to $(HostOf ([string]$vals['DefaultSearchProviderSearchURL']))"; Kind = 'value'; Name = 'DefaultSearchProviderSearchURL' } }
+  elseif ($vals.ContainsKey('DefaultSearchProviderSearchURL') -and (SearchOdd ([string]$vals['DefaultSearchProviderSearchURL']))) { $out += @{ What = "forces searches through $(HostOf ([string]$vals['DefaultSearchProviderSearchURL']))"; Kind = 'value'; Name = 'DefaultSearchProviderSearchURL' } }
   if (Test-Path -LiteralPath "$key\RestoreOnStartupURLs") {
     $rk = Get-Item -LiteralPath "$key\RestoreOnStartupURLs"
     if (@($rk.GetValueNames() | Where-Object { PageBad ([string]$rk.GetValue($_)) }).Count) { $out += @{ What = 'locks the start-up page to a search-redirect site'; Kind = 'subkey'; Name = 'RestoreOnStartupURLs' } }
@@ -571,7 +682,7 @@ function FindPython {
   return $null
 }
 
-Area 'browsers' {
+Area 'browsers' 'Browsers' {
   # 1. policies in the registry (machine and every loaded user)
   $roots = @(@{ Key = 'HKLM:\'; Who = 'all users' }) + @(UserHives | ForEach-Object { @{ Key = "$($_.Key)\"; Who = 'one user' } })
   $polFixed = 0; $polFound = 0
@@ -581,7 +692,8 @@ Area 'browsers' {
       $probs = @(PolicyProblems $key $pr.Name)
       if (-not $IsManaged -and -not (Forced 'browsers')) {   # forced extensions and proxies: parental controls, antivirus, schools and work do this too
         $aside = @($probs | Where-Object { $_.What -like 'forces*' }); $probs = @($probs | Where-Object { $_.What -notlike 'forces*' })
-        if ($aside.Count) { Ok 'browsers' "$($pr.Name) policy ($($r.Who)): $(($aside | ForEach-Object { $_.What } | Select-Object -Unique) -join '; '). Normal for work, school, parental controls or an antivirus, so it was left alone. If it is none of those, run the virus scan." }
+        # but it is also how adware keeps its extension in place, so it is said out loud
+        if ($aside.Count) { Warn 'browsers' "something on this PC locks $($pr.Name) ($($r.Who)): it $(($aside | ForEach-Object { $_.What } | Select-Object -Unique) -join '; and it '). Parental controls, antivirus programs, schools and work do this. If it is none of those, run the virus scan." }
       }
       if (-not $probs.Count) { continue }
       $what = ($probs | ForEach-Object { $_.What } | Select-Object -Unique) -join '; '
@@ -590,13 +702,13 @@ Area 'browsers' {
       Found 'browsers' "$($pr.Name) is locked by a policy ($($r.Who)): $what"
       if (-not (MayFix 'browsers' "Remove the $($pr.Name) policies that lock it (they are saved first)?")) { continue }
       if (-not (NeedRun 'browsers')) { continue }
-      if (-not (SaveRegKey $key)) { Warn 'browsers' "the $($pr.Name) policy could not be backed up, so it was left alone."; continue }
+      if (-not (SaveRegKey $key)) { Warn 'browsers' "the $($pr.Name) lock could not be saved first, so it was left alone. Check the stick isn't full, then run this again."; continue }
       foreach ($p in $probs) {
         if ($p.Kind -eq 'subkey') { Remove-Item -LiteralPath "$key\$($p.Name)" -Recurse -Force -ErrorAction SilentlyContinue }
         else { Remove-ItemProperty -LiteralPath $key -Name $p.Name -ErrorAction SilentlyContinue }
       }
-      if (@(PolicyProblems $key $pr.Name | Where-Object { $_.What -notlike 'forces*' -or (Forced 'browsers') }).Count -eq 0) { $polFixed++; Fixed 'browsers' "$($pr.Name) policy lock removed (saved; undo puts it back). Restart $($pr.Name) to see it." }
-      else { Warn 'browsers' "$($pr.Name) policy came back at once. Run the virus scan; something keeps re-creating it." }
+      if (@(PolicyProblems $key $pr.Name | Where-Object { $_.What -notlike 'forces*' -or (Forced 'browsers') }).Count -eq 0) { $polFixed++; Fixed 'browsers' "$($pr.Name) is no longer locked. Restart $($pr.Name) to see it" }
+      else { Warn 'browsers' "the $($pr.Name) lock came back at once, so something keeps putting it back. Run the virus scan." }
     }
   }
   # 2. local Group Policy files that re-create those policies after every restart
@@ -612,49 +724,60 @@ Area 'browsers' {
   }
   # 3. profiles (home page, search, extensions, damaged settings, Firefox proxy) via browsers.py
   $py = FindPython
-  if (-not $py) { Skipped 'browsers' 'the profile check needs the stick''s Python (Tools\Windows\python); policies were still checked'; return }
-  $act = 'scan'; $argv = @('-I', (Join-Path $Here 'browsers.py'))
-  if ($Mode -eq 'auto' -and (EnsureRun)) { $act = 'fix' }
-  $argv += $act; if ($act -eq 'fix') { $argv += '--run-dir', $script:RunDir }
-  $argv += '--managed', $(if ($IsManaged) { 'yes' } else { 'no' })
-  if (Forced 'browsers') { $argv += '--force' }
-  $out = Native $py $argv 900
-  foreach ($l in ($out -split "`r?`n")) {
-    if (-not $l) { continue }
+  if (-not $py) { Skipped 'browsers' 'home page and search engine not checked: that needs Python, which this stick doesn''t have yet. Updating the stick adds it'; return }
+  $common = @('--managed', $(if ($IsManaged) { 'yes' } else { 'no' })); if (Forced 'browsers') { $common += '--force' }
+  $script:BrFound = $false; $script:HideFound = $false
+  $each = {   # shown as they come: copying a big profile to the stick takes minutes
+    param($l)
+    if ($l -match ' FOUND browsers: ') { $script:BrFound = $true; if ($script:HideFound) { return }; CountFound 'browsers' }
+    elseif ($l -match ' FIXED browsers: ') { CountFixed 'browsers' }
+    elseif ($l -match 'WARNING: browsers: (.*)$') { CountLeft 'browsers' $Matches[1] }
     Line $l
-    if ($l -match ' FOUND ') { $script:Found++ } elseif ($l -match ' FIXED ') { $script:FixedN++ } elseif ($l -match 'WARNING:') { $script:Left++ }
   }
-  if ($Mode -eq 'ask' -and $out -match ' FOUND ' -and (MayFix 'browsers' 'Reset the affected browser profiles (bookmarks, passwords and history are kept)?') -and (EnsureRun)) {
-    $out = Native $py @('-I', (Join-Path $Here 'browsers.py'), 'fix', '--run-dir', $script:RunDir, '--managed', $(if ($IsManaged) { 'yes' } else { 'no' })) 900
-    foreach ($l in ($out -split "`r?`n")) { if ($l -and $l -notmatch ' FOUND ') { Line $l; if ($l -match ' FIXED ') { $script:FixedN++ } } }
+  $script_ = Join-Path $Here 'browsers.py'
+  if ($Mode -eq 'auto' -and (EnsureRun)) { $done = NativeLines $py (@('-I', $script_, 'fix', '--run-dir', $script:RunDir) + $common) 1800 $each }
+  else {
+    $done = NativeLines $py (@('-I', $script_, 'scan') + $common) 900 $each
+    if ($Mode -ne 'scan' -and $script:BrFound -and ($Mode -eq 'auto' -or (MayFix 'browsers' 'Reset the affected browser profiles (bookmarks, passwords and history are kept)?')) -and (NeedRun 'browsers')) {
+      $script:HideFound = $true
+      $done = NativeLines $py (@('-I', $script_, 'fix', '--run-dir', $script:RunDir) + $common) 1800 $each
+    }
   }
+  if (-not $done) { Warn 'browsers' 'the browser check did not finish. Close your browsers and run this again.' }
 }
 
 # ---------------------------------------------------------------- proxy (Windows settings and WinHTTP)
 
-Area 'proxy' {
-  $bad = @(); $alive = @(); $away = @()
+Area 'proxy' 'Internet proxy' {
+  $bad = @(); $alive = @(); $away = @(); $pac = @()
+  $seen = @{}
+  $answers = { param($h, $p) if (-not $seen.ContainsKey("${h}:$p")) { $seen["${h}:$p"] = TcpOpen $h $p }; $seen["${h}:$p"] }   # the same proxy is only tried once
+  $parts = {   # "http=http://host:8080;https=..." -> host, port
+    param($t)
+    $x = ([string]$t -split ';')[0] -replace '^[a-z]+=', '' -replace '^[a-z]+://', '' -replace '/.*$', ''
+    if ($x -match '^(.+):(\d{1,5})$') { return $x, $Matches[1], [int]$Matches[2] }; return $x, $x, 80
+  }
   foreach ($u in (UserHives)) {
     $key = "$($u.Key)\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     $v = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
     if (-not $v) { continue }
     if ($v.ProxyEnable -eq 1 -and $v.ProxyServer) {
-      $first = ([string]$v.ProxyServer -split ';')[0] -replace '^[a-z]+=', ''
-      $hp = $first -split ':'; $port = 80; if ($hp.Count -gt 1) { $port = [int]$hp[-1] }
-      if ((TcpOpen $hp[0] $port) -and -not (Forced 'proxy')) {
+      $first, $phost, $port = & $parts $v.ProxyServer
+      if ((& $answers $phost $port) -and -not (Forced 'proxy')) {
         $who = ''
-        if ($hp[0] -match '^(127\.|localhost)') {
+        if ($phost -match '^(127\.|localhost)') {
           $c = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($c) { $who = ' by ' + (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).ProcessName }
         }
         $alive += "$first$who"
-      } elseif ($hp[0] -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first
+      } elseif ($phost -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first
       } else { $bad += @{ Key = $key; Name = 'ProxyEnable'; Value = 0; What = "proxy $first doesn't answer" } }
     }
     if ($v.AutoConfigURL) {
       $h = HostOf ([string]$v.AutoConfigURL)
       if (Forced 'proxy') { $bad += @{ Key = $key; Name = 'AutoConfigURL'; Value = $null; What = "a proxy script from $h" } }
-      else { $alive += "script from $h" }
+      elseif ($IsManaged -or $h -match '^(127\.|localhost$|wpad)' -or $h -notmatch '\.') { $alive += "script from $h" }
+      else { $pac += $h }
     }
   }
   # WinHTTP (system services) proxy: read from the registry so it works in every Windows language
@@ -669,14 +792,16 @@ Area 'proxy' {
     }
   }
   if ($whServer) {
-    $first = ($whServer -split ';')[0] -replace '^[a-z]+=', ''; $hp = $first -split ':'; $port = 80; if ($hp.Count -gt 1) { $port = [int]$hp[-1] }
-    $up = TcpOpen $hp[0] $port
-    if (-not $up -and $hp[0] -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first }
-    elseif (-not $up -or (Forced 'proxy')) { $bad += @{ WinHttp = $true; What = "system (WinHTTP) proxy $first doesn't answer" } } else { $alive += "WinHTTP $first" }
+    $first, $phost, $port = & $parts $whServer
+    $up = & $answers $phost $port
+    if (-not $up -and $phost -notmatch '^(127\.|localhost)' -and -not (Forced 'proxy')) { $away += $first }
+    elseif (-not $up -or (Forced 'proxy')) { $bad += @{ WinHttp = $true; What = "the proxy Windows itself uses ($first) doesn't answer" } } else { $alive += $first }
   }
-  if ($away.Count) { Warn 'proxy' "a proxy is set that can't be reached from here ($(($away | Select-Object -Unique) -join ', ')). It was left alone, because work and school proxies only answer on their own network or VPN. If it isn't yours, switch it off in Settings > Network & internet > Proxy." }
+  if ($away.Count) { Warn 'proxy' "a proxy is set that can't be reached from here ($(($away | Select-Object -Unique) -join ', ')), so it was left alone. If it is from work or school, join their network or VPN; if it isn't yours, switch it off in Settings > Network & internet > Proxy." }
+  # on a PC nobody manages, a proxy script from the internet is how some viruses read what you browse
+  if ($pac.Count) { Warn 'proxy' "all browsing goes through a proxy script from $(($pac | Select-Object -Unique) -join ', '). If your work, school or VPN didn't set that, switch it off in Settings > Network & internet > Proxy, then run the virus scan." }
   if (-not $bad.Count) {
-    if ($away.Count) { return }
+    if ($away.Count -or $pac.Count) { return }
     if ($alive.Count) { Ok 'proxy' "a proxy is set ($(($alive | Select-Object -Unique) -join ', ')). Normal for work, school, a VPN or an ad blocker. If it is none of those, switch it off in Settings > Network & internet > Proxy." }
     else { Ok 'proxy' 'no proxy set; connections go straight out' }
     return
@@ -696,30 +821,42 @@ Area 'proxy' {
     $now = (Get-ItemProperty -LiteralPath $b.Key -ErrorAction SilentlyContinue).($b.Name)
     if (($b.Name -eq 'ProxyEnable' -and $now -ne 0) -or ($b.Name -eq 'AutoConfigURL' -and $now)) { $still++ }
   }
-  if (-not $still) { Fixed 'proxy' 'proxy switched off (old settings saved; undo puts them back). Restart open programs to use the direct connection.' }
-  else { Warn 'proxy' 'the proxy came back. Run the virus scan; a program keeps setting it.' }
+  if (-not $still) { Fixed 'proxy' 'proxy switched off. Close and reopen your programs to use it' }
+  else { Warn 'proxy' 'the proxy came back, so a program keeps setting it. Run the virus scan.' }
 }
 
 # ---------------------------------------------------------------- Windows Update
 
-Area 'update' {
+Area 'update' 'Windows Update' {
   $svcBad = @()
   foreach ($n in 'wuauserv', 'bits', 'cryptsvc', 'UsoSvc') {
     $s = Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
     if ($s -and $s.StartMode -eq 'Disabled') { $svcBad += $n }
   }
-  $fails = @(RecentEvents 'System' 'Microsoft-Windows-WindowsUpdateClient' @(20) 30)
+  # updates that failed and did not go in later. Store apps (named like 9NBLGGH4NNS1-Maker.App) are not Windows updates
+  $worked = @{}; $fails = @()
+  foreach ($e in (RecentEvents 'System' 'Microsoft-Windows-WindowsUpdateClient' @(19, 20) 30 0 'update')) {   # newest first
+    if ($e.Id -eq 19) { if ($e.Properties.Count) { $worked[[string]$e.Properties[0].Value] = 1 } }
+    else { $t = if ($e.Properties.Count -gt 1) { [string]$e.Properties[1].Value } else { '' }; if ($t -notmatch '^9[A-Z0-9]{11}-' -and -not ($t -and $worked.ContainsKey($t))) { $fails += $t } }
+  }
   $pendingReboot = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
-  if (-not $svcBad.Count -and $fails.Count -lt 3 -and -not (Forced 'update')) {
-    if ($pendingReboot) { Warn 'update' 'updates are waiting for a restart. Restart the computer to finish them.' }
-    else { Ok 'update' "Windows Update services are on; $($fails.Count) failed install(s) in the last 30 days" }
+  # people switch updates off on purpose, and so do some viruses: say so, and only switch them on when asked
+  $off = @($svcBad | Where-Object { $_ -in 'wuauserv', 'UsoSvc' })
+  if ($off.Count -and $Mode -ne 'ask' -and -not (Forced 'update')) {
+    Warn 'update' "Windows Update is switched off, so this PC gets no security fixes. If you want updates: press Win+R, type services.msc, open $((@{ wuauserv = 'Windows Update'; UsoSvc = 'Update Orchestrator Service' })[$off[0]]), set Startup type to Manual, press OK and restart. If you didn't switch it off yourself, run the virus scan too."
     return
   }
-  if ($svcBad.Count) { Found 'update' "Windows Update is switched off ($($svcBad -join ', ') disabled)" }
-  if ($fails.Count -ge 3) { Found 'update' "$($fails.Count) updates failed to install in the last 30 days" }
+  if (-not $svcBad.Count -and ($fails.Count -lt 3 -or $pendingReboot) -and -not (Forced 'update')) {
+    if ($pendingReboot) { Warn 'update' "updates are waiting for a restart$(if ($fails.Count -ge 3) { ', and some have failed' }). Restart the computer to finish them." }
+    else { Ok 'update' "Windows Update is on and working" }
+    return
+  }
+  if ($svcBad.Count) { Found 'update' 'a service Windows Update needs is switched off' }
+  if ($fails.Count -ge 3) { Found 'update' "updates keep failing to install ($($fails.Count) times in the last 30 days)" }
   if (-not (MayFix 'update' 'Reset Windows Update (old folders are kept, renamed)?')) { return }
   if (-not (NeedRun 'update')) { return }
   $defaults = @{ wuauserv = 'Manual'; bits = 'Manual'; cryptsvc = 'Automatic'; UsoSvc = 'Automatic' }
+  Note 'Resetting Windows Update. This can take a few minutes...'
   foreach ($n in $svcBad) { SaveService $n; Set-Service -Name $n -StartupType $defaults[$n] -ErrorAction SilentlyContinue }
   $stop = 'wuauserv', 'UsoSvc', 'DoSvc', 'bits', 'cryptsvc'
   foreach ($n in $stop) { try { Stop-Service -Name $n -Force -ErrorAction Stop } catch { Detail "stop $n : $($_.Exception.Message)" } }
@@ -727,34 +864,43 @@ Area 'update' {
   $renamed = 0
   foreach ($p in "$env:SystemRoot\SoftwareDistribution", "$env:SystemRoot\System32\catroot2") { if (QRename $p) { $renamed++ } }
   foreach ($n in 'cryptsvc', 'bits', 'wuauserv', 'UsoSvc') { try { Start-Service -Name $n -ErrorAction Stop } catch { Detail "start $n : $($_.Exception.Message)" } }
-  # component store: clean up only when Windows itself recommends it (updates stay uninstallable: no /ResetBase)
-  $an = Native "$env:SystemRoot\System32\dism.exe" @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore', '/English') 1800
+  # component store: only when asked for (it can take an hour and repairs nothing by itself), and only when Windows
+  # itself recommends it (updates stay uninstallable: no /ResetBase)
   $cleaned = ''
-  if ($an -match 'Cleanup Recommended\s*:\s*Yes') {
-    Record @('NOTE', 'DISM StartComponentCleanup ran (Windows maintenance; installed updates can still be removed)')
-    Native "$env:SystemRoot\System32\dism.exe" @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 3600 | Out-Null
-    if ($script:NativeRc -eq 0) { $cleaned = '; leftover update files cleaned up by Windows'' own maintenance' }
+  if ((Forced 'update')) {
+    Note 'Checking for leftover update files. This can take 10 minutes or more...'
+    $an = Native "$env:SystemRoot\System32\dism.exe" @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore', '/English') 1800
+    if ($an -match 'Cleanup Recommended\s*:\s*Yes') {
+      Note 'Clearing leftover update files. This can take up to an hour...'
+      Record @('NOTE', 'DISM StartComponentCleanup ran (Windows maintenance; installed updates can still be removed)')
+      Native "$env:SystemRoot\System32\dism.exe" @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/English') 3600 | Out-Null
+      if ($script:NativeRc -eq 0) { $cleaned = '; leftover update files cleared' }
+    }
   }
   # verify: services run and a search for updates works (only when online)
   $running = @('cryptsvc', 'bits', 'wuauserv' | Where-Object { (Get-Service -Name $_ -ErrorAction SilentlyContinue).Status -eq 'Running' }).Count
   $online = TcpOpen 'www.msftconnecttest.com' 80
   $verify = ''
   if ($online) {
+    Note 'Asking Windows to look for updates, to see that it works. This can take up to 5 minutes...'
     $job = Start-Job { try { $s = New-Object -ComObject Microsoft.Update.Session; $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and Type='Software'"); 'OK ' + $r.Updates.Count } catch { 'ERR ' + ('{0:X8}' -f $_.Exception.HResult) } }
     if (Wait-Job $job -Timeout 300) { $verify = [string](Receive-Job $job) } else { $verify = 'SLOW' }
     Remove-Job $job -Force -ErrorAction SilentlyContinue
   }
   if ($running -ge 2 -and ($verify -like 'OK*' -or -not $online -or $verify -eq 'SLOW')) {
-    $extra = if ($verify -like 'OK*') { "; it can check for updates again ($($verify.Substring(3)) waiting)" } elseif ($verify -eq 'SLOW') { '; the first check is still running' } else { '; connect to the internet and open Settings > Windows Update' }
-    Fixed 'update' "Windows Update reset ($renamed old folder(s) kept, renamed .unbrick-$Stamp)$extra$cleaned"
+    MarkDone 'update'
+    $extra = if ($verify -like 'OK*') { ' and can look for updates again' } elseif ($verify -eq 'SLOW') { '; its first look for updates is still running' } else { '; go online and open Settings > Windows Update' }
+    Detail "$renamed old folder(s) renamed .unbrick-$Stamp"
+    Fixed 'update' "Windows Update was reset$extra$cleaned"
   } else {
-    Warn 'update' "Windows Update was reset but still can't check for updates ($verify). Restart the computer and try Settings > Windows Update again."
+    Detail "update search: $verify"
+    Warn 'update' "Windows Update was reset but still can't look for updates. Restart the computer and try Settings > Windows Update again."
   }
 }
 
 # ---------------------------------------------------------------- Microsoft Store and built-in apps
 
-Area 'store' {
+Area 'store' 'Microsoft Store and built-in apps' {
   $important = 'Microsoft.WindowsStore', 'Microsoft.DesktopAppInstaller', 'Microsoft.Windows.Photos', 'Microsoft.WindowsCalculator', 'Microsoft.WindowsNotepad', 'Microsoft.WindowsTerminal', 'Microsoft.ScreenSketch', 'Microsoft.Windows.StartMenuExperienceHost', 'Microsoft.Windows.ShellExperienceHost', 'MicrosoftWindows.Client.CBS', 'Microsoft.SecHealthUI'
   $mine = @(Get-AppxPackage -ErrorAction SilentlyContinue)
   if (-not $mine.Count) { Skipped 'store' 'app list unavailable here (Windows Server or a very old Windows)'; return }
@@ -765,13 +911,13 @@ Area 'store' {
     if ($other) { $missing += $other }
   }
   $storeCache = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache'
-  if (-not $broken.Count -and -not $missing.Count -and -not (Forced 'store')) { Ok 'store' "Microsoft Store and $($mine.Count) installed apps are registered correctly"; return }
+  if (-not $broken.Count -and -not $missing.Count -and -not (Forced 'store')) { Ok 'store' "the Microsoft Store and $($mine.Count) installed apps are in order"; return }
   foreach ($b in $broken) { Found 'store' "$($b.Name) is damaged ($($b.Status))" }
   if ($missing.Count) { Found 'store' 'the Microsoft Store is missing for this user' }
   if (-not (MayFix 'store' 'Re-register the damaged apps (nothing is removed)?')) { return }
   if (-not (NeedRun 'store')) { return }
   Record @('NOTE', 'apps re-registered (nothing removed, nothing to undo)')
-  $okN = 0
+  $okN = 0; Note 'Setting the damaged apps up again. This can take a minute...'
   foreach ($p in @($broken + $missing)) {
     $man = Join-Path $p.InstallLocation 'AppxManifest.xml'
     if (-not (Test-Path -LiteralPath $man)) { continue }
@@ -780,16 +926,16 @@ Area 'store' {
   if ((Forced 'store') -and (Test-Path -LiteralPath $storeCache)) { QRename $storeCache | Out-Null }
   $after = @(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Status -and [string]$_.Status -ne 'Ok' -and $_.SignatureKind -ne 'Developer' })
   $storeBack = [bool](Get-AppxPackage -Name 'Microsoft.WindowsStore' -ErrorAction SilentlyContinue)
-  if (-not $after.Count -and ($storeBack -or -not $missing.Count)) { Fixed 'store' "$okN app(s) re-registered; the Store and built-in apps open again$(if (Forced 'store') { '; Store cache reset' })" }
-  else { Warn 'store' "$($after.Count) app(s) are still damaged. Open Settings > Apps > Installed apps, pick the app, Advanced options, Repair." }
+  if (-not $after.Count -and ($storeBack -or -not $missing.Count)) { Fixed 'store' "$(Some $okN 'app') set up again; try opening $(if ($okN -eq 1) { 'it' } else { 'them' }) now" }
+  else { Warn 'store' "$(Some $after.Count 'app') still damaged. Open Settings > Apps > Installed apps, pick the app, Advanced options, Repair." }
 }
 
 # ---------------------------------------------------------------- Outlook and Office
 
-Area 'office' {
+Area 'office' 'Outlook and Office' {
   $c2r = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
   $apps = 'OUTLOOK.EXE', 'WINWORD.EXE', 'EXCEL.EXE', 'POWERPNT.EXE', 'ONENOTE.EXE'
-  $crash = @{}; foreach ($a in $apps) { $c = @(AppCrashes $a 14); if ($c.Count) { $crash[$a] = $c } }
+  $crash = @{}; foreach ($a in $apps) { $c = @(AppCrashes $a 14 'office'); if ($c.Count) { $crash[$a] = $c } }
   $disabled = @()
   foreach ($u in (UserHives)) {
     foreach ($ver in '16.0', '15.0') {
@@ -803,7 +949,7 @@ Area 'office' {
     return
   }
   if (-not $worst.Count -and -not (Forced 'office')) { Ok 'office' 'Office apps are not crashing'; return }
-  foreach ($a in $worst) { Found 'office' "$a crashed $($crash[$a].Count) times in the last 2 weeks (faulting part: $(FaultModule $crash[$a][0]))" }
+  foreach ($a in $worst) { Found 'office' "$((@{ 'OUTLOOK.EXE' = 'Outlook'; 'WINWORD.EXE' = 'Word'; 'EXCEL.EXE' = 'Excel'; 'POWERPNT.EXE' = 'PowerPoint'; 'ONENOTE.EXE' = 'OneNote' })[$a]) crashed $($crash[$a].Count) times in the last 2 weeks" }
   if (-not (MayFix 'office' 'Repair Office (switch off a crashing add-in, run Office Quick Repair)?')) { return }
   if (-not (NeedRun 'office')) { return }
   $done = @()
@@ -842,23 +988,27 @@ Area 'office' {
   # 3. Office Quick Repair (offline, keeps settings and files)
   $c2rExe = "$env:CommonProgramFiles\Microsoft Shared\ClickToRun\OfficeClickToRun.exe"
   if ($c2r -and (Test-Path -LiteralPath $c2rExe) -and -not (Get-Process -Name OUTLOOK, WINWORD, EXCEL, POWERPNT -ErrorAction SilentlyContinue)) {
+    Note "Running Office's own Quick Repair. This can take 10 minutes or more..."
     Record @('NOTE', 'Office Quick Repair ran (restores Office program files only; nothing to undo)')
     $plat = if ($c2r.Platform) { $c2r.Platform } else { 'x64' }
     $cult = if ($c2r.ClientCulture) { $c2r.ClientCulture } else { 'en-us' }
     Native $c2rExe @('scenario=Repair', "platform=$plat", "culture=$cult", 'RepairType=QuickRepair', 'forceappshutdown=False', 'DisplayLevel=False') 2400 | Out-Null
     if ($script:NativeRc -eq 0) { $done += 'Office Quick Repair finished' } else { Detail "quick repair rc $($script:NativeRc)" }
   }
-  if ($done.Count) { Fixed 'office' ((($done | Select-Object -Unique) -join '; ') + '. Open the app to check; if Outlook still fails, start it in safe mode: press Win+R, type outlook.exe /safe') }
-  else { Warn 'office' 'nothing could be repaired automatically. Close all Office apps, then Settings > Apps > Microsoft 365 > Modify > Online Repair.' }
+  if ($done.Count) { MarkDone 'office'; Fixed 'office' ((($done | Select-Object -Unique) -join '; ') + '. Open the app to see that it works') }
+  else { Warn 'office' 'Office could not be repaired automatically. Close all Office apps, then open Settings > Apps > Microsoft 365 > Modify > Online Repair.' }
 }
 
 # ---------------------------------------------------------------- printers
 
-Area 'printers' {
+Area 'printers' 'Printers' {
   $sp = Get-Service -Name Spooler -ErrorAction SilentlyContinue
   if (-not $sp) { Skipped 'printers' 'the print service is not installed'; return }
   $svc = Get-CimInstance Win32_Service -Filter "Name='Spooler'" -ErrorAction SilentlyContinue
-  $crashes = @(RecentEvents 'System' 'Service Control Manager' @(7031, 7034) 7 | Where-Object { $_.Properties.Count -and ([string]$_.Properties[0].Value) -eq $sp.DisplayName }).Count
+  if ($svc.StartMode -eq 'Disabled' -and $Mode -ne 'ask' -and -not (Forced 'printers')) {   # often done on purpose, against break-ins through the print service
+    Ok 'printers' 'printing is switched off on this PC, so it was left off. If you want to print: press Win+R, type services.msc, open Print Spooler, set Startup type to Automatic, press OK and restart'; return
+  }
+  $crashes = @(RecentEvents 'System' 'Service Control Manager' @(7031, 7034) 7 0 'printers' | Where-Object { $_.Properties.Count -and ([string]$_.Properties[0].Value) -eq $sp.DisplayName }).Count
   $spool = "$env:SystemRoot\System32\spool\PRINTERS"
   $old = @(Get-ChildItem -LiteralPath $spool -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-$StuckMin) })
   $errJobs = @()
@@ -867,7 +1017,7 @@ Area 'printers' {
   if ($svc.StartMode -eq 'Disabled') { $problems += 'the print service is switched off' }
   elseif ($sp.Status -ne 'Running') { $problems += 'the print service is not running' }
   if ($crashes -ge 2) { $problems += "the print service crashed $crashes times this week" }
-  if ($old.Count -or $errJobs.Count) { $problems += "$([Math]::Max([int]($old.Count / 2), $errJobs.Count)) print job(s) stuck for more than $StuckMin minutes" }
+  if ($old.Count -or $errJobs.Count) { $problems += "$(Some ([Math]::Max([Math]::Max(1, [int]($old.Count / 2)), $errJobs.Count)) 'print job') stuck in the queue" }
   if (-not $problems.Count -and -not (Forced 'printers')) { Ok 'printers' 'print service running, no stuck print jobs'; return }
   foreach ($p in $problems) { Found 'printers' $p }
   if (-not (MayFix 'printers' 'Clear the stuck print queue (jobs are kept) and restart the print service?')) { return }
@@ -878,15 +1028,18 @@ Area 'printers' {
   $moved = 0
   foreach ($f in (Get-ChildItem -LiteralPath $spool -File -ErrorAction SilentlyContinue)) { if (QMove $f.FullName) { $moved++ } }
   try { Start-Service -Name Spooler -ErrorAction Stop } catch { Detail "start spooler: $($_.Exception.Message)" }
-  Start-Sleep -Seconds 3
+  [void](WaitFor 5 { (Get-Service -Name Spooler).Status -eq 'Running' })
   $left = @(Get-ChildItem -LiteralPath $spool -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-$StuckMin) }).Count
-  if ((Get-Service -Name Spooler).Status -eq 'Running' -and -not $left) { Fixed 'printers' "print queue cleared ($moved spool file(s) kept on the stick; undo puts the jobs back), print service running" }
+  if ((Get-Service -Name Spooler).Status -eq 'Running' -and -not $left) { if ($crashes -ge 2) { MarkDone 'printers' }; Fixed 'printers' "$(if ($moved) { 'the stuck print jobs were taken out of the queue (undo puts them back) and ' })the print service was restarted" }
   else { Warn 'printers' 'the print service still has trouble. Restart the computer; if it keeps crashing, remove and re-add the printer in Settings > Printers.' }
 }
 
 # ---------------------------------------------------------------- audio
 
-Area 'audio' {
+# switched off in Device Manager on purpose: Windows calls that an error too, but it isn't one
+function SwitchedOff($d) { return ([string]$d.Problem -match 'DISABLED|^22$' -or [string]$d.ConfigManagerErrorCode -match 'DISABLED|^22$') }
+
+Area 'audio' 'Sound' {
   $problems = @()
   foreach ($n in 'AudioEndpointBuilder', 'Audiosrv') {
     $s = Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
@@ -894,7 +1047,7 @@ Area 'audio' {
   }
   $render = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'
   $active = @(Get-ChildItem -LiteralPath $render -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name DeviceState -ErrorAction SilentlyContinue).DeviceState -eq 1 })
-  $badDev = @(Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Error' })
+  $badDev = @(Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Error' -and -not (SwitchedOff $_) })
   $haveCore = LoadAudio
   $def = ''; $muted = $false; $level = -1
   if ($haveCore -and $active.Count) { try { $def = [UnbrickAudio.Audio]::DefaultId(); if ($def) { $muted = [UnbrickAudio.Audio]::Muted(); $level = [UnbrickAudio.Audio]::Level() } } catch { Detail "audio read: $($_.Exception.Message)" } }
@@ -903,9 +1056,16 @@ Area 'audio' {
   if ($badDev.Count) { $what += 'the sound device has a driver error' }
   elseif (-not $active.Count) { $what += 'no speakers or headphones are connected or switched on' }
   elseif ($haveCore -and -not $def) { $what += 'no output is chosen for sound' }
-  elseif ($muted) { $what += 'sound is muted' }
-  elseif ($level -ge 0 -and $level -lt 0.01) { $what += 'the volume is at zero' }
-  if (-not $what.Count -and -not (Forced 'audio')) { Ok 'audio' "sound service running, $($active.Count) output(s), not muted"; return }
+  $quiet = ''
+  if (-not $what.Count) { if ($muted) { $quiet = 'muted' } elseif ($level -ge 0 -and $level -lt 0.01) { $quiet = 'turned down to zero' } }
+  if ($quiet) {   # most people mute on purpose, so nobody is surprised by sound: only on request
+    if ($Mode -eq 'ask' -or (Forced 'audio')) { $what += "sound is $quiet" }
+    else { Ok 'audio' "sound works, but it is $quiet. It was left like that; use the volume keys or the speaker icon to turn it up"; return }
+  }
+  if (-not $what.Count -and -not (Forced 'audio')) { Ok 'audio' 'sound works and an output is chosen'; return }
+  if (-not $problems.Count -and -not $badDev.Count -and -not $active.Count -and -not (Forced 'audio')) {
+    Warn 'audio' 'no speakers or headphones were found. Check the cable or the Bluetooth connection, or look in Settings > System > Sound.'; return
+  }
   foreach ($w in $what) { Found 'audio' $w }
   if (-not (MayFix 'audio' 'Repair sound (restart the sound service, choose an output, unmute)?')) { return }
   if (-not (NeedRun 'audio')) { return }
@@ -915,34 +1075,36 @@ Area 'audio' {
   }
   if ($problems.Count -or (Forced 'audio')) { try { Restart-Service -Name Audiosrv -Force -ErrorAction Stop } catch { try { Start-Service AudioEndpointBuilder, Audiosrv -ErrorAction Stop } catch { Detail "audio svc: $($_.Exception.Message)" } } }
   foreach ($d in $badDev) { Native "$env:SystemRoot\System32\pnputil.exe" @('/restart-device', $d.InstanceId) 60 | Out-Null }
-  Start-Sleep -Seconds 3
+  if ($problems.Count -or $badDev.Count) { Start-Sleep -Seconds 3 }
   if ($haveCore) {
     try {
       $ids = @([UnbrickAudio.Audio]::Active())
       if (-not [UnbrickAudio.Audio]::DefaultId() -and $ids.Count) { Record @('AUDIO_DEFAULT', ''); [UnbrickAudio.Audio]::SetDefault($ids[0]) }
-      if ([UnbrickAudio.Audio]::DefaultId()) {
+      if ([UnbrickAudio.Audio]::DefaultId() -and ($quiet -or (Forced 'audio'))) {
         $m = [UnbrickAudio.Audio]::Muted(); $l = [UnbrickAudio.Audio]::Level()
         if ($m -or ($l -ge 0 -and $l -lt 0.01)) { Record @('AUDIO_VOL', [string]$l, [string]$m); [UnbrickAudio.Audio]::SetMute($false); if ($l -lt 0.01) { [UnbrickAudio.Audio]::SetLevel(0.5) } }
       }
     } catch { Detail "audio fix: $($_.Exception.Message)" }
   }
   $okSvc = (Get-Service Audiosrv -ErrorAction SilentlyContinue).Status -eq 'Running'
-  $okDef = (-not $haveCore) -or ([UnbrickAudio.Audio]::DefaultId() -and -not [UnbrickAudio.Audio]::Muted())
-  if ($okSvc -and $okDef) { Fixed 'audio' 'sound service running, an output is chosen and it is not muted' }
+  $okDef = (-not $haveCore) -or [UnbrickAudio.Audio]::DefaultId()
+  $okDev = -not @(Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Error' -and -not (SwitchedOff $_) }).Count
+  if ($okSvc -and $okDef -and $okDev) { Fixed 'audio' "sound works again$(if (-not $quiet -and $haveCore -and [UnbrickAudio.Audio]::Muted()) { '. It is still muted; use the volume keys to turn it up' })" }
+  elseif ($okSvc -and -not $okDev) { Warn 'audio' 'the sound device still has a driver error. Get its driver from the PC maker''s website, or run Missing drivers in Unbrick.' }
   else { Warn 'audio' 'sound is still missing. Check the speaker cable or Bluetooth headphones; in Settings > System > Sound pick your output; restart if none is listed.' }
 }
 
 # ---------------------------------------------------------------- Bluetooth
 
-Area 'bluetooth' {
+Area 'bluetooth' 'Bluetooth' {
   $radios = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.Present })
   if (-not $radios.Count) { Skipped 'bluetooth' 'this computer has no Bluetooth'; return }
-  $bad = @($radios | Where-Object { $_.Status -eq 'Error' })
+  $bad = @($radios | Where-Object { $_.Status -eq 'Error' -and -not (SwitchedOff $_) })
   $svc = Get-CimInstance Win32_Service -Filter "Name='bthserv'" -ErrorAction SilentlyContinue
   $what = @()
   if ($svc -and $svc.StartMode -eq 'Disabled') { $what += 'the Bluetooth service is switched off' }
-  if ($bad.Count) { $what += "$($bad.Count) Bluetooth part(s) have a driver error" }
-  if (-not $what.Count -and -not (Forced 'bluetooth')) { Ok 'bluetooth' 'Bluetooth adapter and service healthy'; return }
+  if ($bad.Count) { $what += 'Bluetooth has a driver error' }
+  if (-not $what.Count -and -not (Forced 'bluetooth')) { Ok 'bluetooth' $(if (@($radios | Where-Object { SwitchedOff $_ }).Count) { 'part of Bluetooth is switched off in Device Manager, so it was left off' } else { 'Bluetooth is working' }); return }
   foreach ($w in $what) { Found 'bluetooth' $w }
   if (-not (MayFix 'bluetooth' 'Restart Bluetooth (paired devices are kept)?')) { return }
   if (-not (NeedRun 'bluetooth')) { return }
@@ -952,7 +1114,7 @@ Area 'bluetooth' {
     Native "$env:SystemRoot\System32\pnputil.exe" @('/restart-device', $d.InstanceId) 60 | Out-Null
   }
   Start-Sleep -Seconds 4
-  $still = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.Present -and $_.Status -eq 'Error' }).Count
+  $still = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.Present -and $_.Status -eq 'Error' -and -not (SwitchedOff $_) }).Count
   if (-not $still -and (Get-Service bthserv).Status -eq 'Running') { Fixed 'bluetooth' 'Bluetooth restarted; paired devices kept' }
   else { Warn 'bluetooth' 'Bluetooth still has a driver error. Shut down fully (hold Shift while clicking Shut down), start again, then update the Bluetooth driver from the maker''s website.' }
 }
@@ -960,21 +1122,31 @@ Area 'bluetooth' {
 # ---------------------------------------------------------------- Wi-Fi
 
 function WifiAdapter { Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.NdisPhysicalMedium -eq 9 -or $_.PhysicalMediaType -match '802\.11' } | Select-Object -First 1 }
-function Online { return [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { [string]$_.IPv4Connectivity -eq 'Internet' }) }
+function Online { return [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { [string]$_.IPv4Connectivity -eq 'Internet' -or [string]$_.IPv6Connectivity -eq 'Internet' }) }
 
-Area 'wifi' {
+function CutByUnbrick {   # Live protection switches the network off during an attack; that must not be undone here
+  $f = Join-Path $env:ProgramData 'RepairStickGuardian\cut-adapters.txt'
+  if ((Test-Path -LiteralPath $f) -and (Get-Content -LiteralPath $f -ErrorAction SilentlyContinue | Where-Object { $_ })) { return $true }
+  $f = Join-Path $env:ProgramData 'Unbrick\behaviour\state.json'
+  try { return [bool]@((Get-Content -LiteralPath $f -Raw -ErrorAction Stop | ConvertFrom-Json).network_off | Where-Object { $_ }).Count } catch { return $false }
+}
+
+Area 'wifi' 'Wi-Fi' {
   $ad = WifiAdapter
   if (-not $ad) { Skipped 'wifi' 'this computer has no Wi-Fi'; return }
+  if ($ad.Status -eq 'Disabled' -and (CutByUnbrick)) {
+    Warn 'wifi' 'Unbrick switched the network off because a program was attacking this PC, so it was left off. Run Repair first. After that, choose "Guardian: turn the network back on" in the Unbrick menu.'; return
+  }
   $netsh = "$env:SystemRoot\System32\netsh.exe"
   $wlan = Get-CimInstance Win32_Service -Filter "Name='WlanSvc'" -ErrorAction SilentlyContinue
+  if ($wlan -and $wlan.State -ne 'Running' -and (Online) -and -not (Forced 'wifi')) { Ok 'wifi' 'Wi-Fi is switched off, but this computer is online another way'; return }
   if ($wlan -and $wlan.State -ne 'Running') {
     Found 'wifi' 'the Wi-Fi service (WLAN AutoConfig) is not running'
     if (-not (MayFix 'wifi' 'Start the Wi-Fi service?')) { return }
     if (-not (NeedRun 'wifi')) { return }
     if ($wlan.StartMode -eq 'Disabled') { SaveService 'WlanSvc'; Set-Service WlanSvc -StartupType Automatic }
     try { Start-Service WlanSvc -ErrorAction Stop } catch { Detail "wlansvc: $($_.Exception.Message)" }
-    Start-Sleep -Seconds 5
-    if ((Get-Service WlanSvc).Status -eq 'Running') { Fixed 'wifi' 'Wi-Fi service started' } else { Warn 'wifi' 'the Wi-Fi service will not start. Restart the computer.'; return }
+    if (WaitFor 5 { (Get-Service WlanSvc).Status -eq 'Running' }) { Fixed 'wifi' 'Wi-Fi service started' } else { Warn 'wifi' 'the Wi-Fi service will not start. Restart the computer.'; return }
   }
   $ad = WifiAdapter
   if ($ad.Status -eq 'Disabled') {
@@ -984,10 +1156,12 @@ Area 'wifi' {
     if (-not (NeedRun 'wifi')) { return }
     Record @('NETADAPTER_DISABLE', $ad.Name)
     Enable-NetAdapter -Name $ad.Name -Confirm:$false -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 12; $ad = WifiAdapter
+    Note 'Waiting for Wi-Fi to connect...'
+    if (WaitFor 15 { (WifiAdapter).Status -eq 'Up' }) { Fixed 'wifi' 'Wi-Fi is on and connected again'; return }
+    $ad = WifiAdapter
   }
   if ($ad.Status -eq 'Up' -and ((Online) -or -not (Forced 'wifi'))) {
-    if (Online) { Ok 'wifi' 'Wi-Fi connected and online' } else { Ok 'wifi' 'Wi-Fi connected (no internet behind it right now; check the router)' }
+    if (Online) { Ok 'wifi' 'Wi-Fi connected and online' } else { Warn 'wifi' 'Wi-Fi is connected, but there is no internet behind it. Switch the router off for 30 seconds and on again.' }
     return
   }
   if ((Online) -and -not (Forced 'wifi')) { Ok 'wifi' 'Wi-Fi is not connected, but this computer is online another way'; return }
@@ -997,12 +1171,14 @@ Area 'wifi' {
   $saved = @(); foreach ($x in (Get-ChildItem -LiteralPath $tmp -Filter *.xml -ErrorAction SilentlyContinue)) { try { $xml = [xml][IO.File]::ReadAllText($x.FullName); $saved += [pscustomobject]@{ Name = $xml.WLANProfile.name; Ssid = $xml.WLANProfile.SSIDConfig.SSID.name; File = $x.FullName } } catch {} }
   $vis = @((Native $netsh @('wlan', 'show', 'networks')) -split "`r?`n" | Where-Object { $_ -match '^SSID \d+ : (.+)$' } | ForEach-Object { ($_ -replace '^SSID \d+ : ', '').Trim() })
   $pick = $saved | Where-Object { $vis -contains $_.Ssid } | Select-Object -First 1
+  if (-not $vis.Count) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; Warn 'wifi' 'Wi-Fi is on but not connected, and Windows sees no networks nearby. Move closer to the router, check it is switched on, then click the Wi-Fi icon and pick your network.'; return }
   if (-not $pick) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; Ok 'wifi' 'Wi-Fi is on; none of your saved networks is in range right now'; return }
   Found 'wifi' 'a saved Wi-Fi network is in range but not connected'
   if (-not (MayFix 'wifi' 'Reconnect (forget and re-join the network; its saved password is kept)?')) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return }
-  if (-not (NeedRun 'wifi')) { return }
+  if (-not (NeedRun 'wifi')) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; return }
+  Note 'Reconnecting. This can take half a minute...'
   Native $netsh @('wlan', 'connect', "name=$($pick.Name)") | Out-Null
-  Start-Sleep -Seconds 12
+  [void](WaitFor 12 { (WifiAdapter).Status -eq 'Up' })
   if ((WifiAdapter).Status -ne 'Up') {
     # forget and re-join: the exported profile (with its encrypted password) is kept on the stick and re-added at once
     $rel = QCopy $pick.File
@@ -1010,26 +1186,26 @@ Area 'wifi' {
     Native $netsh @('wlan', 'delete', 'profile', "name=$($pick.Name)") | Out-Null
     Native $netsh @('wlan', 'add', 'profile', "filename=$($pick.File)", 'user=all') | Out-Null
     Native $netsh @('wlan', 'connect', "name=$($pick.Name)") | Out-Null
-    Start-Sleep -Seconds 15
+    [void](WaitFor 15 { (WifiAdapter).Status -eq 'Up' })
   }
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
   $back = (Native $netsh @('wlan', 'show', 'profiles')) -match [regex]::Escape($pick.Name)
-  if ((WifiAdapter).Status -eq 'Up') { Fixed 'wifi' "reconnected to your saved Wi-Fi network (all saved networks kept$(if (-not $back) { '; WARNING the network profile needs re-adding' }))" }
+  if ((WifiAdapter).Status -eq 'Up') { Fixed 'wifi' "reconnected to your saved Wi-Fi network$(if (-not $back) { '. Windows may ask for its password once more next time' })" }
   else { Warn 'wifi' 'could not reconnect. Your saved networks are kept. Restart the router, then click the Wi-Fi icon and pick your network.' }
 }
 
 # ---------------------------------------------------------------- Windows Search index
 
-Area 'search' {
+Area 'search' 'Windows search' {
   $s = Get-CimInstance Win32_Service -Filter "Name='WSearch'" -ErrorAction SilentlyContinue
   if (-not $s) { Skipped 'search' 'Windows Search is not installed'; return }
-  if ($s.StartMode -eq 'Disabled' -and -not (Forced 'search')) { Ok 'search' 'Windows Search is switched off (on purpose?). Run with -Force search to switch it on.'; return }
-  $errs = @(RecentEvents 'Application' 'Microsoft-Windows-Search' $null 7 2).Count
+  if ($s.StartMode -eq 'Disabled' -and -not (Forced 'search')) { Ok 'search' 'Windows Search is switched off on this PC, so it was left off'; return }
+  $errs = @(RecentEvents 'Application' 'Microsoft-Windows-Search' $null 7 2 'search').Count
   $what = @()
   if ($s.StartMode -eq 'Disabled') { $what += 'Windows Search is switched off' }
   elseif ($s.State -ne 'Running') { $what += 'the search service is not running' }
   if ($errs -ge 5) { $what += "the search index reported $errs errors this week" }
-  if (-not $what.Count -and -not (Forced 'search')) { Ok 'search' 'search service running, index healthy'; return }
+  if (-not $what.Count -and -not (Forced 'search')) { Ok 'search' 'Windows Search is working'; return }
   foreach ($w in $what) { Found 'search' $w }
   if (-not (MayFix 'search' 'Rebuild the search index (the old one is kept, renamed)?')) { return }
   if (-not (NeedRun 'search')) { return }
@@ -1044,23 +1220,22 @@ Area 'search' {
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Search' -Name SetupCompletedSuccessfully -Value 0 -Type DWord -ErrorAction SilentlyContinue
   }
   try { Start-Service WSearch -ErrorAction Stop } catch { Detail "wsearch start: $($_.Exception.Message)" }
-  Start-Sleep -Seconds 5
-  if ((Get-Service WSearch).Status -eq 'Running') { Fixed 'search' $(if ($rebuild) { 'search index is rebuilding in the background (searches are slower for a while; old index kept, renamed)' } else { 'search service started' }) }
+  if (WaitFor 8 { (Get-Service WSearch).Status -eq 'Running' }) { if ($rebuild) { MarkDone 'search' }; Fixed 'search' $(if ($rebuild) { 'the search index is being rebuilt in the background. Searching is slower for a while' } else { 'search service started' }) }
   else { Warn 'search' 'the search service won''t start. Restart the computer and run this again.' }
 }
 
 # ---------------------------------------------------------------- Explorer, icon and thumbnail caches
 
-Area 'shell' {
-  $ex = @(AppCrashes 'explorer.exe' 7)
+Area 'shell' 'File Explorer and the taskbar' {
+  $ex = @(AppCrashes 'explorer.exe' 7 'shell')
   $running = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
-  if ($ex.Count -lt 3 -and $running -and -not (Forced 'shell')) { Ok 'shell' "File Explorer and the taskbar are not crashing ($($ex.Count) crash(es) this week)"; return }
+  if ($ex.Count -lt 3 -and $running -and -not (Forced 'shell')) { Ok 'shell' "File Explorer and the taskbar are not crashing"; return }
   if (-not $running) { Found 'shell' 'File Explorer and the taskbar are not running' }
-  if ($ex.Count -ge 3) { Found 'shell' "File Explorer crashed $($ex.Count) times this week (faulting part: $(FaultModule $ex[0]))" }
+  if ($ex.Count -ge 3) { Found 'shell' "File Explorer crashed $($ex.Count) times this week" }
   if (-not (MayFix 'shell' 'Restart Explorer and rebuild its icon and thumbnail caches?')) { return }
   if (-not (NeedRun 'shell')) { return }
   $blocked = ''
-  $mod = FaultModule $ex[0]
+  $mod = FaultModule ($ex | Select-Object -First 1)
   if ($mod -and $mod -notmatch '^(explorer\.exe|ntdll|kernelbase|shell32|windows\.storage|twinui|combase|ucrtbase|msvcrt|user32|ExplorerFrame)' ) {
     # a third-party shell extension: block it (saved; undo unblocks)
     $hit = Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID' -ErrorAction SilentlyContinue | Where-Object {
@@ -1070,33 +1245,34 @@ Area 'shell' {
       if (-not (Test-Path $bk)) { New-Item -Path $bk -Force | Out-Null }
       SaveRegValue $bk $hit.PSChildName
       New-ItemProperty -LiteralPath $bk -Name $hit.PSChildName -Value '' -PropertyType String -Force | Out-Null
-      $blocked = "; add-on $mod (a third-party Explorer extension) blocked"
+      $blocked = "the add-on that crashed Explorer ($mod) is switched off"
     }
   }
   $script:Force = "$Force,iconcache"
   if (-not $running) { Start-Process explorer.exe; Start-Sleep -Seconds 3 }
-  Fixed 'shell' "Explorer repaired$blocked; icon and thumbnail caches rebuild next"
+  if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Warn 'shell' 'File Explorer did not start. Press Ctrl+Shift+Esc, choose Run new task, type explorer and press Enter.'; return }
+  MarkDone 'shell'
+  Fixed 'shell' $(if ($blocked) { $blocked } elseif (-not $running) { 'File Explorer and the taskbar are back' } else { 'File Explorer gets fresh icon and preview stores, which usually stops the crashes. If it still crashes, uninstall the last program you added' })
 }
 
-Area 'iconcache' {
+Area 'iconcache' 'Icons' {
   $me = $script:Homes | Where-Object { $_.Sid -eq $MySid } | Select-Object -First 1
   if (-not $me) { Skipped 'iconcache' 'the icon cache can only be rebuilt for the account running Unbrick'; return }
   $dir = Join-Path $me.Home 'AppData\Local\Microsoft\Windows\Explorer'
   $files = @(Get-ChildItem -LiteralPath $dir -Filter '*cache_*.db' -File -ErrorAction SilentlyContinue) + @(Get-Item -LiteralPath (Join-Path $me.Home 'AppData\Local\IconCache.db') -ErrorAction SilentlyContinue)
   $size = ($files | Measure-Object Length -Sum).Sum
   $huge = $size -gt 2GB
-  if (-not $huge -and -not (Forced 'iconcache')) { Ok 'iconcache' 'icon and thumbnail caches look normal (run with -Force iconcache if icons are blank or wrong)'; return }
-  if ($huge) { Found 'iconcache' ("the thumbnail cache has grown to {0:N1} GB" -f ($size / 1GB)) }
+  if (-not $huge -and -not (Forced 'iconcache')) { Ok 'iconcache' 'icons and picture previews are fine'; return }
+  if ($huge) { Found 'iconcache' ("the store of picture previews has grown to {0:N1} GB" -f ($size / 1GB)) }
   if (-not (MayFix 'iconcache' 'Rebuild the icon and thumbnail caches (Explorer restarts for a moment)?')) { return }
   if (-not (NeedRun 'iconcache')) { return }
   Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 2
   $n = 0
   foreach ($f in $files) { if ($f -and (Test-Path -LiteralPath $f.FullName)) { if ($size -gt 500MB) { if (QRename $f.FullName) { $n++ } } else { if (QMove $f.FullName) { $n++ } } } }
-  Start-Process explorer.exe
-  Start-Sleep -Seconds 3
+  if (-not (WaitFor 3 { Get-Process -Name explorer -ErrorAction SilentlyContinue })) { Start-Process explorer.exe; [void](WaitFor 5 { Get-Process -Name explorer -ErrorAction SilentlyContinue }) }
   Native "$env:SystemRoot\System32\ie4uinit.exe" @('-show') 30 | Out-Null
-  if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { Fixed 'iconcache' "$n icon/thumbnail cache file(s) set aside; Windows builds fresh ones (old ones kept; undo puts them back)" }
+  if (Get-Process -Name explorer -ErrorAction SilentlyContinue) { Fixed 'iconcache' "icons and picture previews are being made again as you open folders" }
   else { Warn 'iconcache' 'Explorer did not come back. Press Ctrl+Shift+Esc, File > Run new task, type explorer and press Enter.' }
 }
 
@@ -1104,7 +1280,7 @@ Area 'iconcache' {
 
 $KeepStartup = 'SecurityHealth|Windows ?Defender|MsMpEng|Realtek|RtkAud|Waves|MaxxAudio|Synaptics|ETD|Elan|Alps|igfx|Intel|NVIDIA|AMD|Radeon|OneDrive|Dropbox|Google ?Drive|iCloud|1Password|Bitwarden|LastPass|KeePass|VPN|WireGuard|Tailscale|Backup|Unbrick|Avast|AVG|Norton|McAfee|Kaspersky|ESET|Bitdefender|Malwarebytes|Sophos|Trend|Webroot|Logitech|Logi|Razer|Corsair|Wacom|Bluetooth|Touchpad|Pen|Qustodio|NetNanny|Net Nanny|Covenant|Securly|GoGuardian|Lightspeed|SmoothWall|Family|AdGuard|TeamViewer|AnyDesk|RustDesk|Splashtop|ScreenConnect|AutoHotkey|\.(bat|cmd|ps1|vbs|ahk|py)\b'
 
-Area 'startup' {
+Area 'startup' 'Programs that start with Windows' {
   $perf = 'Microsoft-Windows-Diagnostics-Performance/Operational'
   $boots = @(); $slowApps = @{}
   try {
@@ -1161,12 +1337,13 @@ Area 'startup' {
   }
   $ranked = @($entries | Sort-Object Score -Descending)
   if (-not $ranked.Count) { Ok 'startup' 'no start-up programs'; return }
-  Line ('  start-up took about {0}s (average of the last starts). Heaviest start-up programs (measured): {1}' -f $(if ($avgBoot) { $avgBoot } else { '?' }), (($ranked | Select-Object -First 5 | ForEach-Object { '{0} (delay {1:N1}s, CPU {2}%, disk {3} MB)' -f $_.Name, ($_.DelayMs / 1000), $_.Cpu, $_.IoMB }) -join ', '))
+  Detail ('start-up took about {0}s (average of the last starts). Heaviest: {1}' -f $(if ($avgBoot) { $avgBoot } else { '?' }), (($ranked | Select-Object -First 5 | ForEach-Object { '{0} (delay {1:N1}s, CPU {2}%, disk {3} MB)' -f $_.Name, ($_.DelayMs / 1000), $_.Cpu, $_.IoMB }) -join ', '))
   if ($IsManaged -and -not (Forced 'startup')) { Ok 'startup' 'this PC is managed by an organisation, so its start-up programs were left alone'; return }
+  if (-not $avgBoot -and -not (Forced 'startup')) { Skipped 'startup' "Windows hasn't noted how long this PC takes to start$(if (-not $IsAdmin) { ', or only shows it to an administrator' })"; return }
   $slow = $avgBoot -ge 90 -or (Forced 'startup')
   $heavy = @($ranked | Where-Object { ($_.Name + ' ' + $_.Exe) -notmatch $KeepStartup -and $_.Exe -notmatch '\\Windows\\' -and ($_.DelayMs -ge 3000 -or $_.Cpu -ge 5) } | Select-Object -First 3)
-  if (-not $slow -or -not $heavy.Count) { Ok 'startup' $(if ($slow) { 'start-up is slow, but nothing safe to switch off stands out; see the list above' } else { "start-up time is normal ($avgBoot s)" }); return }
-  Found 'startup' "start-up is slow ($avgBoot s); heaviest: $(($heavy | ForEach-Object { $_.Name }) -join ', ')"
+  if (-not $slow -or -not $heavy.Count) { Ok 'startup' $(if ($slow) { "start-up is slow ($avgBoot seconds), but no program stands out as safe to switch off. The heaviest is $($ranked[0].Name)" } else { "start-up time is normal ($avgBoot seconds)" }); return }
+  Found 'startup' "start-up is slow ($avgBoot seconds). The heaviest programs: $(($heavy | ForEach-Object { $_.Name }) -join ', ')"
   if (-not (MayFix 'startup' 'Stop these starting automatically (they stay installed; same as Task Manager > Startup > Disable)?')) { return }
   if (-not (NeedRun 'startup')) { return }
   $n = 0
@@ -1178,27 +1355,27 @@ Area 'startup' {
     $chk = (Get-ItemProperty -LiteralPath $h.Approved -Name $h.Name -ErrorAction SilentlyContinue).($h.Name)
     if ($chk -is [byte[]] -and $chk[0] -eq 3) { $n++ }
   }
-  if ($n -eq $heavy.Count) { Fixed 'startup' "$n heavy start-up program(s) switched off for the next start (still installed; turn them back on in Task Manager > Startup, or undo)" }
-  else { Warn 'startup' 'some start-up programs could not be switched off.' }
+  if ($n -eq $heavy.Count) { Fixed 'startup' "$(Some $n 'heavy program') won't start with Windows any more. Still installed; to switch back on: Task Manager > Startup" }
+  else { Warn 'startup' 'some start-up programs could not be switched off. Do it in Task Manager > Startup.' }
 }
 
 # ---------------------------------------------------------------- clock and time zone
 
-Area 'clock' {
+Area 'clock' 'Clock' {
   $tz = (Get-TimeZone).Id
   $par = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
   $type = (Get-ItemProperty $par -Name Type -ErrorAction SilentlyContinue).Type
   $net = InternetUtc
   $skew = $null; if ($net) { $skew = [Math]::Abs(((Get-Date).ToUniversalTime() - $net).TotalSeconds) }
-  $autoOff = ($type -eq 'NoSync')
-  if (-not $autoOff -and ($null -eq $skew -or $skew -lt 120) -and -not (Forced 'clock')) {
-    Ok 'clock' ("clock {0}, set automatically, time zone {1}" -f $(if ($null -ne $skew) { "is right (within $([int]$skew)s of internet time)" } else { 'not compared (offline)' }), $tz); return
+  $autoOff = ($type -eq 'NoSync'); $by = if ($autoOff) { '. Setting it automatically is switched off and was left off' } else { '' }
+  if (-not (Forced 'clock')) {
+    if ($null -eq $skew) { Skipped 'clock' "couldn't get the right time from the internet to compare with$by"; return }
+    if ($skew -lt 120) { Ok 'clock' "the clock is right, time zone $tz$by"; return }
   }
   if ($null -ne $skew -and $skew -ge 120) {
-    $hint = if ([Math]::Abs($skew - [Math]::Round($skew / 3600) * 3600) -lt 90 -and $skew -ge 3500) { ' (a whole number of hours: often another system on this PC, like Linux, storing the time differently)' } else { '' }
-    Found 'clock' ("the clock is wrong by {0} minute(s){1}; websites and updates can fail because of it" -f [int]($skew / 60), $hint)
+    $hint = if ([Math]::Abs($skew - [Math]::Round($skew / 3600) * 3600) -lt 90 -and $skew -ge 3500 -and $skew -lt 90000) { ' (often another system on this PC, like Linux, storing the time differently)' } else { '' }
+    Found 'clock' "the clock is wrong by $(HowLong $skew)$hint; websites and updates can fail because of it"
   }
-  if ($autoOff) { Found 'clock' 'set time automatically is switched off' }
   if (-not (MayFix 'clock' 'Switch automatic time on and correct the clock?')) { return }
   if (-not (NeedRun 'clock')) { return }
   if ($autoOff) { SaveRegValue $par 'Type'; Set-ItemProperty $par -Name Type -Value 'NTP' -ErrorAction SilentlyContinue }
@@ -1214,23 +1391,26 @@ Area 'clock' {
     try { Set-Date -Date $net.ToLocalTime() -ErrorAction Stop | Out-Null } catch { Detail "set-date: $($_.Exception.Message)" }
     $net = InternetUtc
   }
-  if (-not $net) { Warn 'clock' "the clock couldn't be compared because this PC is offline. Check it once you're online." }
-  elseif ([Math]::Abs(((Get-Date).ToUniversalTime() - $net).TotalSeconds) -lt 120) { Fixed 'clock' "automatic time on, clock correct (time zone $tz; if the hour is wrong, pick your zone in Settings > Time & language)" }
-  else { Warn 'clock' 'the clock could not be corrected. If it resets after every power-off, the small battery on the main board is flat.' }
+  if (-not $net) { Warn 'clock' "the clock couldn't be checked because this PC is offline. Run this again once you're online." }
+  elseif ([Math]::Abs(((Get-Date).ToUniversalTime() - $net).TotalSeconds) -lt 120) { Fixed 'clock' "the clock is right again (time zone $tz). If the hour is still off, pick your zone in Settings > Time & language" }
+  else { Warn 'clock' 'the clock could not be corrected. If it resets after every power-off, the small battery on the main board is probably flat.' }
 }
 
 # ---------------------------------------------------------------- end
 
 if ($script:RunDir -and (Test-Path -LiteralPath (Join-Path $script:RunDir 'restore.log'))) {
   if ((Get-Item -LiteralPath (Join-Path $script:RunDir 'restore.log')).Length -gt 0) {
-    Line "  UNDO: to put back every change from this run: powershell -NoProfile -ExecutionPolicy Bypass -File ScanAndFix\fixers\apps\apps-windows.ps1 -Undo $($script:RunId)"
+    if (CanUndo (Join-Path $script:RunDir 'restore.log')) {
+      Line $(if ($InApp) { '  UNDO: to put everything back, press Undo.' } else { "  UNDO: to put everything back: powershell -NoProfile -ExecutionPolicy Bypass -File ScanAndFix\fixers\apps\apps-windows.ps1 -Undo $($script:RunId)" })
+    }
   } else {
     Remove-Item -LiteralPath (Join-Path $script:RunDir 'restore.log') -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $script:RunDir 'files') -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $script:RunDir -Force -ErrorAction SilentlyContinue
   }
 }
-Line "  APPS-SUMMARY: found $($script:Found), fixed $($script:FixedN), needs you $($script:Left)"
+if ($Report) { try { [IO.File]::AppendAllText($Report, "  APPS-SUMMARY: found $($script:Found), fixed $($script:FixedN), needs you $($script:Left)`r`n", $Utf8) } catch {} }
+Summary
 if ($script:Left -gt 0) { exit 2 }
-if ($script:Found -gt 0) { exit 1 }
+if ($script:Open -gt 0) { exit 1 }
 exit 0

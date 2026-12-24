@@ -1,6 +1,6 @@
 # Mac is slow
 
-keywords: slow sluggish spinning beachball beach ball rainbow wheel laggy hangs fan loud
+keywords: slow sluggish speed up make faster clean up low memory out of memory spinning beachball beach ball rainbow wheel laggy hangs fan loud
 os: Mac
 tool: slowpc, lifesupport
 
@@ -19,7 +19,7 @@ tool: slowpc, lifesupport
 2. Remove login items: System Settings > General > Login Items & Extensions.
 3. Free up space (see the Mac storage full guide).
 4. Update macOS: System Settings > General > Software Update.
-5. Start once in Safe Mode to clear caches (Apple silicon: shut down, hold the power button until 'Loading startup options', select the disk, hold Shift and click Continue in Safe Mode; Intel: hold Shift at startup), then restart normally.
+5. Start once in Safe Mode, which clears caches, then restart normally. Apple silicon: shut down, hold the power button until 'Loading startup options', pick the disk, then hold Shift and click Continue in Safe Mode. Intel: hold Shift as it starts.
 
 ## Unbrick tool
 - More tools > Slow computer doctor
@@ -27,4 +27,3 @@ tool: slowpc, lifesupport
 
 ## When to stop and get a pro
 - Slow even in Safe Mode, or Disk Utility First Aid reports errors it cannot fix.
-- Always back up important files before bigger fixes.

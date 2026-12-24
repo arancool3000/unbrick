@@ -2,17 +2,21 @@
 
 "It worked yesterday." Most of the time something changed: an update, a new driver, a program, a start-up item.
 This tool lists what changed, finds when the problems began, says it in one sentence, and puts back the change
-that started them. Every change it makes can be reversed with one command.
+that started them. Most of what it does can be reversed with one command. Two things can't: a Windows update it
+removed (Windows Update offers it again) and a System Restore.
 
 > Yesterday at 18:02 Windows installed the update KB5048667, and the PC started crashing (blue screen)
 > 10 minutes later. Still happening (last 30 minutes ago).
 
 ## Run it
 
+In the app: **More tools > Undo the last change**. **Check** only looks. **Fix** puts the change back. **Undo** reverses
+what Fix did. From a terminal:
+
 | System | Automatic | Look only | Put back what it did |
 |---|---|---|---|
-| Linux, Raspberry Pi | `sudo bash ScanAndFix/fixers/undo/undo-linux.sh` | `MODE=scan` in front | `... undo-linux.sh undo` |
-| Mac | `sudo bash ScanAndFix/fixers/undo/undo-mac.sh` | `MODE=scan` in front | `... undo-mac.sh undo` |
+| Linux, Raspberry Pi | `sudo bash ScanAndFix/fixers/undo/undo-linux.sh` | `bash ... undo-linux.sh list` | `... undo-linux.sh undo` |
+| Mac | `sudo bash ScanAndFix/fixers/undo/undo-mac.sh` | `bash ... undo-mac.sh list` | `... undo-mac.sh undo` |
 | Windows (also Windows PE) | `powershell -ExecutionPolicy Bypass -File ScanAndFix\fixers\undo\undo.ps1` | `... undo.ps1 list` | `... undo.ps1 undo` |
 
 `history` shows everything it has done on that computer. `--days N` (`-Days N` on Windows) looks further back (default 7).

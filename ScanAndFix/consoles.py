@@ -15,7 +15,7 @@ deleted). Formatting a stick erases it, so it needs --format plus --yes-format a
   consoles.py [--device ps5|ps4|xbox|switch|samsung|lg|sony|firetv|chromecast|roku] [--file F] [--target FOLDER]
               [--format] [--yes-format] [undo]
 """
-import hashlib, json, os, platform, plistlib, re, shutil, subprocess, sys, time, traceback, zipfile, zlib
+import errno, hashlib, json, os, platform, plistlib, re, shutil, struct, subprocess, sys, time, traceback, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
@@ -29,6 +29,15 @@ except Exception:
     cardcore = None
 
 
+def home():
+    """The person's own folder. Under an administrator prompt "~" is the administrator's, so the app says whose it is."""
+    h = os.environ.get("UNBRICK_HOME")
+    if h and os.path.isdir(h): return h
+    if OS == "Windows": return os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    alt = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else ""
+    return alt if os.path.isdir(alt) else os.path.expanduser("~")
+
+
 def _writable(d):
     try:
         os.makedirs(d, exist_ok=True); t = os.path.join(d, ".w"); open(t, "w").close(); os.remove(t); return True
@@ -36,9 +45,9 @@ def _writable(d):
         return False
 
 
-REPORTS = os.path.join(STICK, "Reports") if _writable(os.path.join(STICK, "Reports")) else os.path.expanduser("~/.unbrick/Reports")
+REPORTS = os.path.join(STICK, "Reports") if _writable(os.path.join(STICK, "Reports")) else os.path.join(home(), ".unbrick", "Reports")
 QUAR = os.path.join(STICK, "Quarantine", "consoles") if _writable(os.path.join(STICK, "Quarantine", "consoles")) \
-    else os.path.expanduser("~/.unbrick/Quarantine/consoles")
+    else os.path.join(home(), ".unbrick", "Quarantine", "consoles")
 LOG = os.path.join(REPORTS, "consoles.log")
 
 
@@ -51,7 +60,7 @@ def say(s=""):
     except UnicodeEncodeError: print(s.encode("ascii", "replace").decode(), flush=True)
 def found(s): say(f"FOUND: {s}")
 def fixed(s): say(f"  {time.strftime('%H:%M:%S')} FIXED {s}")
-def how(s): say(f"  How it works: {s}")
+def nxt(s): say(f"\nNext: {s}")
 def log(s):
     try:
         os.makedirs(REPORTS, exist_ok=True)
@@ -63,7 +72,7 @@ def run(cmd, t=60):
         log(f"run {cmd} -> {r.returncode} {r.stderr.strip()[:300]}"); return r.returncode, r.stdout
     except Exception as e:
         log(f"run {cmd} failed: {e}"); return 1, ""
-def hsize(n): return f"{n / GB:.1f} GB" if n >= GB else f"{n / MB:.0f} MB"
+def hsize(n): return f"{n / GB:.1f} GB" if n >= GB else f"{n / MB:.0f} MB" if n >= MB else f"{n / 1024:.0f} KB"
 
 
 # ---------------------------------------------------------------- what each device needs
@@ -97,13 +106,7 @@ def guess_device(path):
 
 
 def downloads():
-    home = os.path.expanduser("~")
-    if OS == "Windows" or not os.path.isdir(os.path.join(home, "Downloads")):
-        home = os.environ.get("USERPROFILE") or home
-    if os.environ.get("SUDO_USER") and OS != "Windows":
-        alt = os.path.expanduser("~" + os.environ["SUDO_USER"])
-        if os.path.isdir(alt): home = alt
-    return [os.path.join(home, d) for d in ("Downloads", "Desktop") if os.path.isdir(os.path.join(home, d))]
+    return [os.path.join(home(), d) for d in ("Downloads", "Desktop") if os.path.isdir(os.path.join(home(), d))]
 
 
 def find_files():
@@ -114,8 +117,26 @@ def find_files():
                 k = guess_device(n)
                 if k: out.append((k, os.path.join(d, n)))
         except OSError: pass
-    out.sort(key=lambda kp: -os.path.getmtime(kp[1]))
-    return out
+    # newest first, but names only one maker uses come before ones like update.zip or LG photos.zip, which can be anything
+    vague = lambda k, p: k == "sony" or (k == "lg" and not p.lower().endswith(".epk"))
+    out.sort(key=lambda kp: (vague(*kp), -os.path.getmtime(kp[1])))
+    return [(k, p) for k, p in out if not vague(k, p) or could_be(k, p)]
+
+
+def could_be(dev, path):
+    """A quick look, so an ordinary download with a similar name isn't called TV firmware."""
+    try:
+        if os.path.getsize(path) < DEV[dev]["min"]: return False
+        if dev == "sony": return True
+        with zipfile.ZipFile(path) as z: return any(n.lower().endswith(".epk") for n in z.namelist())
+    except (OSError, zipfile.BadZipFile): return False
+
+
+def ps_small(dev, path):
+    """True for Sony's small update file, False for the reinstall file, None if unsure. Same name and start; the reinstall
+    file holds more parts (PS5 2 not 1, PS4 4 not 2)."""
+    with open(path, "rb") as f: h = f.read(16)
+    return struct.unpack("<I", h[12:16])[0] < {"ps5": 2, "ps4": 4}[dev] if len(h) == 16 else None
 
 
 def check_file(dev, path):
@@ -138,14 +159,15 @@ def check_file(dev, path):
         try:
             with zipfile.ZipFile(path) as z:
                 names = z.namelist()
-                if any(n.startswith("/") or ".." in n.split("/") for n in names): bad.append("the zip has unsafe paths inside")
+                if any(n.startswith("/") or ":" in n or ".." in n.split("/") for n in names): bad.append("the zip has unsafe paths inside")
                 if dev == "xbox" and not any(n.lower().startswith("$systemupdate/") for n in names):
                     bad.append("the zip has no $SystemUpdate folder inside, so it isn't Microsoft's OSU file")
                 if dev == "samsung" and not any(re.match(r"T-[A-Z0-9]+", n.split("/")[0]) for n in names):
                     bad.append("the zip has no T-xxxx folder inside, so it isn't a Samsung firmware download")
-                if dev == "lg" and not any(n.lower().endswith(".epk") for n in names):
-                    bad.append("the zip has no .epk file inside, so it isn't an LG firmware download")
-                if z.testzip() is not None: bad.append("the zip is damaged (download it again)")
+                if dev == "lg" and sum(n.lower().endswith(".epk") for n in names) != 1:
+                    bad.append("the zip doesn't have exactly one .epk file inside, so it isn't an LG firmware download")
+                if size > GB: say("  Reading the whole download to check it is complete. This can take a minute or two...")
+                if not bad and z.testzip() is not None: bad.append("the zip is damaged (download it again)")
         except zipfile.BadZipFile:
             bad.append("it isn't a complete zip file (download it again)")
     elif dev == "xbox" and os.path.isdir(path) and not os.path.isdir(os.path.join(path, "$SystemUpdate")) and b.lower() != "$systemupdate":
@@ -188,12 +210,19 @@ def vol_info(folder):
     return fs, scheme, whole
 
 
+def is_unbrick(t):
+    """The Unbrick stick itself, in any of its layouts (its files can sit in a folder such as "System files")."""
+    r, me = os.path.realpath(t), os.path.realpath(STICK)
+    if me == r or (os.path.ismount(r) and me.startswith(r.rstrip(os.sep) + os.sep)): return True
+    return any(os.path.isfile(os.path.join(t, *d, "ScanAndFix", "consoles.py")) for d in ((), ("System files",), ("Unbrick-USB",)))
+
+
 def find_targets():
     out = []
     if cardcore:
         try:
             for c in cardcore.find_cards():
-                if c.mount: out.append(c.mount)
+                if c.mount and (OS != "Windows" or c.removable): out.append(c.mount)
         except Exception as e: log(f"find_cards: {e}")
     if OS == "Linux":   # NTFS sticks (Xbox) aren't memory cards, so look for them too
         _, o = run(["lsblk", "-n", "-r", "-o", "FSTYPE,MOUNTPOINT,RM,TRAN"])
@@ -204,11 +233,11 @@ def find_targets():
         for n in os.listdir("/Volumes"):
             m = os.path.join("/Volumes", n)
             if m not in out and os.path.ismount(m) and vol_info(m)[0] == "ntfs": out.append(m)
-    elif OS == "Windows":   # the card finder lists FAT and exFAT only; an Xbox needs NTFS
+    elif OS == "Windows":   # the card finder leaves out NTFS (an Xbox needs it), and calls inside disks and big USB sticks the same
         _, o = run(["powershell", "-NoProfile", "-Command", "Get-Disk | ? { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } | "
-                    "Get-Partition | ? DriveLetter | % { $v=Get-Volume -DriveLetter $_.DriveLetter; if($v.FileSystem -eq 'NTFS'){ \"$($_.DriveLetter):\\\" } }"])
+                    "Get-Partition | ? DriveLetter | % { \"$($_.DriveLetter):\\\" }"])
         out += [m for m in o.split() if re.fullmatch(r"[A-Z]:\\", m) and m not in out and os.path.splitdrive(os.path.abspath(STICK))[0].upper() != m[:2]]
-    return [t for t in out if os.path.realpath(t) != os.path.realpath(STICK)]
+    return [t for t in out if not is_unbrick(t)]
 
 
 def user_files(folder):
@@ -292,6 +321,7 @@ class Session:
     def save(self):
         os.makedirs(self.dir, exist_ok=True)
         with open(os.path.join(self.dir, "undo.json"), "w") as f: json.dump(self.acts, f, indent=1)
+        give_back(self.dir)
     def add(self, **a):
         if self.root: a.update(root=self.root, mounted=os.path.ismount(self.root))
         self.acts.append(a); self.save()
@@ -299,82 +329,155 @@ class Session:
         dst = os.path.join(self.dir, "aside", os.path.relpath(path, target))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         self.add(kind="aside", orig=path, saved=dst)
+        say(f"  Moving the old {os.path.relpath(path, target)} off the stick first (kept in {dst})...")
         shutil.move(path, dst)
-        say(f"  moved the old {os.path.relpath(path, target)} aside to {dst}")
 
 
-def sha(path):
+def give_back(path):
+    """Anything made in the person's own folder while running as administrator belongs to them."""
+    if OS == "Windows" or os.geteuid() != 0 or not os.path.realpath(path).startswith(os.path.realpath(home()) + os.sep): return
+    try:
+        st = os.stat(home())
+        for r, ds, fs in os.walk(path):
+            for n in ds + fs: os.lchown(os.path.join(r, n), st.st_uid, st.st_gid)
+        path, top = os.path.realpath(path), os.path.realpath(home())
+        while path.startswith(top + os.sep): os.lchown(path, st.st_uid, st.st_gid); path = os.path.dirname(path)
+    except OSError as e: log(f"give_back: {e}")
+
+
+def uncached(f):
+    """Make the computer read and write the stick itself, not its own memory of it, so a bad stick can't pass the check."""
+    try:
+        if OS == "Darwin": import fcntl; fcntl.fcntl(f.fileno(), 48, 1)     # F_NOCACHE
+        elif hasattr(os, "posix_fadvise"): os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError: pass
+
+
+class Progress:
+    """A line every few seconds: a console file takes many minutes to reach a stick."""
+    def __init__(self, what, total): self.what, self.total, self.n, self.last = what, total, 0, time.time()
+    def add(self, k):
+        self.n += k
+        if time.time() - self.last > 5: say(f"    {self.what}: {hsize(self.n)} of {hsize(self.total)}"); self.last = time.time()
+
+
+def sha(path, prog=None):
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        for b in iter(lambda: f.read(4 * MB), b""): h.update(b)
+        uncached(f)
+        for b in iter(lambda: f.read(4 * MB), b""):
+            h.update(b)
+            if prog: prog.add(len(b))
     return h.hexdigest()
 
 
-def crc(path):
-    c = 0
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(4 * MB), b""): c = zlib.crc32(b, c)
-    return c
+BAD_COPY = "What arrived on the stick doesn't match the download, so the stick may be failing. Try another stick."
 
 
-def copy_checked(src, dst, s):
+def copy_checked(src, dst, prog, back):
+    """Copy a file (or an open file inside a zip), then read it back from the stick and compare."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    s.add(kind="new", path=dst)
-    shutil.copyfile(src, dst)
-    try: os.sync()
-    except AttributeError: pass
-    if sha(src) != sha(dst): raise Stop("The copy on the stick doesn't match the download (the stick may be failing). Try another stick.")
+    h = hashlib.sha256()
+    with (open(src, "rb") if isinstance(src, str) else src) as a, open(dst, "wb") as b:
+        if OS == "Darwin": uncached(b)
+        for x in iter(lambda: a.read(4 * MB), b""): b.write(x); h.update(x); prog.add(len(x))
+        b.flush(); os.fsync(b.fileno()); uncached(b)
+    if sha(dst, back) != h.hexdigest(): raise Stop(BAD_COPY)
+
+
+def already_there(todo, tops):
+    """The very same files are on the stick from an earlier Fix, and nothing else is in those folders."""
+    have = {p for t in tops for p in ([t] if os.path.isfile(t) else [os.path.join(r, f) for r, _, fs in os.walk(t) for f in fs])}
+    if have != {t for _, t, _ in todo} or any(os.path.getsize(t) != n for _, t, n in todo): return False
+    say("  The same files seem to be on the stick already. Reading them to make sure...")
+    back = Progress("checked", sum(n for _, _, n in todo))
+    for x, t, _ in todo:
+        if isinstance(x, str):
+            if sha(x) != sha(t, back): return False
+        else:
+            c = 0
+            with open(t, "rb") as f:
+                for b in iter(lambda: f.read(4 * MB), b""): c = zlib.crc32(b, c); back.add(len(b))
+            if c != x.CRC: return False
+    return True
 
 
 def layout(dev, src, target, s):
     """Put the file where the device looks for it. Anything already there is moved aside first."""
-    d = DEV[dev]; s.root = target
+    d = DEV[dev]; s.root = target; todo = []; z = None     # todo: (file or zip member, place on the stick, size)
+    zipped = src.lower().endswith(".zip")
     def clear(p):
         if os.path.lexists(p): s.move_aside(p, target)
-    if dev in ("ps4", "ps5"):
-        dst = os.path.join(target, *d["dest"].split("/"))
-        clear(dst); copy_checked(src, dst, s); return [d["dest"]]
-    if dev == "lg":
-        if src.lower().endswith(".zip"):
-            with zipfile.ZipFile(src) as z:
-                epk = [n for n in z.namelist() if n.lower().endswith(".epk")]
-                tmp = os.path.join(s.dir, "unzip"); z.extract(epk[0], tmp); src = os.path.join(tmp, epk[0])
-        box = os.path.join(target, "LG_DTV"); dst = os.path.join(box, os.path.basename(src))
-        clear(box); s.add(kind="new", path=box)   # the whole folder: another model's .epk must not stay beside it
-        copy_checked(src, dst, s); return ["LG_DTV/" + os.path.basename(src)]
-    if dev == "sony":
-        dst = os.path.join(target, os.path.basename(src))
-        clear(dst); copy_checked(src, dst, s); return [os.path.basename(src)]
-    # xbox and samsung: a folder tree, either a zip to unpack or a folder already unpacked
-    done = []
-    if dev == "samsung":   # firmware for another model must not stay on the stick beside this one
-        for n in os.listdir(target):
-            if re.match(r"T-[A-Z0-9]{7,}$", n) and os.path.isdir(os.path.join(target, n)): clear(os.path.join(target, n))
-    if src.lower().endswith(".zip"):
-        with zipfile.ZipFile(src) as z:
-            tops = sorted({n.split("/")[0] for n in z.namelist() if n.split("/")[0]})
-            for t in tops: clear(os.path.join(target, t))
-            for t in tops: s.add(kind="new", path=os.path.join(target, t))
-            for i in z.infolist():
-                if i.is_dir(): continue
-                out = os.path.join(target, *i.filename.split("/"))
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with z.open(i) as a, open(out, "wb") as b: shutil.copyfileobj(a, b, 4 * MB)
-                if os.path.getsize(out) != i.file_size or crc(out) != i.CRC: raise Stop("A file on the stick doesn't match the download (the stick may be failing). Try another stick.")
-            done = tops
-    else:
+    if zipped and dev != "sony":
+        z = zipfile.ZipFile(src); want = {"xbox": r"\$SystemUpdate/", "samsung": r"T-[A-Z0-9]+/", "lg": r".*\.epk$"}[dev]
+        ms = [i for i in z.infolist() if not i.is_dir() and re.match(want, i.filename, re.I) and "__MACOSX" not in i.filename]
+        for i in ms:
+            rel = ["LG_DTV", i.filename.split("/")[-1]] if dev == "lg" else i.filename.split("/")
+            todo.append((i, os.path.join(target, *rel), i.file_size))
+    elif os.path.isdir(src):
         top = os.path.basename(src.rstrip("/\\"))
-        srcs = [os.path.join(src, "$SystemUpdate")] if dev == "xbox" and top.lower() != "$systemupdate" else [src]
-        for x in srcs:
-            dst = os.path.join(target, os.path.basename(x)); clear(dst); s.add(kind="new", path=dst)
-            shutil.copytree(x, dst); done.append(os.path.basename(x))
-            for r, _, fs in os.walk(x):
-                for f in fs:
-                    if sha(os.path.join(r, f)) != sha(os.path.join(dst, os.path.relpath(os.path.join(r, f), x))):
-                        raise Stop("A file on the stick doesn't match the download (the stick may be failing). Try another stick.")
-    try: os.sync()
-    except AttributeError: pass
-    return done
+        if dev == "xbox" and top.lower() != "$systemupdate": src = os.path.join(src, "$SystemUpdate"); top = "$SystemUpdate"
+        for r, _, fs in os.walk(src):
+            for f in fs: x = os.path.join(r, f); todo.append((x, os.path.join(target, top, os.path.relpath(x, src)), os.path.getsize(x)))
+    else:
+        rel = d["dest"].split("/") if dev in ("ps4", "ps5") else ["LG_DTV", os.path.basename(src)] if dev == "lg" else [os.path.basename(src)]
+        todo.append((src, os.path.join(target, *rel), os.path.getsize(src)))
+    # a whole folder where the device reads a folder: another model's file must not stay beside this one
+    tops = [todo[0][1]] if dev in ("ps4", "ps5", "sony") else sorted({os.path.join(target, os.path.relpath(t, target).split(os.sep)[0]) for _, t, _ in todo})
+    others = [os.path.join(target, n) for n in os.listdir(target) if dev == "samsung" and re.match(r"T-[A-Z0-9]{7,}$", n) and os.path.isdir(os.path.join(target, n)) and os.path.join(target, n) not in tops]
+    if not others and already_there(todo, tops):
+        if z: z.close()
+        return []
+    size_on = lambda p: os.path.getsize(p) if os.path.isfile(p) else sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs)
+    total = sum(n for _, _, n in todo); room = shutil.disk_usage(target).free + sum(size_on(p) for p in others + tops)
+    if room < total * 1.02 + 20 * MB:
+        if z: z.close()
+        raise Stop(f"The stick has room for only {hsize(room)} and the file needs {hsize(total)}. Delete something from it or use a bigger stick. Nothing was changed.")
+    for t in others + tops: clear(t)
+    for t in tops:
+        made, up = [], os.path.dirname(t)      # folders that aren't there yet: undo takes them away again
+        while up != target and not os.path.isdir(up): made.append(up); up = os.path.dirname(up)
+        s.add(kind="new", path=t, made=made)
+    put, back = Progress("copied", total), Progress("checked", total)
+    say(f"  Copying {hsize(total)} to the stick, then reading it back..." + (" This can take several minutes. Leave the stick in." if total > 200 * MB else ""))
+    try:
+        for x, dst, _ in todo: copy_checked(z.open(x) if z else x, dst, put, back)
+    finally:
+        if z: z.close()
+    return [os.path.relpath(t, target).replace(os.sep, "/") for t in tops]
+
+
+def no_empty(a):
+    for d in a.get("made", []):
+        try: os.rmdir(d)      # only ever removes an empty folder
+        except OSError: return
+
+
+def put_back(a):
+    """Return something that was moved aside. If the move was cut short, only what is missing from the stick goes back."""
+    src, dst = a["saved"], a["orig"]
+    if not os.path.lexists(src): return False
+    if not os.path.lexists(dst): os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.move(src, dst); return True
+    if os.path.isdir(src) and os.path.isdir(dst):
+        for r, _, fs in os.walk(src):
+            for f in fs:
+                to = os.path.join(dst, os.path.relpath(os.path.join(r, f), src))
+                if not os.path.lexists(to): os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copy2(os.path.join(r, f), to)
+    return False
+
+
+def take_back(s):
+    """The copy failed: take the half-made copy (made a moment ago, the download is still on the computer) off the stick
+    and put back what was there before."""
+    try:
+        for a in reversed(s.acts):
+            if a["kind"] == "new" and os.path.isdir(a["path"]): shutil.rmtree(a["path"])
+            elif a["kind"] == "new" and os.path.lexists(a["path"]): os.remove(a["path"])
+            if a["kind"] == "new": no_empty(a)
+            elif a["kind"] == "aside": put_back(a)
+        if s.acts: open(os.path.join(s.dir, "undone"), "w").close()
+        return True
+    except OSError as e: log(f"take_back: {e}"); return False
 
 
 def undo():
@@ -385,20 +488,25 @@ def undo():
     with open(os.path.join(sd, "undo.json")) as f: acts = json.load(f)
     root = next((a["root"] for a in acts if a.get("root")), None); news = [a["path"] for a in acts if a["kind"] == "new"]
     gone = not os.path.isdir(root) or (acts[0].get("mounted") and not os.path.ismount(root)) if root else news and not any(map(os.path.lexists, news))
-    if gone: raise Stop(f"The stick that was changed isn't plugged in{f' at {root}' if root else ''}. Plug it in and run undo again. Nothing was changed.")
-    say(f"Undoing the stick layout from {runs[-1]}"); bad = 0
+    if gone: raise Stop(f"The stick that was changed isn't plugged in{f' at {root}' if root else ''}. Plug it in and press Undo again. Nothing was changed.")
+    say(f"Undoing the stick layout from {runs[-1]}..."); bad = 0
     for a in reversed(acts):
+        keep = os.path.join(sd, "removed", os.path.basename(a.get("path", "")) + "-" + str(len(os.listdir(sd))))
         try:
             if a["kind"] == "new" and os.path.lexists(a["path"]):
-                keep = os.path.join(sd, "removed", os.path.basename(a["path"]) + "-" + str(len(os.listdir(sd))))
+                say(f"  Taking {os.path.basename(a['path'])} off the stick, and keeping a copy on this side...")
                 os.makedirs(os.path.dirname(keep), exist_ok=True); shutil.move(a["path"], keep)
                 say(f"  took {a['path']} off the stick (kept in {keep})")
-            elif a["kind"] == "aside" and os.path.lexists(a["saved"]) and not os.path.lexists(a["orig"]):
-                os.makedirs(os.path.dirname(a["orig"]), exist_ok=True); shutil.move(a["saved"], a["orig"])
-                say(f"  put back {a['orig']}")
+            elif a["kind"] == "aside" and put_back(a): say(f"  put back {a['orig']}")
+            if a["kind"] == "new": no_empty(a)
         except OSError as e:
-            bad += 1; say(f"  couldn't undo {a.get('path') or a.get('orig')}: is the stick still plugged in?"); log(f"undo: {e}")
-    if bad: say(f"  {bad} thing(s) couldn't be put back. The old files are still safe in {sd}. Run undo again to retry."); return
+            bad += 1; log(f"undo: {e}"); p = a.get("path") or a.get("orig")
+            if a["kind"] == "new" and (e.errno in (errno.ENOSPC, errno.EFBIG) or re.search("No space|too large|not enough space", str(e), re.I)):
+                (shutil.rmtree if os.path.isdir(keep) else os.remove)(keep)      # only the part copy: the whole thing is still on the stick
+                say(f"  There is no room to keep a copy of {p}. It is only a copy of your download, so delete it yourself, then press Undo again.")
+            else: say(f"  Couldn't undo {p}. Is the stick still plugged in, and not locked?")
+    give_back(sd)
+    if bad: raise Stop(f"{bad} thing(s) couldn't be put back. The old files are still safe in {sd}. Press Undo again to retry.")
     open(os.path.join(sd, "undone"), "w").close()
     fixed("the stick is back the way it was")
 
@@ -412,13 +520,14 @@ STEPS = {
    3 Try in this order, gentlest first: "Restart PS5"; "Clear Cache and Rebuild Database" > "Clear System Software Cache";
      then "Rebuild Database"; then "Update System Software" > "Update from USB Storage Device".
    4 Only if nothing else works: "Reset PS5 (Reinstall System Software)". This erases the console; it needs Sony's
-     REINSTALLATION file (the bigger download on the page), not the update file.""",
+     REINSTALLATION file, not the update file. "Console system reinstall" in Unbrick fetches it.""",
  "ps4": """  PlayStation 4, reinstall or repair from the stick:
    1 Turn the PS4 fully off. Plug the stick in. Hold the power button; let go after the SECOND beep (about 7 seconds).
    2 Safe Mode: connect the controller with a USB cable and press the PS button.
    3 Gentlest first: 1 "Restart PS4"; 5 "Rebuild Database" (keeps your games and saves);
      3 "Update System Software" > "Update from USB Storage Device".
-   4 Last resort, erases everything: 7 "Initialize PS4 (Reinstall System Software)", with Sony's REINSTALLATION file.""",
+   4 Last resort, erases everything: 7 "Initialize PS4 (Reinstall System Software)", with Sony's REINSTALLATION file
+     ("Console system reinstall" in Unbrick fetches it).""",
  "xbox": """  Xbox, offline system update from the stick:
    1 Unplug the power cable for 30 seconds, plug it back in.
    2 Hold PAIR (side/front) and EJECT (front; consoles without a disc drive: just PAIR), then press the Xbox button.
@@ -460,6 +569,15 @@ STEPS = {
    - Restart: Home x5, Up, Rewind x2, Fast Forward x2 on the remote, or Settings > System > Power > System restart.
    - Factory reset: hold the small RESET button on the device for about 20 seconds until the light flashes.""",
 }
+# with no update file and no device named: the one or two things worth trying first, per device. None of them erase anything
+FIRST = """First things to try. None of these erase anything:
+  PlayStation 5 or 4: switch it fully off. Hold the power button until the SECOND beep (about 7 seconds), plug the
+    controller in by cable, press the PS button. Choose Restart first, then Rebuild Database.
+  Xbox: unplug the power for 30 seconds, plug it back in and start it.
+  Nintendo Switch: hold POWER for 12 seconds, then press it once.
+  Any TV: unplug it at the wall for 60 seconds. Standby is not enough.
+  Fire TV: hold SELECT and PLAY on the remote for 5 seconds.   Chromecast or Roku: unplug the power for 1 minute.
+  "No signal": choose the HDMI number the cable is in, then try another cable, then unplug both for 60 seconds."""
 NO_SIGNAL = """  "No signal" on a TV, or the console/stick won't show up:
    1 Pick the right input on the TV (the HDMI number printed next to the port the cable is in).
    2 Power everything off; unplug the TV and the device for 60 seconds; plug the TV in first, then the device.
@@ -468,6 +586,22 @@ NO_SIGNAL = """  "No signal" on a TV, or the console/stick won't show up:
      or wakes things up: turn it off on the TV to test, and back on once the picture is back.
    5 PS5/PS4: hold power until the SECOND beep and choose "Change Video Output" > resolution, or on PS4 "Safe Mode" > "Change Resolution".
      Xbox: with the console off and no disc, hold Xbox + EJECT until the second beep: it starts in 640x480 low-resolution mode."""
+
+
+def format_help(dev, want, scheme):
+    """How to format the stick with the computer's own tool, in words. Unbrick only does it itself with two typed flags."""
+    f = FSNAME[want]
+    if OS == "Darwin":
+        if want == "ntfs": return "A Mac can't make an NTFS stick. On a Windows PC: right-click the stick, choose Format, pick NTFS, press Start."
+        return (f"Open Disk Utility, choose View > Show All Devices, click the stick's top line, press Erase. Format: "
+                f"{'MS-DOS (FAT)' if want == 'vfat' else 'ExFAT'}. Scheme: Master Boot Record.")
+    if OS == "Windows": return f"In File Explorer, right-click the stick, choose Format, pick {f}, press Start." + (" If FAT32 isn't offered, use a stick of 32 GB or less." if want == "vfat" and "exfat" not in DEV[dev]["fs"] else "")
+    return f"Open the Disks app, pick the stick, choose Format Disk (MBR / DOS), then add one partition of type {'NTFS' if want == 'ntfs' else 'exFAT' if want == 'exfat' else 'FAT'}."
+
+
+def expert(dev):
+    me = os.path.join(HERE, "consoles.py")
+    return "  Or, in a terminal: " + ('set "MODE=auto" && python' if OS == "Windows" else "sudo MODE=auto python3" if OS == "Linux" else "MODE=auto python3") + f' "{me}" --device {dev} --format --yes-format'
 
 
 # ---------------------------------------------------------------- the doctor
@@ -481,96 +615,97 @@ def main(argv):
         elif x == "--yes-format": a["yesformat"] = True
     if a["device"] and a["device"].lower() not in DEV:
         raise Stop("Pick one of: " + ", ".join(DEV) + ".")
-    say(f"Unbrick consoles and TVs ({'check only' if MODE != 'auto' else 'fix'})")
+    say(f"Unbrick consoles and TVs ({'check only, nothing is changed' if MODE != 'auto' else 'fix'})")
 
-    say("\n[1/5] Which device")
-    how("the official update file's name says which console or TV it is for; with no file, you can name the device.")
     files = find_files() if not a["file"] else []
     dev = a["device"].lower() if a["device"] else (guess_device(a["file"]) if a["file"] else (files[0][0] if files else None))
     if not dev:
-        say("  No console or TV update file in Downloads, so here are the repair steps for each kind of device.")
-        say("  To prepare a USB stick, download the official file from the maker (pages below) and run this again.")
-        for k, d in DEV.items(): say(f"   - {d['name']}: {d['page']}")
-        for k in ("ps5", "xbox", "switch", "samsung", "firetv"): say(""); say(STEPS[k])
-        say(""); say(NO_SIGNAL); return
-    d = DEV[dev]; say(f"  {d['name']}.")
-
-    say("\n[2/5] The update file")
-    how("the name, size and first bytes are compared with what the maker's file always looks like; Unbrick never downloads firmware itself.")
-    src = a["file"] or next((p for k, p in files if k == dev), None)
+        if a["file"]: raise Stop(f"{os.path.basename(a['file'])} doesn't have the name of any console or TV update file, so it wasn't used.")
+        say("There is no console or TV update file in your Downloads folder, so there is nothing to put on a stick yet.\n")
+        say(FIRST)
+        nxt('if that didn\'t help, open "Console system reinstall" (PlayStation, Xbox, Switch) or "TV firmware rescue" in\n'
+            "  Unbrick and type what you have. They show the full steps and get you the right file."); return
+    d = DEV[dev]
     if d["dest"] is None:
-        say(f"  {d['name']} has no USB update from the maker; it updates itself. Steps below.")
-        say(""); say(STEPS[dev]); say(""); say(NO_SIGNAL); return
+        say(f"{d['name']} gets its updates over the internet. The maker offers no file for a USB stick.\n")
+        say(STEPS[dev]); say(""); say(NO_SIGNAL); nxt(f"start with the first line above. The maker's own help: {d['page']}"); return
+
+    say(f"\n[1/4] The update file for {d['name']}")
+    src = a["file"] or next((p for k, p in files if k == dev), None)
     if not src or not os.path.exists(src):
-        found(f"no {d['name']} update file found in Downloads.")
-        say(f"  Get it ONLY from the maker's own page: {d['page']}")
-        say(""); say(STEPS[dev]); say(""); say(NO_SIGNAL); return
+        found(f"no {d['name']} update file in your Downloads folder.")
+        say(""); say(STEPS[dev])
+        nxt(f"get the file ONLY from the maker's own page, leave it in Downloads, then press Check again.\n  {d['page']}"); return
     bad, size = check_file(dev, src)
     if bad:
         for b in bad: found(f"{os.path.basename(src)}: {b}.")
-        say(f"  Download it again from {d['page']} and run this again. Nothing was copied.")
-        say(""); say(STEPS[dev]); return
+        nxt(f"nothing was copied. Delete that file, download it again from the maker's own page, then press Check again.\n  {d['page']}"); return
     say(f"  {src} ({hsize(size)}) looks like the official file.")
+    if dev in ("ps4", "ps5") and os.path.isfile(src):
+        small = ps_small(dev, src)
+        if small: say('  It is Sony\'s UPDATE file: right for "Update System Software", but not for "Reinstall System Software".')
+        elif small is False: say('  It is Sony\'s REINSTALLATION file: the one "Reinstall System Software" needs. That choice erases the console.')
     if dev in ("samsung", "lg", "sony"):
         say(f"  CHECK THIS YOURSELF: it must be the file for your exact TV model (the sticker on the back, every letter). Unbrick can't")
         say("  tell the model from the file, and firmware for another model can stop the TV working for good.")
 
-    say("\n[3/5] The USB stick")
-    how("the stick's file system and partition table are read and compared with what the device can read.")
+    say("\n[2/4] The USB stick")
+    if a["target"] and (not os.path.isdir(a["target"]) or is_unbrick(a["target"])): raise Stop(f"{a['target']} can't be used: it isn't there, or it is the Unbrick stick itself.")
+    if not a["target"]: say("  Looking for a USB stick...")
     targets = [a["target"]] if a["target"] else find_targets()
     if not targets or not os.path.isdir(targets[0]):
-        found("no USB stick or memory card is plugged in (Unbrick's own stick doesn't count).")
-        say(f"  Plug in a spare stick (8 GB or more{', NTFS' if dev == 'xbox' else ''}) and run this again.")
-        say(""); say(STEPS[dev]); return
-    if len(targets) > 1 and not a["target"]:
-        say("  More than one stick or card is plugged in: " + ", ".join(targets))
-        say("  Unplug the ones you don't want to use, or pick one with --target. Nothing was changed."); return
+        found("no USB stick is plugged in (Unbrick's own stick doesn't count).")
+        nxt(f"plug in an empty stick of {next(g for g in (8, 16, 32, 64) if size * 1.05 < g * 1000 ** 3)} GB or more, then press {'Fix' if MODE == 'auto' else 'Check'} again."); return
+    if len(targets) > 1:
+        found("more than one stick or card is plugged in: " + ", ".join(targets) + ".")
+        nxt("unplug the ones you don't want to use, then try again. Nothing was changed."); return
     target = targets[0]
     fs, scheme, whole = vol_info(target)
     free = shutil.disk_usage(target).free
-    say(f"  {target}: {FSNAME.get(fs, fs or 'unknown')} file system, {scheme.upper() or 'unknown'} partition table, {hsize(free)} free.")
+    say(f"  {target}: {FSNAME.get(fs, fs or 'unknown format')}, {hsize(free)} free.")
     want = d["fs"][0]
     problems = []
-    if fs not in d["fs"]: problems.append(f"{d['name']} reads only {' or '.join(FSNAME[f] for f in d['fs'])} sticks, and this one is {FSNAME.get(fs, fs or 'unknown')}")
-    if scheme == "gpt" and dev in ("ps4", "samsung", "lg", "sony"): problems.append(f"it uses a GPT partition table; {d['name']} expects MBR")
+    if fs not in d["fs"]: problems.append(f"{d['name']} reads only {' or '.join(FSNAME[f] for f in d['fs'])} sticks, and this one is {FSNAME.get(fs, fs or 'in an unknown format')}")
+    if scheme == "gpt" and dev in ("ps4", "samsung", "lg", "sony"): problems.append(f"the stick is set up the newer way (GPT); {d['name']} expects the older one (MBR)")
     if not fat32_limit_ok(dev, fs, size): problems.append("the file is 4 GB or more, which FAT32 can't hold: the stick must be exFAT")
-    if free < size * 1.1 + 50 * MB and not problems: problems.append(f"it has only {hsize(free)} free; the file needs {hsize(size)}")
     if problems:
         for p in problems: found(p + ".")
         mine = user_files(target)
         if dev in ("ps4", "ps5") and not fat32_limit_ok(dev, "vfat", size): want = "exfat"
         if MODE == "auto" and a["format"] and a["yesformat"] and not mine:
             target = format_stick(dev, target, want)
-        elif mine:
-            say(f"  The stick has {len(mine)} of your files on it, so Unbrick won't erase it. Copy them off (or use an empty stick),")
-            say(f"  then: MODE=auto consoles.py --device {dev} --format --yes-format  (this erases the stick)"); return
         else:
-            say(f"  The stick is empty. To make it {FSNAME[want]}/MBR: MODE=auto consoles.py --device {dev} --format --yes-format  (erases the stick)"); return
-    else:
-        say("  The stick is ready for this device.")
+            if mine: say(f"  The stick has {len(mine)} of your files on it. Formatting erases them, so copy them off first or use an empty stick.")
+            nxt(f"format the stick as {FSNAME[want]}. This erases everything on it.\n  {format_help(dev, want, scheme)}\n  Then press {'Fix' if MODE == 'auto' else 'Check'} again.")
+            if not mine and not (OS == "Darwin" and want == "ntfs"): say(expert(dev))
+            return
+    if not os.access(target, os.W_OK):
+        found("this computer can read the stick but not write to it.")
+        nxt("use a Windows PC for this one: a Mac can't write to the NTFS sticks an Xbox needs." if OS == "Darwin" and fs == "ntfs" else
+            "slide the lock switch on the stick or card to unlocked, or use another stick."); return
 
-    say("\n[4/5] Put the file where the device looks")
-    how(f"the file goes to {d['dest']} on the stick, then is read back and compared, so a half-written copy can't brick anything.")
     if MODE != "auto":
-        say(f"  Would copy {os.path.basename(src)} to {target} as {d['dest']}. Press Fix to do it.")
-    else:
-        s = Session()
-        try:
-            put = layout(dev, src, target, s)
-        except (OSError, zipfile.BadZipFile) as e:
-            log("layout: " + traceback.format_exc()); s.save()
-            raise Stop(f"Copying to the stick failed ({e.__class__.__name__}): it may be full, locked or failing. 'consoles.py undo' tidies up.")
-        for p in put: fixed(f"put {p} on the stick")
-        say("  Re-test:")
-        okk, _ = check_ready(dev, target)
-        say("  " + ("the stick reads back correctly and is laid out the way the device expects." if okk else "the layout didn't come out right; details are in " + LOG))
-        say("  To take it all off again: consoles.py undo")
-        if dev != "xbox" and OS == "Darwin": run(["dot_clean", "-m", target])
+        if free < size * 1.02 + 20 * MB: say(f"  It has only {hsize(free)} free and the file needs {hsize(size)}. Free some space first, unless the file is already on it.")
+        nxt(f"everything is ready. Press Fix to put the file on the stick at {target}.\n  Then it shows which buttons to press on the device."); return
+    say("\n[3/4] Put the file where the device looks")
+    s = Session()
+    try:
+        put = layout(dev, src, target, s)
+    except (Stop, OSError, zipfile.BadZipFile, KeyboardInterrupt) as e:
+        log("layout: " + traceback.format_exc()); tidy = take_back(s)
+        if isinstance(e, KeyboardInterrupt) and tidy: raise Stop("Stopped. The half-made copy was taken off the stick again.")
+        why = str(e) if isinstance(e, Stop) else "the download is damaged, so get it again" if isinstance(e, zipfile.BadZipFile) else \
+              "the stick is full" if getattr(e, "errno", 0) == errno.ENOSPC else "the stick may be locked, failing or unplugged"
+        raise Stop((why if isinstance(e, Stop) else f"Copying to the stick didn't work: {why}.") + ("" if not s.acts else
+                   " The half-made copy was taken off again." if tidy else " Plug the stick back in and press Undo to tidy it up."))
+    for p in put: fixed(f"put {p} on the stick, and read it back to check it")
+    if not put: say("  The right files are already on the stick and match the download. Nothing needed changing.")
+    if dev != "xbox" and OS == "Darwin": run(["dot_clean", "-m", target])
+    if not check_ready(dev, target)[0]: raise Stop(f"The files didn't end up where the device looks. Press Undo, then try another stick. Details are in {LOG}.")
 
-    say("\n[5/5] On the device")
-    how("these are the maker's own recovery steps, gentlest first, so nothing is erased unless it has to be.")
-    say(STEPS[dev]); say(""); say(NO_SIGNAL)
-    say("\n  Eject the stick properly before unplugging it.")
+    say("\n[4/4] On the device")
+    say(STEPS[dev])
+    nxt("eject the stick properly, plug it into the device, and follow the steps above from number 1." + (" Undo takes the file off the stick again." if put else ""))
 
 
 def check_ready(dev, target):
@@ -584,12 +719,14 @@ def check_ready(dev, target):
 
 
 if __name__ == "__main__":
+    rc = 1
     try:
-        main(sys.argv[1:])
+        main(sys.argv[1:]); rc = 0
     except Stop as e:
-        say(f"  {e}")
+        say(f"\nSTOPPED: {e}")
     except KeyboardInterrupt:
-        say("  Stopped. Anything half-copied can be taken off with: consoles.py undo")
+        say("\nStopped. Press Undo to take anything half-copied off the stick.")
     except Exception:
         log(traceback.format_exc())
-        say(f"  Something unexpected went wrong; nothing more was changed. Details for a helper are in {LOG}.")
+        say(f"\nSTOPPED: something unexpected went wrong, and nothing more was changed. Details for a helper are in {LOG}.")
+    sys.exit(rc)

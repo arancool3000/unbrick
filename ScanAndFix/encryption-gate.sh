@@ -22,12 +22,12 @@ _enc_python() {
 }
 
 _enc_plain() {   # no Python: look, never unlock
-  local v=$1 k=$2 t="" child="" stick d u fresh
+  local v=$1 k=$2 t="" child="" stick d u fresh c notes=""
   case "$k" in read|scan|copy|image|backup) return 0;; esac
   if [ "$(uname -s)" = Darwin ]; then
     local pl; pl=$(diskutil info -plist "$v" 2>/dev/null)
     if printf '%s' "$pl" | grep -A1 '<key>Locked</key>' | grep -q '<true/>'; then
-      ENC_REASON="$v is locked (encrypted), so the repair was skipped. Unlock it in Disk Utility (or open the Unbrick app) and run this again."
+      ENC_REASON="$v is locked (encrypted), so the repair was skipped. Unlock it in Disk Utility, then run this again."
       return 10
     fi
     if [ -z "$pl" ] && [ "$k" != fs ]; then
@@ -36,7 +36,7 @@ _enc_plain() {   # no Python: look, never unlock
     return 0
   fi
   command -v blkid >/dev/null 2>&1 && t=$(blkid -p -o value -s TYPE "$v" 2>/dev/null)
-  if ! command -v blkid >/dev/null 2>&1 && [ "$k" != fs ]; then   # can't look: only fsck, which refuses a locked disk itself, may go on
+  if [ "$k" != fs ] && ! { command -v blkid && command -v lsblk; } >/dev/null 2>&1; then   # can't look: only fsck, which refuses a locked disk itself, may go on
     ENC_REASON="Unbrick couldn't check whether $v is encrypted, so the change wasn't made."; return 10
   fi
   case "$t" in
@@ -50,17 +50,17 @@ _enc_plain() {   # no Python: look, never unlock
         # a fresh one, so another disk's copy is never taken for this one's
         fresh=""; [ -n "$u" ] || { u="nouuid-$(basename "$v" | tr -cd 'A-Za-z0-9')"; fresh=1; }
         if [ -z "$fresh" ] && ls "$d/luks-header-$u-$(date +%Y-%m-%d)"*.img >/dev/null 2>&1; then :
-        elif ! { mkdir -p "$d" && cryptsetup luksHeaderBackup "$v" --header-backup-file "$d/luks-header-$u-$(date +%Y-%m-%d_%H%M%S)-$$.img" \
-                 && chmod 600 "$d/luks-header-$u-"*"-$$.img"; } 2>/dev/null; then
+        elif ! { mkdir -p "$d" && cryptsetup luksHeaderBackup "$v" --header-backup-file "$d/luks-header-$u-$(date +%Y-%m-%d_%H%M%S)-$$.img"; } 2>/dev/null; then
           rm -f "$d/luks-header-$u-"*"-$$.img" 2>/dev/null   # half a copy (stick full) must not pass for a good one next time
           ENC_REASON="$v is encrypted (LUKS) and the safety copy of its encryption header couldn't be made, so nothing was changed."
           return 10
         fi
+        chmod 600 "$d/luks-header-$u-"*.img 2>/dev/null   # (a FAT or exFAT stick can't, which is no reason to stop)
         ENC_NOTES="Safety copy of $v's encryption header saved to the stick (Backups/encryption)."
       fi
       case "$k" in boot|firmware|disk)
         if [ "$t" = BitLocker ]; then   # locked or open: a change from outside Windows can bring up the recovery key screen
-          ENC_REASON="$v is encrypted with BitLocker, and this change could make Windows ask for the 48-digit recovery key, so it wasn't made. Have the key ready (aka.ms/myrecoverykey) and use the Unbrick app, or make the change from Windows."
+          ENC_REASON="$v is encrypted with BitLocker, and this change could make Windows ask for the 48-digit recovery key, so it wasn't made. Find the key first (aka.ms/myrecoverykey), then make the change from Windows itself."
           return 10
         fi;;
       esac
@@ -70,12 +70,21 @@ _enc_plain() {   # no Python: look, never unlock
           ENC_REASON="$v unlocks with the security chip (TPM), and after a $k change it may ask for its passphrase once. The change wasn't made: make sure you know the passphrase, then run this again."
           return 10
         fi
-        [ "$k" = firmware ] && return 0
+        return 0
       fi
-      if [ -n "$child" ]; then ENC_DEV="/dev/mapper/$child"; return 0; fi
-      ENC_REASON="$v is locked ($t encryption), so the repair was skipped. Your files are untouched. Open the Unbrick app (it asks for the key) or unlock it by hand, then run this again."
+      if [ -n "$child" ]; then [ "$k" = fs ] && ENC_DEV="/dev/mapper/$child"; return 0; fi
+      ENC_REASON="$v is locked (encrypted), so the repair was skipped. Your files are untouched. Open the disk and type its password or key, then run this again."
       return 10;;
   esac
+  # a whole disk: a start-up, firmware or layout change also concerns the encrypted partitions on it
+  if [ "$k" != fs ]; then
+    for c in $(lsblk -n -l -p -o NAME,TYPE,FSTYPE "$v" 2>/dev/null | awk '$1!=d && (tolower($3)=="crypto_luks" || tolower($3)=="bitlocker") {print $1}' d="$v"); do
+      _enc_plain "$c" "$k" || { ENC_REASON="$v holds an encrypted partition ($c): $ENC_REASON"; ENC_DEV=$v; return 10; }
+      [ -n "$ENC_NOTES" ] && notes="$notes${notes:+
+}$ENC_NOTES"; ENC_NOTES=""
+    done
+    ENC_DEV=$v; ENC_NOTES=$notes
+  fi
   return 0
 }
 

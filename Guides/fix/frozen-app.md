@@ -1,6 +1,6 @@
 # An app is frozen or not responding
 
-keywords: frozen app not responding stuck program hangs force quit unresponsive crash crashing keeps crashing
+keywords: frozen app not responding stuck program hangs force quit unresponsive crash crashing keeps crashing word excel chrome freezes
 os: Both
 tool: apps, explain
 
@@ -24,4 +24,3 @@ tool: apps, explain
 
 ## When to stop and get a pro
 - Many different apps crash: check memory and disk health.
-- Always back up important files before bigger fixes.

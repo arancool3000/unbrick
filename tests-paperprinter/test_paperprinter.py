@@ -16,14 +16,14 @@ def multi(tag, name, vals): return b"".join(attr(tag, name if i == 0 else "", v)
 class FakePrinter(http.server.BaseHTTPRequestHandler):
     """Answers Get-Printer-Attributes like a real laser/inkjet would."""
     reasons = ["media-empty-error", "toner-low-report", "door-open-error"]
-    seen = []
+    state = 5; seen = []
     def log_message(self, *a): pass
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         maj, mi, op, rid = struct.unpack(">BBHI", body[:8]); FakePrinter.seen.append((self.path, op, body))
         if self.path != "/ipp/print": self.send_response(404); self.end_headers(); return
         out = struct.pack(">BBHI", 1, 1, 0x0000, rid) + b"\x01" + attr(0x47, "attributes-charset", "utf-8") + attr(0x48, "attributes-natural-language", "en")
-        out += b"\x04" + attr(0x23, "printer-state", 5) + multi(0x44, "printer-state-reasons", self.reasons)
+        out += b"\x04" + attr(0x23, "printer-state", self.state) + multi(0x44, "printer-state-reasons", self.reasons)
         out += attr(0x41, "printer-state-message", "Load paper in Tray 1") + attr(0x41, "printer-make-and-model", "HP LaserJet M404")
         out += multi(0x42, "marker-names", ["Black Toner", "Cyan", "Magenta", "Waste"]) + multi(0x21, "marker-levels", [12, 3, 80, -2])
         out += attr(0x22, "printer-is-accepting-jobs", True) + attr(0x13, "printer-uuid", "") + b"\x03"
@@ -106,6 +106,11 @@ class T(unittest.TestCase):
         q = {"name": "Home", "uri": f"ipp://127.0.0.1:{self.port}/ipp/print", "enabled": False, "why": "Paused", "accepting": True, "model": "Brother HL - CUPS driver", "uuid": "", "default": True}
         jobs = [("41", "Home", 3600, "Home-41 alice 1024 Mon"), ("42", "Home", 5, "Home-42 alice 1024 Mon")]
         calls = []
+        # out of paper: the document isn't the fault, so it must not be thrown away
+        with mock_env(queues=[dict(q)], disc=[], calls=calls, jobs=jobs): out = capture(lambda: pp.chain(fix=True))
+        self.assertFalse([c for c in calls if c[0] == "cancel"]); self.assertIn("left alone", out[1]); calls.clear()
+        old, FakePrinter.reasons = FakePrinter.reasons, ["none"]; self.addCleanup(setattr, FakePrinter, "reasons", old)
+        FakePrinter.state = 3; self.addCleanup(setattr, FakePrinter, "state", 5)
         with mock_env(queues=[q], disc=[], calls=calls, jobs=jobs): out = capture(lambda: pp.chain(fix=True))
         self.assertIn(["cancel", "Home-41"], calls); self.assertNotIn(["cancel", "Home-42"], calls)
         self.assertIn(["cupsenable", "Home"], calls); self.assertIn("maker's driver", out[1])

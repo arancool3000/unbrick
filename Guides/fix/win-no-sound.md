@@ -24,4 +24,3 @@ tool: audio, drivers
 
 ## When to stop and get a pro
 - No audio device listed at all after a driver reinstall.
-- Always back up important files before bigger fixes.

@@ -1,6 +1,6 @@
 # Windows Update stuck or failing
 
-keywords: windows update stuck failed error 0x8 update loop undoing changes working on updates pending restart
+keywords: windows update stuck failed update failed update error 0x8 update loop undoing changes working on updates pending restart
 os: Windows
 tool: apps, reinstall
 
@@ -14,6 +14,8 @@ tool: apps, reinstall
 - Check free space (aim for 20 GB free).
 
 ## Fixes (safest first)
+Copy anything you can't lose to another drive before the bigger steps.
+
 1. Restart and try again.
 2. Settings > System > Troubleshoot > Other troubleshooters > Windows Update.
 3. Run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow in Terminal (Admin).
@@ -26,4 +28,3 @@ tool: apps, reinstall
 
 ## When to stop and get a pro
 - Update loop stops it booting: see the 'Windows won't start' guide.
-- Always back up important files before bigger fixes.

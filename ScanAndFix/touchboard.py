@@ -13,6 +13,7 @@ Undo: restarting a service needs no undo. Calibration: Windows "Reset" in Tablet
 """
 import re, shutil
 from doctorkit import *
+import projector
 
 BRANDS = r"smart\s*tech|smart board|promethean|activ|benq|viewsonic|clevertouch|boxlight|newline|hitachi|egalax|eeti|ilitek|pqlabs|pq labs|irtouch|ugtouch|lg touch|sharp|hitevision|tpv|touchscreen|touch screen|digitizer|multi-?touch|elo\b|elotouch|genovation|weida|goodix|g2touch"
 VENDORS = {"0b8c": "SMART Technologies", "2575": "Weida (many panels)", "0eef": "eGalax (many panels)", "222a": "ILITEK (many panels)", "0dfc": "GeneralTouch", "04e7": "Elo Touch",
@@ -20,25 +21,32 @@ VENDORS = {"0b8c": "SMART Technologies", "2575": "Weida (many panels)", "0eef": 
 SERVICES_WIN = ["SMART Board Service", "SMARTBoardService", "SMART Technologies*", "ActivDriver*", "Promethean*", "PrmActivMgr*", "BenQ*", "EasyWrite*",
                 "TabletInputService", "TouchKeyboard*", "eGalax*", "Clevertouch*", "Lynx*"]
 
+def mac_usb():
+    """[(name, vendor number)] of everything on USB, or None if the Mac didn't answer. Read as data: the plain text is in the Mac's own language."""
+    out = []; answered = False
+    def walk(items):
+        for d in items or []:
+            if not isinstance(d, dict): continue
+            v = next((m.group(1).lower() for k, x in d.items() if "vendor" in k.lower() for m in [re.search(r"0x([0-9a-f]{4})\b", str(x), re.I)] if m), "")
+            if v: out.append((str(d.get("_name") or "USB device"), v))
+            walk(d.get("_items"))
+    for page in ("SPUSBDataType", "SPUSBHostDataType"):   # the second is the name newer macOS uses
+        j = mac_page(page); answered |= j is not None; walk(j)
+        if out: break
+    return out if answered else None
+
 def mac():
     say("[1/4] Touch connection (USB)")
-    how("the panel's touch is a separate USB cable from the picture (HDMI). We look for a touch device on USB (system_profiler SPUSBDataType).")
-    usb = run(["system_profiler", "SPUSBDataType"], 60)
-    if "Vendor ID" not in usb: usb = run(["system_profiler", "SPUSBHostDataType"], 60) or usb   # the name newer macOS uses
-    found = []; cur = None
-    for line in usb.splitlines():
-        m = re.match(r"^\s{8,}(\S.*):$", line)
-        if m: cur = m.group(1)
-        v = re.search(r"Vendor ID: 0x([0-9a-f]{4})", line)
-        if cur and ((v and v.group(1) in VENDORS) or re.search(BRANDS, cur, re.I)):
-            found.append(f"{cur}{' (' + VENDORS[v.group(1)] + ')' if v and v.group(1) in VENDORS else ''}"); cur = None
+    say("  A board needs two cables: HDMI for the picture and USB for the touch.")
+    usb = mac_usb(); found = []
+    for name, vid in usb or []:
+        if vid in VENDORS or re.search(BRANDS, name, re.I): found.append(name + (f" ({VENDORS[vid]})" if vid in VENDORS else ""))
     found = sorted(set(found))
     for f in found: ok(f"touch device: {f}")
-    disp = run(["system_profiler", "SPDisplaysDataType"], 60)
-    names = [n.strip() for n in re.findall(r"^\s{8}(\S.*):$", disp, re.M)]
+    names = [s[0] for s in projector.mac_screens() or []]
     big = [n for n in names if re.search(r"smart|promethean|activ|benq|viewsonic|clevertouch|newline|boxlight|hitachi|ifp|ipd|board|panel|tv", n, re.I)]
     if not found:
-        if not usb.strip(): problem("touch was not checked: the Mac didn't list its USB devices", "try again in a minute.")
+        if usb is None: unchecked("the Mac didn't list its USB devices. Try again in a minute")
         elif big: problem(f"the panel's picture is connected ({', '.join(big)}) but its touch is not", "plug the panel's USB touch cable (USB-B / 'Touch' port, matching the HDMI input you use) into the Mac. Long runs need an active USB extender.")
         else: problem("no touch board found on USB", "connect the USB touch cable from the panel's 'Touch' port to the Mac and check the panel's input is the same one as the HDMI cable.")
     say("[2/4] Screens")
@@ -62,7 +70,7 @@ def mac():
                 run(["killall", n]); time.sleep(2); run(["open", "-a", n]); time.sleep(3)
                 if n.lower() in run(["ps", "-axo", "comm"]).lower(): fixed(f"restarted {n}")
                 else: say(f"  {n} was closed but didn't start again. Open it from the Applications folder.")
-        run(["open", "x-apple.systempreferences:com.apple.Displays-Settings.extension"]); fixed("opened Displays settings so you can arrange/mirror the board's screen")
+        run(["open", "x-apple.systempreferences:com.apple.Displays-Settings.extension"]); say("  Opened Displays settings, where you can arrange or mirror the board's screen.")
 
 def windows():
     say("[1/4] Touch connection (USB)")
@@ -75,7 +83,7 @@ def windows():
         if d.get("Status") == "OK": ok(f"{d.get('FriendlyName')} {('(' + who + ')') if who else ''}")
         else: problem(f"{d.get('FriendlyName')} is in trouble (status {d.get('Status')})", "Fix restarts the touch services; if it stays, unplug and replug the USB touch cable, or reinstall the maker's driver.")
     mons = [d for d in devs if d.get("Class") == "Monitor"]
-    if not devs: problem("touch was not checked: Windows didn't list its devices", "try again, or run Unbrick as administrator.")
+    if not devs: unchecked("Windows didn't list its devices. Try again, or run Unbrick as administrator")
     elif not touch:
         problem("no touch screen or digitizer found", "connect the panel's USB 'Touch' cable (the one beside the HDMI input you use) to this PC. "
                 + ("The board's picture IS connected, so only the USB cable is missing." if len(mons) > 1 else ""))
@@ -113,12 +121,14 @@ def windows():
         except OSError: say("  The touch setup screen isn't on this PC. Search the Start menu for 'Tablet PC Settings'.")
 
 def linux():
-    say("[1/2] Touch connection")
+    say("[1/4] Touch connection (USB)")
     x = run(["sh", "-c", "grep -iE 'Name=' /proc/bus/input/devices"])
     t = [l.split("=", 1)[1].strip('"') for l in x.splitlines() if re.search(BRANDS, l, re.I)]
     for n in t: ok(f"touch device: {n}")
-    if not t: problem("no touch board input device found", "connect the panel's USB touch cable.")
-    say("[2/2] Mapping: with several screens run  xinput map-to-output \"<touch name>\" <HDMI-1>  (names from  xinput  and  xrandr).")
+    if not t: problem("no touch board found on USB", "connect the USB touch cable from the panel's 'Touch' port to this computer.")
+    elif wants_fix(): say("  There is nothing for Fix to do on Linux: touch works as soon as the USB cable is in.")
+    say("[2/4] If touching the board moves the pointer on another screen, run this in a terminal:")
+    say(f"  xinput map-to-output \"{t[0] if t else 'touch name from: xinput list'}\" HDMI-1     (screen names come from: xrandr)")
 
 # ---------- Android panels (ADB) ----------
 def adb(*a, t=30): return run(["adb"] + (["-s", SERIAL] if SERIAL else []) + list(a), t)
@@ -151,23 +161,29 @@ def android(args):
     if "clear" in args:
         p = args[args.index("clear") + 1] if args.index("clear") + 1 < len(args) else (act.group(1) if act else "")
         if not re.fullmatch(r"[\w.]+", p or ""): say("  Say which app: android clear com.example.app"); return
+        if not adb("shell", "pm", "path", p).strip().startswith("package:"): problem(f"there is no app called {p} on this panel", "copy the name exactly from the list above."); return
         if wants_fix():
-            adb("shell", "am", "force-stop", p); r = adb("shell", "pm", "trim-caches", "999G")
+            adb("shell", "am", "force-stop", p); adb("shell", "pm", "trim-caches", "999G")
             fixed(f"stopped {p} and trimmed app caches (its data and sign-ins are kept)")
         else: say(f"  Would stop {p} and clear caches. Press Fix to do it.")
     if "reboot" in args:
-        if wants_fix(): adb("reboot"); fixed("the panel is restarting (about 1-2 minutes)")
+        if wants_fix():
+            adb("reboot"); time.sleep(5)
+            gone = not any(l.split()[0] == SERIAL and l.strip().endswith("device") for l in run(["adb", "devices"], 20).splitlines()[1:] if l.strip())
+            if gone: fixed("the panel is restarting (1 to 2 minutes)")
+            else: problem("the panel didn't restart when asked", "hold its power button until it switches off, wait 30 seconds, then switch it on.")
         else: say("  Would restart the panel. Press Fix to do it.")
 
 def main():
     a = sys.argv[1:]
     if a and a[0] == "android": android(a[1:]); summary(); return
     header("touch board doctor")
+    say("Looking for the board. This takes a few seconds...")
     {"Windows": windows, "Darwin": mac}.get(OS, linux)()
     say("[4/4] Built-in Android panel?")
-    if shutil.which("adb"): say("  adb is installed: type the panel's IP (or plug in its USB service port) and press 'Android' to check it.")
-    else: say("  To check a panel's built-in Android from here, install adb (Tool shop) and enable USB debugging on the panel.")
-    say("  Step-by-step guide (no touch, offset, ghost touches, no picture, pens, frozen, reset, firmware): Fix assistant > 'touch board'.")
-    summary()
+    if shutil.which("adb"): say("  To check it from here, type the panel's IP address (or plug in its USB service port) and press 'Android'.")
+    else: say("  Checking it from here needs a free program called adb (find it in the Tool shop).")
+    if PROBLEMS or UNCHECKED or DONE: finish()
+    else: say(""); say("Summary: this computer sees the board's touch. If it still misbehaves, open Fix assistant and type 'touch board' for the steps.")
 
 if __name__ == "__main__": main()

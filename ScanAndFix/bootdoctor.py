@@ -37,7 +37,10 @@ for d in (os.path.dirname(LOG), UNDO_ROOT):
     try: os.makedirs(d, exist_ok=True)
     except OSError: LOG = "/tmp/unbrick-bootdoctor.log"; UNDO_ROOT = "/tmp/unbrick-undo/bootdoctor"; os.makedirs(UNDO_ROOT, exist_ok=True)
 
-def say(s=""): print(s, flush=True)
+BRIEF = False   # the check after a fix repeats every step: then only problems and fixes are shown
+def say(s=""):
+    if BRIEF and s.lstrip().startswith(("ok:", "skipped:", "note:", "(How it works", "[")): return
+    print(s, flush=True)
 def log(s):
     try:
         with open(LOG, "a", errors="replace") as f: f.write(time.strftime("%F %T ") + str(s).rstrip() + "\n")
@@ -295,8 +298,8 @@ def confirmed(disk, what):
         try: ans = input(f"  Type the disk's name ({name}) to go ahead, or press Enter to skip: ").strip()
         except EOFError: ans = ""
         if ans == name: return True
-    say(f"  Skipped: {what} needs the disk's name typed first. Run the boot doctor from the rescue system's terminal")
-    say(f"  (MODE=auto python3 bootdoctor.py) and type {name} when asked.")
+    say(f"  Skipped: {what} needs the disk's name typed first. In the rescue system's command line, run this and type {name} when asked:")
+    say(f"    MODE=auto python3 \"{os.path.abspath(__file__)}\"")
     return False
 
 GATES = {}   # disk -> may its start-up be changed? Asked once per run
@@ -314,7 +317,7 @@ def boot_gate(disks):
             except Exception: log(traceback.format_exc()); GATES[d] = False; why = f"Unbrick couldn't check whether {d} is encrypted, so its start-up wasn't changed."
             if not GATES[d]:
                 say(f"  WARNING: {why}")
-                say("  Once you have the recovery key, run this in the rescue system's terminal, where it can ask you: MODE=auto python3 bootdoctor.py")
+                say(f"  Once you have the recovery key, run this in the rescue system's command line, where it can ask you: MODE=auto python3 \"{os.path.abspath(__file__)}\"")
         if not GATES[d]: return False
     return True
 
@@ -467,7 +470,7 @@ def discover(only_disk=None):
         # a separate /boot partition
         s["boot"] = None
         for e in fstab:
-            if e["mp"] == "/boot" and e["type"] not in ("vfat",):
+            if e["mp"] == "/boot" and not (s["pi"] and e["type"] == "vfat"):   # on Arch the kernels are often on the EFI partition itself
                 r = resolve(e["spec"], devs, s["disk"])
                 if isinstance(r, dict):
                     mp = M.get(r["name"])
@@ -514,8 +517,8 @@ class ChrootNo(Exception): pass
 
 # ---------------------------------------------------------------- problems
 class P:
-    def __init__(self, stage, msg, why, fix=None, fixmsg=None, critical=True):
-        self.stage, self.msg, self.why, self.fix, self.fixmsg, self.critical = stage, msg, why, fix, fixmsg, critical
+    def __init__(self, stage, msg, why, fix=None, fixmsg=None, critical=True, nxt=None):   # nxt: the best next step when there's no fix
+        self.stage, self.msg, self.why, self.fix, self.fixmsg, self.critical, self.nxt = stage, msg, why, fix, fixmsg, critical, nxt
 
 def efi_entries():
     if not os.path.isdir("/sys/firmware/efi") or not have("efibootmgr"): return None
@@ -524,9 +527,9 @@ def efi_entries():
     order = (re.search(r"BootOrder: (\S+)", o) or [None, ""])[1].split(",")
     ents = []
     for m in re.finditer(r"^Boot([0-9A-F]{4})(\*?) (.+?)\t(.*)$", o, re.M | re.I):
-        hd = re.search(r"HD\((\d+),GPT,([0-9a-f-]+)", m.group(4), re.I); f = re.search(r"File\(([^)]+)\)", m.group(4)) or re.search(r"\)/(\\.*?\.efi)", m.group(4), re.I)   # efibootmgr 18 dropped the "File(...)"
+        hd = re.search(r"HD\((\d+),GPT,([0-9a-f-]+)", m.group(4), re.I); mbr = re.search(r"HD\((\d+),MBR,0x([0-9a-f]+)", m.group(4), re.I); f = re.search(r"File\(([^)]+)\)", m.group(4)) or re.search(r"\)/(\\.*?\.efi)", m.group(4), re.I)   # efibootmgr 18 dropped the "File(...)"
         ents.append({"num": m.group(1).upper(), "active": m.group(2) == "*", "label": m.group(3).strip(),
-                     "partuuid": hd.group(2).lower() if hd else None, "file": f.group(1) if f else None})
+                     "partuuid": hd.group(2).lower() if hd else f"{int(mbr.group(2), 16):08x}-{int(mbr.group(1)):02x}" if mbr else None, "file": f.group(1) if f else None})
     return {"order": [x.upper() for x in order if x], "entries": ents}
 
 def loader_dir(esp_mp, prefer=None):
@@ -572,8 +575,9 @@ def stage_firmware(s, devs):
                      "the firmware tries each entry in its list; one pointing at a missing file is skipped or shows 'no bootable device'.", critical=not good))
     if s["kind"] == "windows":
         if not any(e["label"].lower().startswith("windows boot manager") for e in good):
-            out.append(P(1, "the computer's start-up list has no working Windows Boot Manager entry.",
-                         "the firmware only starts what its list names; Windows Recover adds the entry back.", fix=lambda: win_fix(s), fixmsg="ran Windows Recover's start-up fix"))
+            spare = ifind(esp["mp"], "EFI/BOOT/BOOTX64.EFI") or ifind(esp["mp"], "EFI/BOOT/BOOTAA64.EFI")
+            out.append(P(1, "the computer's start-up list has no working Windows Boot Manager entry" + (" (it may still start from the fallback loader)." if spare else "."),
+                         "the firmware only starts what its list names; Windows Recover adds the entry back.", fix=lambda: win_fix(s), fixmsg="ran Windows Recover's start-up fix", critical=not spare))
         else: say("  ok: the computer's start-up list has a working Windows Boot Manager entry")
         return out
     ldir = loader_dir(esp["mp"], s.get("id"))
@@ -616,12 +620,13 @@ def stage_esp(s, devs):
     esp = s.get("esp"); out = []
     if s["kind"] == "windows": return stage_windows_files(s)
     if not esp:
-        if any((d.get("parttype") or "") == "21686148-6449-6e6f-744e-656564454649" for d in devs if disk_of(d["name"], devs) == s["disk"]) or not os.path.isdir("/sys/firmware/efi"):
-            say("  this system starts the older (BIOS) way: no EFI partition needed.")
-            say("  If GRUB's start-up code is damaged, from the rescue terminal run:  chroot <system> grub-install /dev/" + os.path.basename(s["disk"]))
+        # GRUB in the disk's first sector, or its own small partition: this system was installed the older way, whatever the stick started as
+        if b"GRUB" in (readf(s["disk"] or "", 512) or b"") or any((d.get("parttype") or "") == "21686148-6449-6e6f-744e-656564454649" for d in devs if disk_of(d["name"], devs) == s["disk"]) or not os.path.isdir("/sys/firmware/efi"):
+            say("  ok: this system starts the older (BIOS) way, so it needs no EFI partition.")
             return out
         out.append(P(2, "no EFI start-up partition was found for this system.",
-                     "UEFI computers only start programs from a small FAT partition marked 'EFI System'; without it there's nothing to start."))
+                     "UEFI computers only start programs from a small FAT partition marked 'EFI System'; without it there's nothing to start.",
+                     nxt="copy your files off first (Copy my files off), then reinstall the system"))
         return out
     if not os.listdir(esp["mp"]):
         out.append(P(2, f"the EFI partition ({esp['name']}) is empty.", "the boot loader lives on this partition; GRUB has to be put back on it.",
@@ -676,6 +681,15 @@ def first_entry(cfg):
     return {"kernel": lin.group(1) if lin else None, "args": lin.group(2) if lin else "",
             "initrd": ini.group(1).split() if ini else [], "search": srch}
 
+def bls_entry(s):
+    """Fedora and Red Hat keep each start-up entry in its own small file (loader/entries), not in grub.cfg. The newest one, or None."""
+    d = os.path.join(boot_fs(s)["mp"] if s["boot"] else os.path.join(s["root"], "boot"), "loader/entries")
+    for f in sorted(glob.glob(os.path.join(d, "*.conf")), key=os.path.getmtime, reverse=True):
+        t = text(f) or ""; get = lambda k: (re.search(rf"^{k}\s+(.+)$", t, re.M) or [None, ""])[1].strip()
+        if "0-rescue" in f or not get("linux"): continue
+        return {"kernel": get("linux"), "args": get("options"), "initrd": [x for x in get("initrd").split() if not x.startswith("$")], "search": [], "file": f}
+    return None
+
 def boot_file(s, p):
     """A path as GRUB sees it (relative to the partition holding /boot) -> a real path here."""
     p = re.sub(r"^\([^)]*\)", "", p)
@@ -720,7 +734,12 @@ def stage_loader(s, devs):
                      fix=lambda: regen_grub(s), fixmsg="rebuilt GRUB's settings from the installed kernels"))
         return out
     cfg = text(cfgp) or ""
-    e = first_entry(cfg)
+    bls = "blscfg" in cfg; e = bls_entry(s) if bls else first_entry(cfg)
+    if bls and not e:
+        out.append(P(3, "GRUB has no start-up entries (the loader/entries folder in /boot is empty or missing).",
+                     "Fedora and Red Hat keep one small file per kernel there; with none, GRUB has nothing to start.",
+                     nxt="the kernel package has to be put back: ask someone who knows Linux, or reinstall the system over itself keeping /home"))
+        return out
     if not e or not e["kernel"]:
         out.append(P(3, "GRUB's settings file has no start-up entry in it (empty or cut off).",
                      "each 'menuentry' in grub.cfg is one way to start; with none, GRUB has nothing to start.",
@@ -747,7 +766,9 @@ def stage_loader(s, devs):
                          fix=lambda: replace_in(s["part"], f, "root=" + old, "root=" + spec_like(old, s["part"])), fixmsg="fixed the disk name in /etc/default/grub"))
         out.append(P(3, "GRUB's first start-up entry is wrong: " + "; ".join(problems) + ".",
                      "grub.cfg names the kernel file and the disk with the system; after a disk swap, clone or kernel update it can go stale.",
-                     fix=lambda: regen_grub(s, ra.group(1) if ra else None), fixmsg="rebuilt GRUB's settings from the installed kernels"))
+                     fix=(lambda: replace_in(boot_fs(s), e["file"], "root=" + ra.group(1), "root=" + spec_like(ra.group(1), s["part"]))) if bls and ra and root_arg_ok(ra.group(1), s, devs) is False
+                     else None if bls else lambda: regen_grub(s, ra.group(1) if ra else None),
+                     fixmsg="pointed the start-up entry at the right disk" if bls else "rebuilt GRUB's settings from the installed kernels"))
     else: say(f"  ok: GRUB's settings start {e['kernel']} from the right disk")
     return out
 
@@ -804,15 +825,19 @@ def kernels(s):
     out = []
     for k in sorted(glob.glob(os.path.join(b, "vmlinu[xz]-*")) + glob.glob(os.path.join(b, "Image-*"))):
         ver = re.sub(r"^(vmlinu[xz]|Image)-", "", os.path.basename(k))
-        if ver.endswith((".old", ".bak")): continue
-        ini = next((p for p in (f"initrd.img-{ver}", f"initramfs-{ver}.img", f"initrd-{ver}") if os.path.exists(os.path.join(b, p))), None)
+        if ver.endswith((".old", ".bak")) or ver.startswith("0-rescue"): continue   # Fedora's spare kernel never has a drivers folder
+        ini = next((p for p in (f"initrd.img-{ver}", f"initramfs-{ver}.img", f"initrd-{ver}", f"initramfs-{ver}") if os.path.exists(os.path.join(b, p))), None)
         out.append({"ver": ver, "kernel": k, "initrd": os.path.join(b, ini) if ini else None, "bootdir": b,
                     "initrd_name": ini or (f"initramfs-{ver}.img" if os.path.exists(os.path.join(s["root"], "usr/bin/dracut")) else f"initrd.img-{ver}")})
     return out
 
 def moddir(s, ver):
     for d in ("lib/modules", "usr/lib/modules"):
-        if os.path.isdir(os.path.join(s["root"], d, ver)): return os.path.join(s["root"], d, ver)
+        base = os.path.join(s["root"], d)
+        if os.path.isdir(os.path.join(base, ver)): return os.path.join(base, ver)
+        short = re.fullmatch(r"(\d+\.\d+)-x86_64", ver)   # Arch, Alpine and Manjaro name the file after the package (vmlinuz-linux, -lts, -6.6-x86_64)
+        for m in sorted(os.listdir(base)) if os.path.isdir(base) and (short or not ver[:1].isdigit()) else []:
+            if (text(os.path.join(base, m, "pkgbase")) or "").strip() == ver or m.endswith("-" + ver) or short and m.startswith(short.group(1) + "."): return os.path.join(base, m)
     return None
 
 def stage_kernel(s, devs):
@@ -825,7 +850,8 @@ def stage_kernel(s, devs):
         else: say("  ok: the Pi's kernel drivers are there (the kernel itself is on the boot partition)")
         return out
     if not ks:
-        out.append(P(4, "no Linux kernel was found in /boot.", "GRUB starts a kernel file (vmlinuz-...) from /boot; an interrupted update can leave none. Reinstall the kernel package from the rescue terminal (chroot, then apt install --reinstall linux-image-...)."))
+        out.append(P(4, "no Linux kernel was found in /boot.", "GRUB starts a kernel file (vmlinuz-...) from /boot; an interrupted update can leave none.",
+                     nxt="the kernel package has to be put back: run Repair this computer, which reinstalls damaged packages, or ask someone who knows Linux"))
         return out
     usable = 0
     for k in ks:
@@ -840,7 +866,8 @@ def stage_kernel(s, devs):
         only_initrd = all(b[0] == "initrd" for b in bad)
         out.append(P(4, f"kernel {k['ver']}: " + "; ".join(b[1] for b in bad) + ".",
                      "the initramfs is a small bundle the kernel unpacks first to find and open the main disk; it's rebuilt from the installed drivers." if only_initrd
-                     else "the kernel and its /lib/modules drivers come as one package; a half-finished update leaves them mismatched. Reinstall that kernel package from the rescue terminal.",
+                     else "the kernel and its /lib/modules drivers come as one package; a half-finished update leaves them mismatched. Reinstall that kernel package.",
+                     nxt="that kernel package has to be put back: run Repair this computer, which reinstalls damaged packages, or ask someone who knows Linux",
                      fix=(lambda k=k: rebuild_initrd(s, k)) if only_initrd and moddir(s, k["ver"]) else None,
                      fixmsg=f"rebuilt the start-up bundle for kernel {k['ver']}", critical=True))
     if usable and out:
@@ -1049,17 +1076,34 @@ def write_cmdline(s, line):
     return True
 
 # ---- Windows (checked here, repaired by winrecover.sh)
+WIN_REPAIR = "only Windows' own tools can rebuild these: start from a Windows installation stick, then Repair your computer > Troubleshoot > Startup Repair"
+def windows_bios(s):
+    """Windows set up the older (BIOS) way has bootmgr and Boot/BCD at the top of a partition on its disk, and no EFI partition."""
+    devs = lsblk()
+    for p in devs:
+        if p.get("fstype") not in ("ntfs", "vfat") or s["disk"] not in disks_of(p["name"], devs): continue
+        mp = M.get(p["name"], fstype=p["fstype"])
+        if mp and ifind(mp, "bootmgr"): return p["name"], ifind(mp, "Boot/BCD")
+    return None
+
 def stage_windows_files(s):
     out = []; esp = s.get("esp")
     fix = lambda: win_fix(s)
+    old = None if esp else windows_bios(s)
+    if old:
+        if old[1] and (readf(old[1], 4) or b"") == b"regf": say(f"  ok: Windows starts the older (BIOS) way; its Boot Manager and settings (BCD) are on {old[0]}")
+        else: out.append(P(3, f"Windows starts the older (BIOS) way, and its start-up settings (Boot/BCD on {old[0]}) are {'damaged' if old[1] else 'missing'}.",
+                           "BCD is a small registry file listing what Windows Boot Manager can start.",
+                           nxt=WIN_REPAIR))
+        return out
     if not esp:
-        out.append(P(2, "Windows has no EFI start-up partition on its disk.", "UEFI PCs start Windows Boot Manager from that small partition.", fix=fix, fixmsg="ran Windows Recover's start-up fix")); return out
+        out.append(P(2, "Windows has no EFI start-up partition on its disk.", "UEFI PCs start Windows Boot Manager from that small partition.", fix=fix, fixmsg="ran Windows Recover's start-up fix", nxt=WIN_REPAIR)); return out
     bm = ifind(esp["mp"], "EFI/Microsoft/Boot/bootmgfw.efi"); bcd = ifind(esp["mp"], "EFI/Microsoft/Boot/BCD")
     if not bm or os.path.getsize(bm) == 0:
         out.append(P(2, "Windows Boot Manager (bootmgfw.efi) is missing from the EFI partition.", "the firmware starts bootmgfw.efi, which starts Windows.", fix=fix, fixmsg="Windows Recover refreshed Windows' start-up files"))
     if not bcd or (readf(bcd, 4) or b"") != b"regf":
         out.append(P(3, "Windows' start-up settings (BCD) are " + ("missing." if not bcd else "damaged (not a valid settings file)."),
-                     "BCD is a small registry file listing what Windows Boot Manager can start; without it you see error 0xc000000f.", fix=fix, fixmsg="Windows Recover refreshed Windows' start-up files"))
+                     "BCD is a small registry file listing what Windows Boot Manager can start; without it you see error 0xc000000f.", fix=fix, fixmsg="Windows Recover refreshed Windows' start-up files", nxt=WIN_REPAIR))
     if not out: say(f"  ok: Windows Boot Manager and its settings (BCD) are on {esp['name']}")
     return out
 
@@ -1099,18 +1143,19 @@ HOWTO = {
 
 def check(s, devs, fix):
     stages = STAGES_WIN if s["kind"] == "windows" else STAGES_PI if s.get("pi") else STAGES_LINUX
-    first_broken, applied, notes = None, 0, []
+    first_broken, applied, small, missed = None, 0, [], 0
     for i, (title, fn) in enumerate(stages, 1):
         say(f"[{i}/{len(stages)}] {title}")
         say(f"  (How it works: {HOWTO.get(title, '')})")
         try: probs = fn(s, devs)
-        except Exception: log(traceback.format_exc()); say("  couldn't check this step (details in the log)"); continue
+        except Exception: log(traceback.format_exc()); say("  WARNING: couldn't check this step (details in the log)"); missed += 1; continue
         for p in probs:
             say(f"  {'BROKEN' if p.critical else 'PROBLEM'}: {p.msg}")
             how(p.why)
-            if p.critical and first_broken is None: first_broken = title
+            if p.critical and first_broken is None: first_broken = (title, p)
+            elif not p.critical: small.append(p)
             if not p.fix: continue
-            if not fix: say(f"  Fix available: {p.fixmsg}. (Press Fix, or run with MODE=auto.)"); continue
+            if not fix: say("  Fix can put this right."); continue
             if p.stage <= 4:   # the security chip can measure everything up to the kernel; fstab and logs it doesn't
                 disks = own_disks(devs) if p.stage == 1 or s["kind"] == "windows" else set()
                 for x in (s.get("part"), s.get("boot"), s.get("esp")): disks |= disks_of(x["name"], devs) if x else set()
@@ -1120,9 +1165,33 @@ def check(s, devs, fix):
             if ok: fixed(p.fixmsg); applied += 1
             elif ok is None: pass
             else: say("  that fix didn't work; nothing else was changed by it (details in the log)")
-    return first_broken, applied
+    return first_broken, applied, small, missed
+
+def next_step(p, fix):
+    """The single best thing to do about the first problem."""
+    if fix and p.fix: return p.nxt or "the fix for it wasn't made. The lines above say why"
+    if p.fix: return "press Fix. The old files are saved first, and Undo puts them back"
+    return p.nxt or "show these lines to someone who knows " + ("Windows" if "Windows" in p.msg else "Linux")
+
+MAC_TYPES = ("7c3457ef-0000-11aa-aa11-00306543ecac", "48465300-0000-11aa-aa11-00306543ecac", "53746f72-6167-11aa-aa11-00306543ecac")
+def nothing_found(devs, only_disk):
+    """No Linux or Windows was found. Say what is there: a Mac disk or a locked one is not a failed one."""
+    prot = protected(devs); mine = [d for d in devs if not (disks_of(d["name"], devs) & set(prot)) and (not only_disk or only_disk in disks_of(d["name"], devs))]
+    if any((d.get("fstype") or "").lower() in ("apfs", "hfsplus") or (d.get("parttype") or "") in MAC_TYPES for d in mine):
+        say("This is a Mac's disk, and the disk answers. The boot doctor repairs Windows and Linux start-up only.")
+        say("Next step: switch the Mac off, start it in macOS Recovery (Intel: hold Command-R; Apple chip: hold the power button), run Disk Utility > First Aid, then Reinstall macOS, which keeps your files."); return
+    lock = next((d for d in mine if (d.get("fstype") or "").lower() in ("crypto_luks", "bitlocker")), None)
+    if lock:
+        say(f"The only system here is on an encrypted disk ({lock['name']}), so its start-up files can't be read.")
+        say("Next step: in the rescue system's command line, unlock it with this command (it asks for your password or recovery key), then run the boot doctor again:")
+        say(f"  python3 \"{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'encryption.py')}\" gate {lock['name']} read --mode ask"); return
+    if any(d.get("type") == "disk" for d in mine):
+        say("A disk was found, but no Windows or Linux on it."); say("Next step: run Disk surgeon on it. It looks for lost or damaged parts of the disk without changing anything."); return
+    say("No disk was found in this computer, so there's nothing to start. It may have failed or come loose.")
+    say("Next step: switch off, reseat the disk or its cable if you can reach it, and try again. Or try the disk in another computer.")
 
 def doctor(only_disk):
+    global BRIEF
     say("Boot doctor: finding the stage where start-up stops, from the firmware to the services.")
     if os.geteuid() != 0: say("The boot doctor needs the rescue system's administrator rights (run it with sudo)."); return 1
     fix = MODE == "auto"
@@ -1130,32 +1199,36 @@ def doctor(only_disk):
     for rnd in range(3):
         devs, systems, esps, piboots, skipped = discover(only_disk)
         if rnd == 0 and skipped: say(f"Not touched: {', '.join(sorted(skipped))}.")
-        if not systems:
-            say(""); say("No installed system was found on this computer's disks. If the disk isn't listed at all, it may have failed:")
-            say("try Disk health, or check the cable / try the disk in another computer."); return 1
-        total_fixed, broken_any = 0, []
+        if not systems: say(""); nothing_found(devs, only_disk); return 1
+        total_fixed, broken_any, small, missed = 0, [], [], 0
+        BRIEF = rnd > 0
         for s in systems:
             say("")
             if s["kind"] == "unreadable":
-                say(f"== {s['part']['name']}: a Linux file system that won't open ==")
+                n = s["part"]["name"]
+                say(f"== {n}: a Linux file system that won't open ==")
                 say("  BROKEN: the main disk couldn't be opened, so nothing after the boot loader can work.")
                 how("Linux has to open its main file system read-write to start; damage stops it. Disk surgeon repairs file systems.")
-                broken_any.append((s["part"]["name"], "the main file system")); continue
+                broken_any.append((n, "Main disk", P(5, "", "", nxt=f"run Disk surgeon on {n}. It repairs file systems and tests every repair on a copy first"))); continue
             where = s["part"]["name"] if s.get("part") else s["disk"]
             say(f"== {s['name']} on {where}{' (Raspberry Pi)' if s.get('pi') else ''} ==")
-            fb, n = check(s, devs, fix); total_fixed += n
-            if fb: broken_any.append((s["name"], fb))
+            fb, n, sm, ms = check(s, devs, fix); total_fixed += n; small += sm; missed += ms
+            if fb: broken_any.append((s["name"], *fb))
+        BRIEF = False
         M.done()
         if fix and total_fixed and rnd < 2:
-            say(""); say("Checking every stage again after those fixes..."); continue
+            say(""); say("Checking again after those fixes (only problems are shown)..."); continue
         say("")
-        if not broken_any:
-            say("Every start-up stage checks out." + (" (Fixed on the way; undo puts the old files back.)" if rnd else ""))
-            say("If it still won't start: note exactly where it stops (logo, black screen, a message) and run Hardware detective.")
-            return 0
-        for name, st in broken_any: say(f"{name}: start-up stops at \"{st}\". That stage above says what to do.")
-        if fix and rnd: say("Some problems need a step the doctor won't take by itself; the lines above say which.")
-        return 1
+        if broken_any:
+            name, st, p = broken_any[0]
+            say(f"RESULT: {name} can't start yet. It stops at: {st}." + (f" ({len(broken_any) - 1} more system{'s' if len(broken_any) > 2 else ''} here also can't start.)" if len(broken_any) > 1 else ""))
+            say(f"Next step: {next_step(p, fix)}."); return 1
+        names = " and ".join(dict.fromkeys(s["name"] for s in systems))
+        if missed: say(f"RESULT: nothing wrong was found with {names}, but {missed} step{'s' if missed > 1 else ''} couldn't be checked, so this isn't a clean bill of health.")
+        else: say(f"RESULT: {names} should start now. What was wrong is fixed; Undo puts the old files back." if fix and rnd else f"RESULT: every start-up stage of {names} checks out.")
+        if small: say(f"{len(small)} smaller thing{'s' if len(small) > 1 else ''} above (marked PROBLEM) won't stop it starting." + (" Press Fix to put right what can be." if not fix and any(p.fix for p in small) else ""))
+        say("Next step: take the stick out and restart. If it still won't start, note exactly where it stops (logo, black screen, a message) and run Hardware detective.")
+        return 0
     return 1
 
 def main():

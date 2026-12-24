@@ -34,15 +34,20 @@ LOG = os.path.join(REPORTS, "peripherals.log")
 OLD_UNDO = os.path.join(REPORTS, "peripherals-undo.json")   # saved by older versions
 sys.path.insert(0, HERE)
 from slowpc import this_pc
+from doctorkit import as_user, person, session, personal, ahead, asked, mac_bluetooth, things, upper1, PS_UTF8
 UNDO = os.path.join(REPORTS, "-".join(filter(None, ("peripherals", this_pc(), "undo.json"))))   # one per computer: the stick moves between them
 MOCK = os.environ.get("PERIPH_MOCK")   # folder of canned command outputs for tests: <name>.txt
 
-def say(s=""): print(s, flush=True)
-def note(s): say(f"  - {s}")
+QUIET = False   # the second look, after the fixes, only needs its verdict
+def say(s=""):
+    if not QUIET: print(s, flush=True)
+def note(s):
+    if s.startswith("couldn't"): UNSEEN.append(s)   # not looked at is not "fine"
+    say(f"  - {s}")
 def how(s): say(f"  (How it works: {s})")
 def problem(s): PROBLEMS.append(s); say(f"  PROBLEM {s}")
-def fixed(s): say(f"  {time.strftime('%H:%M:%S')} FIXED {s}")
-PROBLEMS = []
+def fixed(s): FIXES.append(s); say(f"  {time.strftime('%H:%M:%S')} FIXED {s}")
+PROBLEMS, UNSEEN, FIXES = [], [], []
 
 def log(s):
     try:
@@ -50,35 +55,42 @@ def log(s):
         with open(LOG, "a", encoding="utf-8") as f: f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + s + "\n")
     except OSError: pass
 
-def run(cmd, t=20, name=None):
+def run(cmd, t=20, name=None, enc=None):
+    a = asked(cmd); return run_now(cmd, t, name, enc) if a is None else a
+def run_now(cmd, t=20, name=None, enc=None):
     if MOCK:
         p = os.path.join(MOCK, (name or os.path.basename(cmd[0])) + ".txt")
         try: return open(p, encoding="utf-8").read()
         except OSError: return ""
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=t, errors="replace")
+        r = subprocess.run(personal(cmd), capture_output=True, text=True, timeout=t, encoding=enc, errors="replace")
         if r.returncode and r.stderr.strip(): log(f"{cmd[0]} rc={r.returncode}: {r.stderr.strip()[:400]}")
         return r.stdout
     except Exception as e: log(f"{cmd[0]} failed: {e}"); return ""
 
 def act(cmd, t=40):   # a command that changes something; never mocked away silently
     if MOCK: log("MOCK act: " + " ".join(cmd)); return True
-    try: r = subprocess.run(cmd, capture_output=True, text=True, timeout=t, errors="replace")
+    try: r = subprocess.run(personal(cmd), capture_output=True, text=True, timeout=t, errors="replace")
     except Exception as e: log(f"act {cmd[0]} failed: {e}"); return False
     log(f"act {' '.join(cmd)} rc={r.returncode} {r.stderr.strip()[:300]}"); return r.returncode == 0
 
-def ps(script, t=40, name=None): return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], t, name)
+def ps_cmd(script): return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_UTF8 + script]
+def ps(script, t=40, name=None): return run(ps_cmd(script), t, name, "utf-8")
 def have(tool):
     from shutil import which
     return bool(MOCK) or which(tool) is not None
 
 def load_undo(p=None):
-    try: return json.load(open(p or UNDO, encoding="utf-8"))
+    try:
+        with open(p or UNDO, encoding="utf-8") as f: return json.load(f)
     except Exception: return []
 def remember(kind, **kw):
     u = load_undo(); u.append(dict(kind=kind, when=time.strftime("%Y-%m-%d %H:%M:%S"), **kw))
-    try: os.makedirs(REPORTS, exist_ok=True); json.dump(u, open(UNDO, "w", encoding="utf-8"), indent=1)
-    except OSError: pass
+    try:
+        os.makedirs(REPORTS, exist_ok=True)   # written beside it first: a stick pulled out halfway must not cost anyone their undo
+        with open(UNDO + ".new", "w", encoding="utf-8") as f: json.dump(u, f, indent=1); f.flush(); os.fsync(f.fileno())
+        os.replace(UNDO + ".new", UNDO)
+    except OSError as e: log(f"undo note not saved: {e}")
 
 # Windows Device Manager error codes, in plain words
 WIN_CODES = {
@@ -111,6 +123,7 @@ NEVER_RESET = re.compile(r"^(Display|SCSIAdapter|HDC|DiskDrive|Volume|System|Com
 
 # ---------------------------------------------------------------------------------------------- Mac
 UNREAD = set()   # pages macOS didn't give us: "not there" can't be claimed from those
+MAC_PAGES = ("SPUSBDataType", "SPUSBHostDataType", "SPBluetoothDataType", "SPSPIDataType", "SPAudioDataType", "SPCameraDataType", "SPDisplaysDataType")
 def sp(kind):
     o = run(["system_profiler", "-json", kind], 60, name=kind)
     try: r = json.loads(o).get(kind, []); UNREAD.discard(kind); return r
@@ -123,10 +136,11 @@ def walk(items, depth=0):
             yield from walk(it.get("_items"), depth + 1)
 
 def mac(fix):
+    ahead(run_now, *[(["system_profiler", "-json", k], 60, k) for k in MAC_PAGES])   # each can take seconds
     laptop = "InternalBattery" in run(["pmset", "-g", "batt"], name="pmset")
     say("[1/7] USB devices")
-    how("the computer lists everything plugged into its USB ports; if a device isn't in the list, the computer never saw it")
-    usb = [d for d, _ in walk(sp("SPUSBDataType")) if d.get("_name") and not d["_name"].endswith(" Bus")]
+    how("if a device isn't in this list, the computer never saw it")
+    usb = [d for d, _ in walk(sp("SPUSBDataType")) if d.get("_name") and not d["_name"].endswith("Bus")]   # "USB31Bus" is the computer's own
     usb += [d for d, _ in walk(sp("SPUSBHostDataType")) if d.get("_name") and "host" not in str(d.get("_name")).lower()]
     names = sorted({d["_name"] for d in usb})
     for n in names[:30]: note(n)
@@ -138,28 +152,22 @@ def mac(fix):
                 problem(f"{d['_name']} wants more power ({need} mA) than its port gives ({avail} mA). Use a powered hub or plug it straight into the computer.")
         except ValueError: pass
     say("[2/7] Keyboard and mouse/trackpad")
-    blob = json.dumps(usb).lower() + json.dumps(sp("SPBluetoothDataType")).lower() + json.dumps(sp("SPSPIDataType")).lower() + run(["hidutil", "list"], name="hidutil").lower()   # newer MacBooks list the built-in keyboard only in hidutil
+    bt = sp("SPBluetoothDataType")
+    blob = json.dumps(usb).lower() + json.dumps(bt).lower() + json.dumps(sp("SPSPIDataType")).lower() + run(["hidutil", "list"], name="hidutil").lower()   # newer MacBooks list the built-in keyboard only in hidutil
     kb = "keyboard" in blob; ptr = any(w in blob for w in ("mouse", "trackpad"))
     note("keyboard: " + ("found" if kb else "none seen")); note("mouse/trackpad: " + ("found" if ptr else "none seen"))
     if not kb and not UNREAD & {"SPBluetoothDataType", "SPSPIDataType"} and not {"SPUSBDataType", "SPUSBHostDataType"} <= UNREAD: problem("no keyboard seen. Try another port or cable; a wireless one may need charging or pairing again (step 3).")
     how("built-in keyboards and trackpads show up as internal devices; wireless ones appear under Bluetooth")
 
     say("[3/7] Bluetooth")
-    bt = sp("SPBluetoothDataType"); bjs = bt[0] if bt else {}
-    ctrl = bjs.get("controller_properties", {})
-    state = str(ctrl.get("controller_state", "")).lower()
-    if bt and "off" in state:
-        problem("Bluetooth is switched off. Turn it on in System Settings > Bluetooth.")
-    elif bt: note("Bluetooth is on")
-    else: note("no Bluetooth found (or couldn't read it)")
-    con = [list(x.keys())[0] for x in bjs.get("device_connected", []) or [] if isinstance(x, dict)]
-    notcon = [list(x.keys())[0] for x in bjs.get("device_not_connected", []) or [] if isinstance(x, dict)]
-    for n in con: note(f"connected: {n}")
-    for n in notcon: note(f"paired but not connected: {n}")
-    if notcon:
-        how("a paired device is remembered but only connects when it's switched on, charged and nearby; turn it off and on, or press its connect button")
-    if fix and bt and "off" not in state and notcon and con == []:
-        note("tip: switching Bluetooth off and on in System Settings re-wakes the radio (needs an admin to restart it fully)")
+    on, devs = mac_bluetooth(bt)
+    if on is False: problem("Bluetooth is switched off. Turn it on in System Settings > Bluetooth.")
+    elif on: note("Bluetooth is on")
+    else: note("couldn't tell whether Bluetooth is on" if bt else "couldn't read about Bluetooth" if "SPBluetoothDataType" in UNREAD else "no Bluetooth found")
+    for n, linked, low in devs:
+        note(("connected: " if linked else "paired but not connected: ") + n)
+        if low is not None and low < 15: problem(f"the battery of {n} is at {low}%. Charge it.")
+    if not all(l for _, l, _ in devs): how("a paired device only connects when it's switched on, charged and nearby; turn it off and on, or press its connect button")
 
     say("[4/7] Sound out (speakers and headphones)")
     audio = [d for d, _ in walk(sp("SPAudioDataType"))]
@@ -205,14 +213,16 @@ def mac(fix):
         note("if one is plugged in: in System Settings > Displays, hold Option and click 'Detect Displays'")
 
 # --------------------------------------------------------------------------------------------- Linux
+LAPTOP = lambda: any(f.startswith("BAT") for f in (os.listdir("/sys/class/power_supply") if os.path.isdir("/sys/class/power_supply") else []))
 def linux(fix):
+    screen = os.environ.get("DISPLAY") or (session(person()).get("DISPLAY") if person() else "")   # as admin we have no screen of our own: the person's
     os.environ["LC_ALL"] = "C"   # the tools below must answer in English, whatever the system language
     say("[1/7] USB devices")
-    how("the computer lists everything plugged into its USB ports; if a device isn't in the list, the computer never saw it")
+    how("if a device isn't in this list, the computer never saw it")
     lsusb = run(["lsusb"])
     devs = [l.split(" ", 6)[-1] for l in lsusb.splitlines() if "root hub" not in l and l.strip()]
     for d in devs[:30]: note(d)
-    if not lsusb.strip(): note("couldn't list USB devices (lsusb missing)")
+    if not lsusb.strip(): note("couldn't list USB devices here")
     elif not devs: note("nothing extra plugged in by USB")
     dm = run(["dmesg"], name="dmesg") or run(["journalctl", "-k", "-b", "--no-pager", "-n", "3000"], name="journalctl")
     bad = re.findall(r"usb (\S+): (unable to enumerate.*|over-current.*|Cannot enable.*)", dm)
@@ -228,11 +238,11 @@ def linux(fix):
     kb = bool(re.search(r"EV=1[0-9a-f]*\n.*\n?.*kbd", inp)) or "keyboard" in inp.lower()
     ptr = any(w in inp.lower() for w in ("mouse", "touchpad", "trackpad", "pointer"))
     note("keyboard: " + ("found" if kb else "none seen")); note("mouse/trackpad: " + ("found" if ptr else "none seen"))
-    if not ptr and not MOCK and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"): note("(no screen session here, so a missing mouse may be normal)")
-    how("the kernel lists every input device; one missing here never reached the computer (cable, receiver, battery)")
+    if not ptr and not MOCK and not screen and not os.environ.get("WAYLAND_DISPLAY"): note("(no screen session here, so a missing mouse may be normal)")
+    how("a keyboard or mouse missing here never reached the computer: check its cable, receiver or battery")
 
     say("[3/7] Bluetooth")
-    if not have("bluetoothctl"): note("no Bluetooth tools on this system")
+    if not have("bluetoothctl"): note("couldn't check Bluetooth here")
     else:
         rf = run(["rfkill", "list", "bluetooth"])
         if "Soft blocked: yes" in rf:
@@ -248,19 +258,22 @@ def linux(fix):
             if fix and act(["bluetoothctl", "power", "on"]): remember("bt_power_off"); fixed("switched Bluetooth on")
         else: note("Bluetooth is on")
         paired = re.findall(r"Device (\S+) (.+)", run(["bluetoothctl", "devices", "Paired"], name="bluetoothctl-paired") or run(["bluetoothctl", "paired-devices"], name="bluetoothctl-paired"))
+        tries = 3   # each can take 15 seconds, and most of what isn't connected is simply switched off
         for mac_, name in paired:
             info = run(["bluetoothctl", "info", mac_], name="bluetoothctl-info-" + mac_.replace(":", ""))
             if "Connected: yes" in info: note(f"connected: {name}")
             else:
                 note(f"paired but not connected: {name}")
-                if fix and act(["bluetoothctl", "connect", mac_], 20) and (MOCK or "Connected: yes" in run(["bluetoothctl", "info", mac_])): fixed(f"reconnected {name}")
+                if fix and tries: tries -= 1; say(f"    trying to connect it (up to 15 seconds)")
+                elif fix: continue
+                if fix and act(["bluetoothctl", "connect", mac_], 15) and (MOCK or "Connected: yes" in run(["bluetoothctl", "info", mac_])): fixed(f"reconnected {name}")
         if paired: how("a paired device is remembered but only connects when it's on, charged and nearby")
 
     say("[4/7] Sound out (speakers and headphones)")
     how("the computer sends sound to one 'default' output; if that's muted, at zero, or a device you can't hear, you hear nothing")
-    if not have("pactl"): note("no sound server tools (pactl) here")
+    if not have("pactl"): note("couldn't check the sound here")
     elif not run(["pactl", "info"], name="pactl-info").strip():
-        note("couldn't reach the sound server from here (run as the signed-in user to check sound)")
+        note("couldn't check the sound: nobody seems to be signed in to the desktop")
     else:
         default = run(["pactl", "get-default-sink"], name="pactl-default").strip() or (re.search(r"^Default Sink: (\S+)", run(["pactl", "info"], name="pactl-info"), re.M) or [0, ""])[1]   # pactl before 14 can't say it directly
         sinks = [l.split("\t") for l in run(["pactl", "list", "short", "sinks"], name="pactl-sinks").splitlines() if "\t" in l]
@@ -282,24 +295,26 @@ def linux(fix):
                 if fix and act(["pactl", "set-sink-volume", default, "50%"]): remember("pa_vol", sink=default, old="0%"); fixed("set volume to 50%")
         if not names and fix:
             for svc in ("pipewire", "pipewire-pulse", "wireplumber", "pulseaudio"):
-                act(["systemctl", "--user", "try-restart", svc], 15)   # only what's already in use: PipeWire and PulseAudio must not both run
+                act(as_user(["systemctl", "--user", "try-restart", svc]), 15)   # only what's already in use: PipeWire and PulseAudio must not both run
             say("  Restarted the sound service; checking again below.")
 
     say("[5/7] Microphone")
     if have("pactl") and run(["pactl", "info"], name="pactl-info").strip():
         srcs = [l.split("\t")[1] for l in run(["pactl", "list", "short", "sources"], name="pactl-sources").splitlines() if "\t" in l and ".monitor" not in l]
         for s in srcs: note(f"input: {s}")
-        if not srcs: problem("no microphone found.")
+        if not srcs and LAPTOP(): problem("no microphone found. Look for a mute key or switch, or a setting in the BIOS.")
+        elif not srcs: note("no microphone found: most desktop PCs have none, so plug one in")
         dsrc = run(["pactl", "get-default-source"], name="pactl-defsrc").strip()
         if dsrc in srcs and "yes" in run(["pactl", "get-source-mute", dsrc], name="pactl-srcmute"):
             problem("the microphone is muted.")
             if fix and act(["pactl", "set-source-mute", dsrc, "0"]): remember("pa_srcmute", src=dsrc); fixed("unmuted the microphone")
-    how("sandboxed apps (Flatpak, Snap) need permission: Settings > Privacy > Microphone, or the app's permissions page")
+    how("some apps need your permission first: Settings > Privacy > Microphone")
 
     say("[6/7] Webcam")
     cams = sorted(f for f in os.listdir("/dev") if f.startswith("video")) if not MOCK and os.path.isdir("/dev") else run(["lsvideo"]).split()
     note(f"camera devices: {', '.join(cams) if cams else 'none'}")
-    if not cams: problem("no camera seen. Built-in ones can be switched off by a key (F-key with a camera icon) or in the BIOS.")
+    if not cams and LAPTOP(): problem("no camera seen. Built-in ones can be switched off by a key (F-key with a camera icon) or in the BIOS.")
+    elif not cams: note("most desktop PCs have no camera; one you plugged in needs another port or cable")
     how("only one app can use the camera at a time; close other video apps if it says 'busy'")
 
     say("[7/7] Displays")
@@ -307,7 +322,7 @@ def linux(fix):
     for f in (sorted(os.listdir("/sys/class/drm")) if os.path.isdir("/sys/class/drm") and not MOCK else []):
         try: st[f.split("-", 1)[-1]] = open(f"/sys/class/drm/{f}/status").read().strip()
         except OSError: pass
-    xr = run(["xrandr", "--query"]) if os.environ.get("DISPLAY") or MOCK else ""
+    xr = run(["xrandr", "--query"]) if screen or MOCK else ""
     if " connected" in xr: st = {}   # the same screens under other names
     for l in xr.splitlines():
         m = re.match(r"(\S+) (connected|disconnected)", l)
@@ -322,11 +337,25 @@ def linux(fix):
         if fix and act(["xrandr", "--output", o, "--auto"]): remember("xrandr_on", output=o); fixed(f"switched on the screen on {o}")
 
 # ------------------------------------------------------------------------------------------- Windows
+# each question starts Windows' own command program, which takes about a second: they are put side by side
+PS_DEVICES = ("Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | "
+              "Select-Object Name,PNPClass,ConfigManagerErrorCode,PNPDeviceID | ConvertTo-Json -Compress; if($?){'DONE'}")
+PS_INPUT = "Get-PnpDevice -PresentOnly -Class Keyboard,Mouse,USB,HIDClass -ErrorAction SilentlyContinue | Select-Object Class,FriendlyName,Status | ConvertTo-Json -Compress"
+PS_BT = ("$s=Get-Service bthserv -ErrorAction SilentlyContinue; if($s){$s.Status}; "
+         "Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Select-Object FriendlyName,Status | ConvertTo-Json -Compress; 'DONE'")
+PS_SOUND = ("$a=Get-Service audiosrv,AudioEndpointBuilder -ErrorAction SilentlyContinue | ForEach-Object { $_.Name+'='+$_.Status }; $a; "
+            "Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { 'EP|'+$_.Status+'|'+$_.FriendlyName }")
+# the switch for everyone, the one for this person, and the one for ordinary desktop programs (Zoom, Teams, browsers)
+PS_PRIVACY = (r"$c=':\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore'; foreach($d in 'microphone','webcam'){ foreach($h in 'HKLM','HKCU','HKCU+'){ "
+              r"$k=$h.Trim('+')+$c+'\'+$d; if($h -eq 'HKCU+'){ $k+='\NonPackaged' }; $d+'|'+(Get-ItemProperty $k -ErrorAction SilentlyContinue).Value } }")
+PS_CAMERAS = ("Get-PnpDevice -PresentOnly -Class Camera,Image -ErrorAction SilentlyContinue | ForEach-Object { $_.Status+'|'+$_.FriendlyName }; "
+              "'DONE'; if(@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count){'LAPTOP'}")
+PS_SCREENS = "(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue | Measure-Object).Count"
 def windows(fix):
+    ahead(run_now, *[(ps_cmd(q), 60, n, "utf-8") for q, n in ((PS_DEVICES, "pnp-errors"), (PS_INPUT, "pnp-input"), (PS_BT, "bt"), (PS_SOUND, "audio"), (PS_PRIVACY, "privacy"), (PS_CAMERAS, "cams"), (PS_SCREENS, "monitors"))])
     say("[1/7] Devices with a problem (Device Manager)")
     how("Windows gives every device a status; anything not 'OK' has a number that says why")
-    o = ps("Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | "
-           "Select-Object Name,PNPClass,ConfigManagerErrorCode,PNPDeviceID | ConvertTo-Json -Compress; if($?){'DONE'}", 60, name="pnp-errors")
+    o = ps(PS_DEVICES, 60, name="pnp-errors")
     read_ok = "DONE" in o; o = o.replace("DONE", "")
     try: errs = json.loads(o) if o.strip() else []
     except ValueError: errs = []
@@ -349,22 +378,21 @@ def windows(fix):
                 fixed(f"switched {e.get('Name') or 'a device'} off and on again")
 
     say("[2/7] USB, keyboard and mouse")
-    o = ps("Get-PnpDevice -PresentOnly -Class Keyboard,Mouse,USB,HIDClass -ErrorAction SilentlyContinue | Select-Object Class,FriendlyName,Status | ConvertTo-Json -Compress", 60, name="pnp-input")
+    o = ps(PS_INPUT, 60, name="pnp-input")
     try: inp = json.loads(o) if o.strip() else []
     except ValueError: inp = []
     if isinstance(inp, dict): inp = [inp]
     kb = [d for d in inp if d.get("Class") == "Keyboard"]; ms = [d for d in inp if d.get("Class") == "Mouse"]
-    note(f"keyboards: {len(kb)}, mice/touchpads: {len(ms)}, USB items: {len([d for d in inp if d.get('Class') == 'USB'])}")
+    if inp: note(f"keyboards: {len(kb)}, mice/touchpads: {len(ms)}, USB items: {len([d for d in inp if d.get('Class') == 'USB'])}")
     if not inp: note("couldn't read the keyboard and mouse list")
     elif not kb: problem("no keyboard seen. Try another port; a wireless one may need a fresh battery or pairing.")
     how("'Unknown USB device (Device Descriptor Request Failed)' means the device didn't answer: usually the cable, a hub without its own power, or a worn port")
 
     say("[3/7] Bluetooth")
-    o = ps("$s=Get-Service bthserv -ErrorAction SilentlyContinue; if($s){$s.Status}; "
-           "Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Select-Object FriendlyName,Status | ConvertTo-Json -Compress", 40, name="bt")
-    lines = o.strip().splitlines()
+    o = ps(PS_BT, name="bt")
+    lines = [l for l in o.strip().splitlines() if l.strip() != "DONE"]
     svc = lines[0].strip() if lines else ""
-    if not svc: note("no Bluetooth on this computer (or it's switched off in the BIOS)")
+    if not svc: note("no Bluetooth on this computer (or it's switched off in the BIOS)" if "DONE" in o else "couldn't read about Bluetooth")
     else:
         note(f"Bluetooth service: {svc}")
         if svc.lower() != "running" and not lines[1:]: note("no Bluetooth radio seen, so the service is resting (normal on many desktop PCs)")
@@ -374,8 +402,8 @@ def windows(fix):
     how("a paired device only connects when on, charged and nearby; if it stays 'Paired' but not 'Connected', remove it in Settings > Bluetooth and pair it again")
 
     say("[4/7] Sound out")
-    o = ps("$a=Get-Service audiosrv,AudioEndpointBuilder -ErrorAction SilentlyContinue | ForEach-Object { $_.Name+'='+$_.Status }; $a; "
-           "Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { 'EP|'+$_.Status+'|'+$_.FriendlyName }", 40, name="audio")
+    o = ps(PS_SOUND, name="audio")
+    if not o.strip(): note("couldn't read the sound devices")
     for l in o.splitlines():
         if l.startswith("EP|"): _, s, n = l.split("|", 2); note(f"{n} ({'ready' if s == 'OK' else s})")
         elif "=" in l and "Running" not in l:
@@ -383,21 +411,25 @@ def windows(fix):
             if fix and act(["powershell", "-NoProfile", "-Command", "Restart-Service AudioEndpointBuilder -Force; Start-Service audiosrv"]): fixed("restarted the sound service")
     how("Windows sends sound to one 'default' output; click the speaker icon by the clock, open the arrow next to the volume bar, and pick the speakers you want")
 
-    say("[5/7] Microphone and 6/7 webcam privacy")
-    for cap, label in (("microphone", "Microphone"), ("webcam", "Camera")):
-        v = ps(f"(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{cap}' -ErrorAction SilentlyContinue).Value", name=f"privacy-{cap}").strip()
-        m = ps(f"(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{cap}' -ErrorAction SilentlyContinue).Value", name=f"privacy-m-{cap}").strip()
-        if "Deny" in (v, m):
-            problem(f"the {label.lower()} is blocked for apps by a privacy setting. Allow it: Settings > Privacy & security > {label}, switch on access and the app you want.")
-        else: note(f"{label.lower()}: apps are allowed to use it")
-    o = ps("Get-PnpDevice -PresentOnly -Class Camera,Image -ErrorAction SilentlyContinue | ForEach-Object { $_.Status+'|'+$_.FriendlyName }", name="cams")
-    cams = [l.split("|", 1)[1] for l in o.splitlines() if "|" in l]
+    said = [l.split("|", 1) for l in ps(PS_PRIVACY, name="privacy").splitlines() if "|" in l]
+    def allowed(cap, label):
+        v = [x.strip() for c, x in said if c == cap]
+        if "Deny" in v: problem(f"the {label.lower()} is blocked for apps by a privacy setting. Open Settings > Privacy & security > {label}, and switch on access, 'Let desktop apps access' and the app you want.")
+        elif "Allow" in v: note("apps are allowed to use it")
+        else: note("couldn't read whether apps are allowed to use it")
+    say("[5/7] Microphone")
+    allowed("microphone", "Microphone")
+    say("[6/7] Webcam")
+    allowed("webcam", "Camera")
+    o = ps(PS_CAMERAS, name="cams"); cams = [l.split("|", 1)[1] for l in o.splitlines() if "|" in l]
     for c in cams: note(f"camera: {c}")
-    if not cams: problem("no camera seen. Some laptops have a camera switch or a key (F-key with a camera icon), or a sliding shutter.")
+    if not cams and "DONE" not in o: note("couldn't read the cameras")
+    elif not cams and "LAPTOP" not in o: note("no camera seen: most desktop PCs have none, and one you plugged in needs another port or cable")
+    elif not cams: problem("no camera seen. Some laptops have a camera switch, a key (F-key with a camera icon) or a sliding cover.")
 
     say("[7/7] Displays")
-    o = ps("(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue | Measure-Object).Count", name="monitors").strip()
-    note(f"screens detected: {o or 'unknown'}")
+    o = ps(PS_SCREENS, name="monitors").strip()
+    note(f"screens detected: {o}" if o not in ("", "0") else "couldn't count the screens")
     how("press Windows+P to choose 'Extend' or 'Duplicate'; Settings > Display > 'Detect' looks again. A second screen needs a cable that carries video")
 
 # ------------------------------------------------------------------------------------------------ undo
@@ -430,19 +462,28 @@ def undo():
     say("Undo finished."); return 0
 
 def main():
+    global QUIET
     if len(sys.argv) > 1 and sys.argv[1] == "undo": return undo()
-    say("Peripheral doctor: checking keyboard, mouse, Bluetooth, sound, microphone, camera, screens and USB devices.")
-    if MODE != "auto": say("(Checking only. Run Fix to let it apply the safe fixes.)")
+    say("Unbrick peripheral doctor: keyboard, mouse, Bluetooth, sound, microphone, camera, screens and USB (" + ("check and fix)" if MODE == "auto" else "check only, nothing is changed)"))
     body = {"Darwin": mac, "Linux": linux}.get(OS, windows)
-    body(MODE == "auto")
-    if MODE == "auto" and PROBLEMS:
+    body(MODE == "auto"); first = list(PROBLEMS)
+    if FIXES and first:
         say(""); say("Checking again after the fixes...")
-        first = list(PROBLEMS); PROBLEMS.clear(); body(False)
-        gone = len(first) - len(PROBLEMS)
-        say(f"{gone} of {len(first)} problem(s) cleared." + (" Undo is available." if os.path.exists(UNDO) else ""))
+        PROBLEMS.clear(); QUIET = True
+        try: body(False)
+        finally: QUIET = False
+        gone = [p for p in first if p not in PROBLEMS]
+        say(f"  {len(gone)} of {len(first)} put right." + (" Undo is available." if load_undo() else ""))
     say("")
-    if PROBLEMS: say(f"{len(PROBLEMS)} thing(s) need attention; each one above says what to do."); return 0   # finding something isn't a failure: the app shows anything else as "stopped before finishing"
-    say("No problems found with the connected devices."); return 0
+    if len(PROBLEMS) > 1:
+        say("Also found:")
+        for p in PROBLEMS[1:]: say(f"  - {p}")
+    # finding something isn't a failure: the app shows anything else as "stopped before finishing"
+    if PROBLEMS: say(f"Summary: {things(len(PROBLEMS))} to look at. {'Start with: ' if len(PROBLEMS) > 1 else ''}" + (PROBLEMS[0] if len(PROBLEMS) > 1 else upper1(PROBLEMS[0])))
+    elif first: say("Summary: done, no problems left.")
+    elif UNSEEN: say(f"Summary: nothing wrong seen, but {UNSEEN[0]}, so this isn't an all-clear.")
+    else: say("Summary: no problems found with the connected devices.")
+    return 0
 
 if __name__ == "__main__":
     try: sys.stdout.reconfigure(errors="replace"); sys.exit(main())   # a device name Windows can't print must not stop the tool

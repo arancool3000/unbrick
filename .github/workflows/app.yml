@@ -52,17 +52,17 @@ jobs:
         run: python -c "from PIL import Image; Image.open('brand/unbrick-icon-1024.png').save('brand/Unbrick.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
       - name: Build (Windows, asks for admin when opened)
         if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --onefile --windowed --uac-admin --name Unbrick --icon brand/Unbrick.ico ScanAndFix/gui.py
+        run: pyinstaller --noconfirm --onefile --windowed --uac-admin --name Unbrick --icon brand/Unbrick.ico --add-data ScanAndFix/selfcheck.py:. ScanAndFix/gui.py
       - name: Build (Mac)
         if: runner.os == 'macOS' && !matrix.intel
         run: |
-          pyinstaller --noconfirm --windowed --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app ScanAndFix/gui.py
+          pyinstaller --noconfirm --windowed --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app --add-data ScanAndFix/selfcheck.py:. ScanAndFix/gui.py
           cd dist && ditto -c -k --keepParent Unbrick.app Unbrick-Mac.zip
       - name: Build (older Intel Macs, macOS 10.15 and later)
         if: matrix.intel
         env: { MACOSX_DEPLOYMENT_TARGET: "10.15" }
         run: |
-          pyinstaller --noconfirm --windowed --target-arch x86_64 --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app ScanAndFix/gui.py
+          pyinstaller --noconfirm --windowed --target-arch x86_64 --name Unbrick --icon brand/Unbrick.icns --osx-bundle-identifier pro.unbrick.app --add-data ScanAndFix/selfcheck.py:. ScanAndFix/gui.py
           A="dist/Unbrick (Intel Mac).app"; mv dist/Unbrick.app "$A"
           # stop here rather than ship an app that a 10.15 / 11 Mac would refuse to open
           python3 .github/scripts/macos-min.py --arch x86_64 --max 10.15 "$A"

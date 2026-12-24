@@ -1,6 +1,6 @@
 # Blue screen (BSOD) on Windows
 
-keywords: blue screen bsod stop code crash sad face your pc ran into a problem critical process died irql memory management whea kernel
+keywords: blue screen bsod stop code crash sad face your pc ran into a problem critical process died irql memory management whea bad ram faulty memory
 os: Windows
 tool: explain, drivers, hwdetective
 
@@ -13,6 +13,8 @@ tool: explain, drivers, hwdetective
 - Did it start after a new device, driver or update?
 
 ## Fixes (safest first)
+Copy anything you can't lose to another drive before the bigger steps.
+
 1. Unplug new hardware and undo recent driver installs (Device Manager > device > Properties > Driver > Roll Back Driver).
 2. Update Windows and drivers: Settings > Windows Update > Advanced options > Optional updates.
 3. Check memory: search 'Windows Memory Diagnostic' > Restart now and check for problems.
@@ -26,4 +28,3 @@ tool: explain, drivers, hwdetective
 
 ## When to stop and get a pro
 - Blue screens mention WHEA or hardware errors repeatedly, or the memory test finds errors: likely failing RAM, disk or overheating.
-- Always back up important files before bigger fixes.

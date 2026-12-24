@@ -33,6 +33,13 @@ def note(s): say(f"  - {s}")
 def warn(s): say(f"  ! {s}")
 def found(s): say(f"  PROBLEM {s}")
 def fixed(s): say(f"  {time.strftime('%H:%M:%S')} FIXED {s}")
+FOUND = []                                    # (urgency, what was found, what to do): the most urgent one ends the run
+def worst(rank, what, todo): FOUND.append((rank, what, todo))
+def result(ok):
+    """The answer, on one last line."""
+    if not FOUND: say(f"Result: {ok}"); return
+    f = min(FOUND, key=lambda x: x[0]); n = len(FOUND) - 1
+    say(f"Result: {f[1]}." + (f" {n} more thing{'s' if n > 1 else ''} above." if n else "") + f" Next: {f[2]}.")
 def log(s):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -410,14 +417,20 @@ class Printer:
 
 def connect(port=None, baud=None):
     ports = [port] if port else candidate_ports()
-    if not ports: raise Stop("No printer found on a USB port. Plug the printer's USB cable into this computer and switch the printer on. "
-                             "(A charge-only cable or a printer with its USB switched off in settings won't show up.)")
+    if not ports: raise Stop("Result: no 3D printer found on a USB port. Next: plug the printer's USB cable into this computer, switch the printer on and try again. "
+                             "(A charge-only cable won't work, and some printers have USB switched off in their settings.)")
+    if not port:
+        say("  Don't do this during a print: connecting restarts many printers and would ruin it.")
+        say("  Starting in 5 seconds. Press Stop now if it is printing."); time.sleep(5)
+    shut = None
     for p in ports:
+        say(f"  Trying {p}; up to 12 seconds ...")
         for b in ([baud] if baud else [115200, 250000]):
             try: s = Serial(p, b)
             except OSError as e:
                 log(f"open {p}: {e!r}")
-                if isinstance(e, PermissionError): warn(f"{p} is there, but this account isn't allowed to open it. Run Unbrick as administrator (sudo), or add yourself to the 'dialout' group and sign in again."); break
+                if isinstance(e, PermissionError): shut = "this account isn't allowed to open it. Next: run Unbrick as administrator (sudo)"; warn(f"{p} is there, but this account isn't allowed to open it. Run Unbrick as administrator (sudo), or add yourself to the 'dialout' group and sign in again."); break
+                shut = "another program is using it. Next: close Cura, OctoPrint or any other printer program, then try again"
                 warn(f"{p} can't be opened (another program such as Cura or OctoPrint may be using it; close it and try again)"); break
             pr = Printer(s)
             boot = []                   # boards restart when the port opens and print a greeting
@@ -430,8 +443,8 @@ def connect(port=None, baud=None):
             if r is not None and any("FIRMWARE_NAME" in l or "ok" in l for l in r + ["ok"]):
                 if any("FIRMWARE_NAME" in l for l in r): return pr, p, b, r
             s.close()
-    raise Stop("A USB serial device was found but it didn't answer like a 3D printer. Try the other USB port on the printer, "
-               "another cable, or switch the printer off and on again.")
+    if shut: raise Stop(f"Result: a USB device is there, but {shut}.")
+    raise Stop("Result: a USB device was found, but it didn't answer like a 3D printer. Next: switch the printer off and on and try again; if that fails, try another cable.")
 
 # ------------------------------------------------------------------ explanations
 EXPLAIN = [
@@ -463,26 +476,32 @@ def check_temps(t):
         n = names.get(k, k)
         if v <= -10:
             found(f"{n} reads {v:.0f} C: that nearly always means an UNPLUGGED or broken temperature sensor (thermistor). "
-                  "Power off and reseat its plug on the board and at the heater; check the wire."); bad += 1
+                  "Pull the plug, then push the sensor's plug back in on the board and at the heater; check the wire."); bad += 1
+            worst(1, f"the {n}'s temperature sensor is unplugged or broken", "pull the plug from the wall, let it cool, then push the sensor's plug back in")
         elif v == 0 or v >= 400:
-            found(f"{n} reads {v:.0f} C: the sensor is shorted or the board can't read it. Power off and check the thermistor wires."); bad += 1
+            found(f"{n} reads {v:.0f} C: the sensor is shorted or the board can't read it. If the {n} really is hot, pull the plug from the wall. Then check the sensor's (thermistor's) wires."); bad += 1
+            worst(1, f"the {n}'s temperature reading can't be right", "pull the plug from the wall, let it cool, then check the sensor's wires. Don't print until it reads room temperature")
         elif tgt > 0 and v > tgt + 25:
+            worst(2, f"the {n} is much hotter than it was asked to be", "watch it now: if the temperature keeps rising, switch off at the wall")
             warn(f"{n} is {v:.0f} C, much hotter than the {tgt:.0f} C asked for: it may be cooling down, or the heater is stuck on. If it keeps rising, switch off at the wall.")
         elif v > 60 and tgt == 0:
+            worst(2, f"the {n} is {v:.0f} C while switched off", "check again in 5 minutes. If it isn't cooling down, switch off at the wall")
             warn(f"{n} is {v:.0f} C while switched off: it may be cooling down, or the heater is stuck on. If it keeps rising, switch off at the wall.")
-        else: note(f"{n}: {v:.0f} C (target {tgt:.0f} C) - sensor working (this can't show if it sits properly in its hole)")
+        else: note(f"{n}: {v:.0f} C, sensor working")
     return bad
 
 def check_endstops(lines):
-    bad = 0; seen = False
+    bad = 0; seen = False; free = []
     for m in [m for l in lines or [] for m in re.finditer(r"(\w+):\s*(TRIGGERED|open)\b", l, re.I)]:   # Klipper puts them all on one line
         seen = True; name, st = m.group(1), m.group(2).lower()
         if "filament" in name.lower():
-            (note if st == "open" else note)(f"filament sensor: {'filament present' if st == 'open' else 'reports NO filament (or the sensor is stuck)'}")
+            # Marlin prints TRIGGERED while there IS filament and open when it has run out (endstops.cpp)
+            note(f"filament sensor: {'filament present' if st == 'triggered' else 'no filament in it (normal if none is loaded)'}")
         elif st == "triggered":
             warn(f"{name} is pressed. That is normal if the head or bed is parked against it. If nothing is touching that switch, it is stuck, "
                  "broken or wired wrong: move the head away by hand (printer off), then run the check again: it should say open.")
-        else: note(f"{name}: open (not pressed) - normal when the head is away from it")
+        else: free.append(name)
+    if free: note(f"not pressed: {', '.join(free)} (normal when the head is away from them)")
     if not seen: warn("the printer didn't report its end-stop switches")
     return bad
 
@@ -529,6 +548,9 @@ def restore(path=None, port=None, baud=None, yes=False):
     was, now = machine(" ".join(l for l in text if l.startswith(";"))), machine(" ".join(m115))
     if was and now and was != now:
         pr.ser.close(); raise Stop(f"Those settings were saved from a '{was}', but this printer is a '{now}'. Another printer's settings can crash the nozzle into the bed or overheat it, so nothing was sent.")
+    busy = " ".join(pr.ask("M27", 3) or []); hot = [v for v, tgt in temps(pr.ask("M105", 3)).values() if tgt > 0]
+    if hot or re.search(r"SD printing byte", busy, re.I):      # new speeds or a new nozzle height in mid print can crash the nozzle
+        pr.ser.close(); raise Stop("Result: the printer is heating or printing, so nothing was sent. Next: wait until it has finished and cooled down, then try again.")
     cur = pr.ask("M503", 6)
     if not settings_lines(cur): pr.ser.close(); raise Stop("The printer didn't list its current settings, so they couldn't be saved first. Nothing was changed.")
     before = backup_settings(pr, m115, cur)
@@ -557,43 +579,50 @@ def restore(path=None, port=None, baud=None, yes=False):
 
 # ------------------------------------------------------------------ the doctor
 def scan(port=None, baud=None):
-    say("Printer doctor: talking to the 3D printer on the USB cable")
-    say("1 port: looking for the printer (USB serial ports)")
+    say("Printer doctor: talking to the 3D printer on the USB cable"); FOUND.clear()
+    say("1 port: looking for the printer")
     pr, p, b, m115 = connect(port, baud)
-    note(f"printer answered on {p} at {b} baud")
-    say("2 firmware: asking what the printer runs (M115)")
+    note(f"the printer answered on {p}")
+    say("2 firmware: asking what the printer runs")
     info = " ".join(m115)
     fwn = re.search(r"FIRMWARE_NAME:\s*(.+?)(?:\s+\w+:|$)", info); mt = re.search(r"MACHINE_TYPE:\s*(.+?)(?:\s+\w+:|$)", info)
     note(f"firmware: {fwn.group(1) if fwn else 'unknown'}; machine: {mt.group(1) if mt else 'unknown'}")
     klipper = "klipper" in info.lower()
     problems = 0
-    say("3 settings: reading and saving the printer's settings (M503) to the stick before anything else")
+    say("3 settings: saving a copy of the printer's settings to the stick")
     m503 = pr.ask("M503", 6)
     if klipper: note("Klipper keeps its settings in printer.cfg, not in the board: use 'printerdoctor.py klipper' to check it")
     elif settings_lines(m503):
         bk = backup_settings(pr, m115, m503); note(f"settings saved to {bk}")
         if is_defaults((m503 or []) + pr.transcript):
+            worst(3, "the printer has lost its own settings and is using factory ones", "restore an older backup with Undo if you have one; otherwise set the Z-offset and levelling again before you print")
             warn("the printer says its stored settings don't match its firmware, so it is using factory defaults. The copy just saved holds those defaults, not your own settings. "
                  "If you have an older backup in Printer/Backups, restore that one; otherwise set the Z-offset and levelling again before you print.")
     else: warn("the printer didn't list its settings (M503 may be switched off in this firmware)")
-    say("4 heaters: reading the temperatures (M105)")
+    say("4 heaters: reading the temperatures")
     problems += check_temps(temps(pr.ask("M105", 3)))
-    say("5 switches: reading the end-stops (M119)")
+    say("5 switches: reading the end-stops")
     problems += check_endstops(pr.ask("M119", 3))
     say("6 errors: anything the printer reported by itself")
     errs = list(dict.fromkeys(pr.unsolicited))
     for e in errs:
         found(f"the printer said: {e}")
         for rx, why in EXPLAIN:
-            if re.search(rx, e): note(why); break
+            if re.search(rx, e):
+                note(why)
+                if re.search(r"MAXTEMP|runaway", e, re.I): worst(0, "the printer stopped because its heating went wrong" if "MAXTEMP" not in e else "the printer read a dangerously high temperature", "pull the plug from the wall, let it cool, then check the heater and its sensor as described above. Don't leave it alone on the first print afterwards")
+                elif re.search(r"MINTEMP|heating failed", e, re.I): worst(1, "the printer can't heat safely", "pull the plug from the wall, let it cool, then check the heater and its sensor's plugs")
+                else: worst(4, "the printer stopped itself for safety", "find the cause above, then switch it off and on")
+                break
+        else: worst(4, f"the printer reported an error ({e[:80]})", "look that message up for your model, then switch the printer off and on")
     problems += len(errs)
     if not errs: note("no errors reported")
     log("transcript:\n" + "\n".join(pr.transcript))
     pr.ser.close()
     say()
-    if problems: say(f"{problems} problem(s) found: fix the one listed first, then run the check again.")
-    else: say("The printer's sensors and switches gave no sign of a fault (this can't test wiring under load or loose parts). Print Printer/<your model>/UNBRICK-SELFTEST.gcode and compare it with Guide/Printers.md.")
-    if MODE == "auto": write_selftests()
+    if MODE == "auto": write_selftests(); say()
+    result("no fault found in its sensors and switches (this can't test loose parts or wiring under load). Next: " + ("print the self-test file for your model and compare it with Guide/Printers.md."
+           if MODE == "auto" else "press Fix to put a test print on the stick; Guide/Printers.md shows how to read it."))
     return problems
 
 def klipper_cmd(argv):
@@ -628,7 +657,7 @@ def main(argv):
 
 if __name__ == "__main__":
     try: sys.exit(main(sys.argv[1:]))
-    except Stop as e: say(f"  {e}"); sys.exit(1)
+    except Stop as e: say(("" if str(e).startswith("Result:") else "  ") + str(e)); sys.exit(1)
     except KeyboardInterrupt: say("  Stopped."); sys.exit(130)
     except Exception:
         log(traceback.format_exc()); say(f"  Something unexpected went wrong. Details are in {LOG}"); sys.exit(1)

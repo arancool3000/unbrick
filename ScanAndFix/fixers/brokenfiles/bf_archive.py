@@ -66,7 +66,7 @@ def check(path):
             kind = "rar"
     tool = _tool(kind)
     if not tool:
-        raise NeedsTool("its contents can't be checked without 7-Zip (add the official 7-Zip for this system to Tools/)")
+        raise NeedsTool("its contents can't be checked without the free program 7-Zip")
     if tool:
         rc, out, err = run([tool, "t", "-y", "-p", path] if "unrar" not in os.path.basename(tool).lower()
                            else [tool, "t", "-y", "-p-", path], timeout=1800)
@@ -103,8 +103,8 @@ def _check_room(folder, size):
         where = os.path.dirname(where)
     free = shutil.disk_usage(where or ".").free
     if size > free - (200 << 20):
-        raise Plain("unpacking it needs %s but only %s is free on this disk; free some space, or save the result on "
-                    "another drive with --out" % (human(size), human(free)))
+        raise Plain("unpacking it needs %s but only %s is free on this disk; free some space, or copy "
+                    "the archive to a bigger drive first" % (human(size), human(free)))
 
 
 def _files_in(folder):
@@ -203,7 +203,7 @@ def repair(path, name_for, note=None):
     tool = _tool(kind)
     if kind == "rar" and not tool:
         raise Plain("RAR archives need 7-Zip or unrar, which are not on this stick or computer "
-                    "(add the official 7-Zip for your system to Tools/)")
+                    "(it is free, from 7-zip.org)")
     extracted = 0
     if tool and header_ok:
         base = os.path.basename(tool).lower()
@@ -236,7 +236,7 @@ def repair(path, name_for, note=None):
         _check_room(folder, 3 * len(blob))
         if len(blob) < 64:
             if not tool:
-                raise Plain("the archive's data couldn't be unpacked without 7-Zip (add the official 7-Zip to Tools/)")
+                raise Plain("the archive's data couldn't be unpacked without the free program 7-Zip")
             raise Plain("the archive's data couldn't be unpacked (it may use encryption or a rare compression method)")
         os.makedirs(folder, exist_ok=True)
         rawp = os.path.join(folder, "unpacked data (no file names).bin")

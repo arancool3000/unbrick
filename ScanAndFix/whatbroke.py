@@ -23,7 +23,7 @@ Options: --json (machine-readable suspects/status), --days N (no fingerprint: ho
 --no-baseline (rank by date even if a fingerprint exists), --all (list every suspect), --stick DIR, --device ID.
 Python 3 standard library only.
 """
-import os, sys, re, json, stat, time, math, uuid, shlex, errno, shutil, hashlib, argparse, datetime, platform, unicodedata
+import os, sys, re, json, stat, time, math, uuid, shlex, errno, shutil, subprocess, hashlib, argparse, datetime, platform, unicodedata
 
 BIG = 50 * 1024 * 1024            # files this big or bigger are compared by size and date, not contents
 QDIR = ".unbrick-quarantine"      # quarantine folder created on the device itself
@@ -700,6 +700,7 @@ def command(args, *words):
     script = os.path.abspath(__file__)
     w = list(words)
     head = ["python3", script, w[0], args.root] + w[1:]
+    if os.name == "nt": return subprocess.list2cmdline([sys.executable or "python"] + head[1:])   # no python3, and other quotes, there
     return " ".join(shlex.quote(x) for x in head)
 
 

@@ -18,7 +18,7 @@ function Ask([string]$q) {
 
 # one everyday word ("news", "security", "windows") proves nothing: it takes two, or a cheap throw-away address with one (same as the Mac check)
 $words = 'virus|malware|antivir|defend|protect|secur|clean|alert|warn|threat|scan|repair|prize|winner|reward|gift|captcha|robot|verif|allow|push|notif|click|tube|news'
-$cheap = '\.(top|xyz|icu|buzz|click|monster|work|cfd|sbs|quest|rest|cyou|bond)$'
+$cheap = '\.(top|xyz|icu|buzz|click|monster|work|cfd|sbs|quest|rest|cyou|bond|site|online|live|club|space|website|fun|link|life)$'
 function Host-Of([string]$s) { ((($s -split ',')[0] -replace '^[a-z-]+://', '' -split '/')[0] -replace ':\d+$', '').Replace('[*.]', '').ToLowerInvariant() }
 function Is-Scam([string]$s) {
   $h = Host-Of $s; $k = @([regex]::Matches($h, $words) | ForEach-Object { $_.Value } | Sort-Object -Unique).Count
@@ -57,7 +57,7 @@ foreach ($b in $browsers) {
         $show = @($scam) + @($allowed | Where-Object { $_ -notin $scam })   # suspicious ones first
         foreach ($s in @($show | Select-Object -First ([math]::Max(10, $scam.Count)))) { Say ("  {0}: {1}{2}" -f $b.Name, ($s -replace ',\*$', ''), $(if ($s -in $scam) { '  <-- looks like a scam' } else { '' })) }
         if ($show.Count -gt [math]::Max(10, $scam.Count)) { Say "  $($b.Name): and $($show.Count - [math]::Max(10, $scam.Count)) more ordinary-looking site(s)" }
-        if ($Mode -eq 'scan') { continue }
+        if ($Mode -eq 'scan') { if ($scam) { Say "  $(Now) WARNING $($scam.Count) site(s) that look like scams can show pop-ups in $($b.Name). Repair takes that away." }; continue }
 
         # what to remove: auto = only the scam-looking ones; ask = the scam ones, then optionally the rest
         $drop = @()
@@ -72,7 +72,7 @@ foreach ($b in $browsers) {
         # the browser rewrites this file when it closes, so it must be closed first
         $running = @(Get-Process -Name $b.Proc -ErrorAction SilentlyContinue)
         if ($running) {
-          if ($Mode -eq 'auto') { Say "  $($b.Name) is open, so its settings were left alone. Close it and run this again to remove the suspicious sites."; continue }
+          if ($Mode -eq 'auto') { Say "  $(Now) WARNING $($b.Name) is open, so $($scam.Count) site(s) that look like scams can still show pop-ups. Close $($b.Name) and run this again."; continue }
           if (-not (Ask "$($b.Name) is open and must be closed to do this. Close it now? (it reopens your tabs next time)")) { Say "  left unchanged"; continue }
           foreach ($pr in $running) { try { [void]$pr.CloseMainWindow() } catch {} }
           Start-Sleep -Seconds 5
@@ -96,7 +96,7 @@ foreach ($b in $browsers) {
   }
 }
 
-$ff = @($homes | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'AppData\Roaming\Mozilla\Firefox\Profiles') -Filter permissions.sqlite -Recurse -ErrorAction SilentlyContinue })
+$ff = @($homes | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'AppData\Roaming\Mozilla\Firefox\Profiles') -Filter permissions.sqlite -Recurse -Depth 1 -ErrorAction SilentlyContinue })
 foreach ($f in $ff) {
   $has = $false
   try {
@@ -104,7 +104,7 @@ foreach ($f in $ff) {
     try { $buf = New-Object byte[] ([math]::Min($fs.Length, 20MB)); [void]$fs.Read($buf, 0, $buf.Length) } finally { $fs.Close() }
     $has = [Text.Encoding]::ASCII.GetString($buf).Contains('desktop-notification')
   } catch { $has = $true }
-  if ($has) { $found++; Say "  Firefox: some sites may send notifications. Open Settings > Privacy & Security > Permissions > Notifications > Settings and remove any you don't know." ; break }
+  if ($has) { $found++; Say "  Firefox: this can't see which sites may show pop-ups. Look in its Settings > Privacy & Security > Permissions > Notifications > Settings, and remove any you don't know."; break }
 }
 if ($found -eq 0 -and -not $unread) { Say "  none: no website can send pop-ups in Chrome, Edge, Brave or Firefox" }
 Say "  Tip: when a site asks 'Allow notifications?', choose Block. Real antivirus warnings never come from a website."

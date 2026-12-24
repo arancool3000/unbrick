@@ -148,14 +148,14 @@ class Paper(unittest.TestCase):
 
 class Rooms(unittest.TestCase):
     def test_cache_stays_while_app_runs(self):
-        d = tempfile.mkdtemp(dir=STICK); c = os.path.join(d, "Cache"); os.mkdir(c); open(os.path.join(c, "f"), "w").close()
+        d = tempfile.mkdtemp(dir=STICK); c, z = (os.path.join(d, n, "Cache") for n in ("Teams", "Zoom")); os.makedirs(z); os.makedirs(c); open(os.path.join(c, "f"), "w").close()
         with mock.patch.object(mr, "wants_fix", lambda: True), mock.patch.object(mr, "OS", "Windows"):
-            for procs in ("ms-teams", "Zoom", ""):
-                _, o = cap(mr.caches, [c], procs); self.assertIn("nothing was changed", o); self.assertTrue(os.path.isdir(c))
+            for x, procs in ((c, "ms-teams"), (z, "Zoom"), (c, "")):
+                _, o = cap(mr.caches, [x], procs); self.assertIn("nothing was changed", o); self.assertTrue(os.path.isdir(x))
             _, o = cap(mr.caches, [c], "explorer"); self.assertIn("FIXED", o); self.assertFalse(os.path.isdir(c))
     def test_privacy_not_read_is_not_ok(self):
         with mock.patch.multiple(mr, ps=lambda *a: "", ps_json=lambda *a: [], CACHES_WIN=[]): _, o = cap(mr.windows)
-        self.assertNotIn("access allowed", o); self.assertNotIn("no camera found", o); self.assertIn("NOT checked", o); mr.UNREAD.clear()
+        self.assertNotIn("access allowed", o); self.assertNotIn("no camera found", o); self.assertIn("NOT checked", o); mr.UNCHECKED.clear()
 
 class Kiosk(unittest.TestCase):
     def test_uninstall(self):

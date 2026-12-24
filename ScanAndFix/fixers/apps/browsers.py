@@ -13,6 +13,8 @@ What counts as a problem (detected first, fixed only if present, checked again a
   * a damaged settings file (the browser won't start, or keeps throwing its settings away)
 Only pointed out, never changed, because people, schools, parental controls and companies set these on
 purpose: a site this file doesn't know, extensions or a proxy set by a policy, Firefox's own proxy.
+What is also a common trick of adware (an unknown search engine, forced extensions on a Mac or PC nobody
+manages) is a WARNING, so it is never reported as "nothing wrong".
 
 The fix keeps bookmarks, saved passwords, history and cookies where they are:
   1. the profile (without caches) is copied to the stick first;
@@ -85,6 +87,8 @@ _KNOWN_SEARCH = re.compile(
     r")$")
 _HIJACK_QUERY = re.compile(r"(hspart=|[?&]fr=yhs|/yhs/|[?&]ptag=|[?&]affid=|searchsid=|[?&]trackid=sp-|"
                            r"[?&]chnl=|[?&]sxt=|[?&]sp_ids=)", re.I)
+# antivirus programs send searches through Yahoo with a partner code too: that is not a hijack
+_PARTNER = re.compile(r"[?&]hspart=(mozilla|avast|avg|symantec|norton|mcafee|trendmicro|avira|bitdefender)\b", re.I)
 _SEARCHY_HOST = re.compile(r"((?<!re)search|srch|query|qry|find|seek|results|lookup|navigat)", re.I)
 # names of well-known search hijackers: only these (or a tracking code) are proof enough to reset a profile
 _HIJACKER = re.compile(r"searchmine|search-?baron|searchmarquis|mysearchdial|mysearch\d|yessearch|websearches|nationzoom|qvo6|"
@@ -135,11 +139,11 @@ def search_problem(url):
         return None
     if _HIJACKER.search(h):
         return "a known hijacker (%s)" % h
-    if _HIJACK_QUERY.search(url):
+    if _HIJACK_QUERY.search(url) and not (_PARTNER.search(url) and _KNOWN_SEARCH.search(h)):
         return "%s with a hijacker's tracking code" % h
     if _KNOWN_SEARCH.search(h) or _own_network(h):
         return None
-    return "an unknown site (%s)" % h
+    return "a site Unbrick doesn't know (%s)" % h
 
 
 def page_problem(url):
@@ -152,7 +156,7 @@ def page_problem(url):
         return None
     if _HIJACKER.search(h):
         return "a known hijacker (%s)" % h
-    if _HIJACK_QUERY.search(u):
+    if _HIJACK_QUERY.search(u) and not (_PARTNER.search(u) and _KNOWN_SEARCH.search(h)):
         return "%s with a hijacker's tracking code" % h
     if _KNOWN_SEARCH.search(h) or _own_network(h):
         return None
@@ -475,7 +479,7 @@ def user_homes(extra):
         if SYSTEM == "Linux" and os.path.isdir("/root") and os.access("/root", os.R_OK):
             homes.append("/root")
     if not homes:
-        homes = [os.path.expanduser("~")]
+        homes = [os.environ.get("UNBRICK_HOME") or os.path.expanduser("~")]
     return homes
 
 
@@ -569,7 +573,16 @@ def _msg(ext_dir, manifest, value):
     return value
 
 
-def chromium_extension_hijacks(profile):
+def _ext_off(sources, ext_id):
+    """Has the person switched this extension off? Then it changes nothing. (Not listed: assume it is on.)"""
+    for p in sources:
+        e = dig(p, "extensions", "settings", ext_id)
+        if isinstance(e, dict):
+            return e.get("state") == 0 or bool(e.get("disable_reasons"))
+    return False
+
+
+def chromium_extension_hijacks(profile, sources=()):
     """[(extension name, reason)] for extensions that take over search, home page or start-up pages."""
     out = []
     base = os.path.join(profile, "Extensions")
@@ -578,6 +591,8 @@ def chromium_extension_hijacks(profile):
     except Exception:
         return out
     for ext_id in ids:
+        if _ext_off(sources, ext_id):
+            continue
         d = os.path.join(base, ext_id)
         try:
             versions = sorted(os.listdir(d))
@@ -609,8 +624,9 @@ def chromium_extension_hijacks(profile):
 
 
 def sure(why):
-    """hijack: proven, may be reset. note: the person, a school or a company may have chosen it, so only point it out."""
-    return "hijack" if SURE.search(why) else "note"
+    """hijack: proven, may be reset. note: the person, a school or a company may have chosen it, so only point it out.
+    tell: the same, but an unknown search engine is so often a hijacker that the person should look at it."""
+    return "hijack" if SURE.search(why) else "tell" if "a site Unbrick doesn't know" in why else "note"
 
 
 def check_chromium_profile(browser, profile):
@@ -625,23 +641,25 @@ def check_chromium_profile(browser, profile):
         issues.append(("its protected settings file is damaged", "damaged"))
     if st == "unreadable":
         return [("its settings can't be read (permission)", "unreadable")]
-    if prefs:
-        url = dig(prefs, "default_search_provider_data", "template_url_data", "url") or \
-            dig(prefs, "default_search_provider", "search_url")
-        why = search_problem(url)
-        if why:
-            issues.append(("search engine changed to " + why, sure(why)))
-        if not prefs.get("homepage_is_newtabpage", True) or prefs.get("homepage"):
-            why = page_problem(prefs.get("homepage", ""))
-            if why:
-                issues.append(("home page changed to " + why, sure(why)))
-        if dig(prefs, "session", "restore_on_startup") == 4:
-            for u in dig(prefs, "session", "startup_urls") or []:
+    # Windows and Mac keep the settings hijackers like best in the protected file, Linux in the ordinary one: look in both
+    seen = set()
+    def add(what, why, tail=""):
+        if why and (what, why) not in seen:
+            seen.add((what, why))
+            issues.append((what + why + tail, sure(why)))
+    sources = [p for p in (sprefs, prefs) if p]
+    for p in sources:
+        add("search engine changed to ", search_problem(dig(p, "default_search_provider_data", "template_url_data", "url") or
+                                                        dig(p, "default_search_provider", "search_url")))
+        if not p.get("homepage_is_newtabpage", True) or p.get("homepage"):
+            add("home page changed to ", page_problem(p.get("homepage", "")))
+        if dig(p, "session", "restore_on_startup") == 4:
+            for u in dig(p, "session", "startup_urls") or []:
                 why = page_problem(u)
                 if why:
-                    issues.append(("opens " + why + " at start-up", sure(why)))
+                    add("opens ", why, " at start-up")
                     break
-    for name, why in chromium_extension_hijacks(profile):
+    for name, why in chromium_extension_hijacks(profile, sources):
         issues.append(("extension \"%s\": %s" % (name, why), sure(why)))
     return issues
 
@@ -721,7 +739,7 @@ def firefox_profiles(fxdir):
     return out
 
 
-def firefox_extension_hijacks(profile):
+def firefox_extension_hijacks(profile, off=()):
     out = []
     d = os.path.join(profile, "extensions")
     try:
@@ -729,6 +747,8 @@ def firefox_extension_hijacks(profile):
     except Exception:
         return out
     for n in names:
+        if (n[:-4] if n.endswith(".xpi") else n) in off:
+            continue
         p = os.path.join(d, n)
         man = None
         try:
@@ -823,7 +843,8 @@ def check_firefox_profile(profile, managed):
     ext, est = read_json(os.path.join(profile, "extensions.json"))
     if est == "damaged":
         issues.append(("its add-on list is damaged", "damaged"))
-    for name, why in firefox_extension_hijacks(profile):
+    off = {_s(a.get("id")) for a in ((ext or {}).get("addons") or []) if isinstance(a, dict) and a.get("active") is False}
+    for name, why in firefox_extension_hijacks(profile, off):
         issues.append(("add-on \"%s\": %s" % (name, why), sure(why)))
     return issues
 
@@ -1051,6 +1072,8 @@ def backup_profile(run_, src, label):
         rel = "backup/%s-%d" % (safe_name(label), k)
     dst = os.path.join(run_.dir, rel)
     size = tree_size(src, 3 * 1024 * MiB)
+    if size > 200 * MiB:
+        say("  Saving a copy of %s to the stick first. This can take a few minutes..." % label.replace("-", " ", 1))
     essential_only = size > 2 * 1024 * MiB or free_bytes(run_.dir) < size + 500 * MiB
     errors = []
 
@@ -1145,13 +1168,14 @@ def main(argv):
     # ---- profiles
     homes = user_homes(a.home)
     for hi, home in enumerate(homes):
-        who = (", user %d" % (hi + 1)) if len(homes) > 1 else ""
+        who = "user %d" % (hi + 1) if len(homes) > 1 else ""
         for name, pnames, dirs in CHROMIUM:
             for rel in dirs.get(SYSTEM, []):
                 ud = os.path.join(home, rel)
-                for prof in chromium_profiles(ud):
+                profs = chromium_profiles(ud)
+                for prof in profs:
                     checked += 1
-                    label = "%s (profile \"%s\"%s)" % (name, safe_label(os.path.basename(prof)), who)
+                    label = _label(name, safe_label(os.path.basename(prof)) if len(profs) > 1 else "", who)
                     try:
                         issues = check_chromium_profile(name, prof)
                         if a.force and not issues:
@@ -1161,10 +1185,11 @@ def main(argv):
                     except Exception:
                         _odd(label, fix)
         for rel in FIREFOX_DIRS.get(SYSTEM, []):
-            for prof in firefox_profiles(os.path.join(home, rel)):
+            profs = firefox_profiles(os.path.join(home, rel))
+            for prof in profs:
                 checked += 1
                 pname = os.path.basename(prof).split(".", 1)[-1]
-                label = "Firefox (profile \"%s\"%s)" % (safe_name(pname), who)
+                label = _label("Firefox", safe_name(pname) if len(profs) > 1 else "", who)
                 try:
                     issues = check_firefox_profile(prof, managed)
                     if a.force and not issues:
@@ -1182,7 +1207,7 @@ def main(argv):
                         skipped("Safari: " + why)
                         continue
                     if kind == "note":
-                        ok("Safari: %s. %s" % (why, CHOSEN))
+                        chosen("Safari: " + why)
                         continue
                     found("Safari: " + why)
                     if not fix:
@@ -1206,6 +1231,13 @@ def main(argv):
             ok("%s (shipped by the system's own package, left alone)" % what)
             continue
         if not any(SURE.search(i) for i in issues):
+            if SYSTEM != "Linux" and any(i.startswith(("forces", "locks the search")) for i in issues):
+                warn("something on this computer locks %s: it %s. Parental controls, antivirus programs, schools and work do this. If it "
+                     "is none of those, run the virus scan%s." % (
+                         "Chrome, Edge or Brave" if browser != "Firefox" and "firefox" not in path.lower() else "Firefox", "; and it ".join(issues),
+                         ", and remove the profile you don't recognise in System Settings > General > Device Management" if kind == "managed-plist" else ""))
+                continue
+            COUNTS["asides"] = COUNTS.get("asides", 0) + 1
             ok("%s. Normal for work, school, parental controls or your own set-up, so it was left alone. If it is none of "
                "those, someone added it: %s" % (what, path))
             continue
@@ -1229,12 +1261,18 @@ def main(argv):
     if checked == 0:
         ok("no Chrome, Edge, Brave, Chromium, Firefox or Safari profiles on this computer")
     elif COUNTS["found"] == 0:
-        ok("%d browser profile(s) checked: no hijacked home page, search engine, forced extensions or damaged settings" % checked)
+        ok("%d browser profile%s checked, nothing %swrong" % (checked, "" if checked == 1 else "s", "else " if COUNTS["left"] or COUNTS.get("asides") else ""))
     if a.json:
         print(json.dumps({"checked": checked, "counts": COUNTS, "items": JSON_OUT}))
     if COUNTS["found"] == 0:
         return 0
     return 2 if COUNTS["left"] else (1 if fix else 2)
+
+
+def _label(name, profile, who):
+    """Chrome; Chrome (profile "Work"); Chrome (profile "Work", user 2): no more than it takes to tell them apart."""
+    bits = ", ".join(b for b in ("profile \"%s\"" % profile if profile else "", who) if b)
+    return "%s (%s)" % (name, bits) if bits else name
 
 
 def _odd(label, fix):
@@ -1244,6 +1282,11 @@ def _odd(label, fix):
              "is in the undo log; the other profiles were still checked." % label)
     else:
         skipped("%s could not be checked completely (its settings are in an unexpected form)" % label)
+
+
+def chosen(what):
+    COUNTS["asides"] = COUNTS.get("asides", 0) + 1
+    ok("%s. %s" % (what, CHOSEN))
 
 
 CHOSEN = "Fine if you, your school or your work chose it, so it was left alone. If not, change it in the browser's settings."
@@ -1258,15 +1301,16 @@ def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, ba
     asides = [i for i in issues if i[1] in ("note", "tell")]
     issues = [i for i in issues if i[1] not in ("note", "tell")]
     for why, kind in asides:
-        if kind == "tell" and not (issues and fix):     # a reset clears it anyway
-            warn("%s: %s." % (label, why))
+        if kind == "tell" and not issues:     # a reset clears it anyway
+            warn("%s: %s." % (label, why if "its own proxy" in why else why + ". If you didn't choose it, change it in %s's "
+                              "settings, then run the virus scan" % name))
         elif kind == "note":
-            ok("%s: %s. %s" % (label, why, CHOSEN))
+            chosen("%s: %s" % (label, why))
     if not issues:
         return
-    for why, kind in issues:
-        if kind != "forced":
-            found("%s: %s" % (label, why))
+    if issues[0][1] != "forced":     # one line a browser: the first thing says enough
+        more = len(issues) - 1
+        found("%s: %s%s" % (label, issues[0][0], ", and %d more problem%s" % (more, "" if more == 1 else "s") if more else ""))
     if not fix:
         return
     if is_running(procs, pnames):
@@ -1291,13 +1335,15 @@ def _handle(run_, fix, procs, pnames, name, label, prof, issues, reset_names, ba
     if left:
         warn("%s was reset but still shows: %s. Run the virus scan; something may be putting it back." % (label, left[0]))
         return
-    extra = (" Backup: %s." % note) if note else ""
-    fixed("%s reset to fresh settings; bookmarks, saved passwords, history and cookies kept; whole profile backed up "
-          "to the stick first.%s Extensions are switched off: add back the ones you want. Tabs that were open are in the browser's History menu. Sign in to the browser again "
-          "if you used sync." % (label, extra))
+    fixed("%s has fresh settings. Bookmarks, passwords and history are kept, and open tabs are under History. Extensions are off: "
+          "add back the ones you want" % label)
 
 
 if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")      # a profile name in another alphabet must not lose its line
+    except Exception:
+        pass
     try:
         rc = main(sys.argv[1:])
     except KeyboardInterrupt:

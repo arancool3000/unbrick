@@ -25,5 +25,5 @@ Use only firmware for the exact model and region: the wrong file can stop the TV
 ## Unbrick tool
 - More tools > TV firmware rescue. It hasn't been tried on a real TV yet.
 
-## Get a professional
-If the TV can't reach its menu at all, makers don't document a self-service USB method (Philips only on some models): contact the maker. TCL and Hisense mostly supply firmware only through support.
+## When to stop and get a pro
+- The TV can't open its menu at all. Most makers have no do-it-yourself USB method for that (Philips has one on some models): contact the maker. TCL and Hisense mostly supply firmware only through support.

@@ -126,7 +126,7 @@ def fs_step(c, s, args):
     if st == "clean":
         note(f"file system ({c.fs_word()}): no errors"); return "clean"
     if st == "unknown":
-        note(f"file system: not checked ({'; '.join(issues)})"); return "unknown"
+        note(f"file system: not checked ({'; '.join(issues)})"); C.TALLY["unchecked"].append(f"the {c.name()} file system wasn't checked ({'; '.join(issues)})"); return "unknown"
     found(f"the {c.name()} file system has errors: {'; '.join(issues)}")
     # a card from a recognised gadget is repaired automatically; any other drive only when a person says yes
     if ask(f"Repair the {c.name()}? (every area the repair can change is backed up first)", auto_ok=c.kind != "unknown", flag="--yes-repair"):
@@ -308,15 +308,23 @@ def camera_step(c, s, args):
             "Firmware only through the DJI Fly app or " + OFFICIAL["dji"] + ".")
     elif c.kind == "dashcam":
         tip("Dash cams wear cards out: use a 'high endurance' card and format it in the camera once a month.")
-        if c.dev: say(f"HANDOFF: drivetools fakecheck {c.dev}   (checks the card is really as big as it says)")
+        if c.dev: tip("Clips missing or damaged again and again? Under Drives, \"Test this drive's real size\" shows whether the card is a fake.")
 
 
 def _jpeg_ok(p):
+    """False if the photo stops before its end mark. Many cameras write padding or a second small picture after that mark, so
+    the last 128 KB are searched; the preview inside the header has a mark of its own, so the header is stepped over."""
     try:
         with open(p, "rb") as f:
             if f.read(2) != b"\xff\xd8": return False
-            f.seek(-64, 2); tail = f.read()
-            return b"\xff\xd9" in tail
+            size = f.seek(0, 2); pos = 2
+            for _ in range(200):
+                f.seek(pos); h = f.read(4)
+                if len(h) < 4: return False
+                if h[0] != 0xFF or h[1] == 0xDA: break          # the picture itself starts here
+                pos += 1 if h[1] == 0xFF else 2 + int.from_bytes(h[2:4], "big")
+            f.seek(max(pos, size - 128 * 1024))
+            return b"\xff\xd9" in f.read()
     except OSError:
         return False
 
@@ -356,7 +364,7 @@ def _rescue_broken(c, s, broken, args):
         listdir = q0[:len(q0) - len(os.path.relpath(p0, c.mount))].rstrip(os.sep) or dest
     listfile = os.path.join(listdir, "broken-videos.txt")
     if not todo and C.MODE == "scan":
-        if os.path.isfile(listfile): say(f"HANDOFF: brokenfiles {listfile}")
+        if os.path.isfile(listfile): hand_on(listdir)
         return
     try:
         with open(listfile, "w", encoding="utf-8", errors="surrogateescape") as f: f.write("\n".join(lst) + "\n")
@@ -366,7 +374,15 @@ def _rescue_broken(c, s, broken, args):
     if todo:
         fixed(f"copied {len(lst) - len(done)} damaged video(s) to the Unbrick-Recovered folder in your home folder" +
               (f" ({hsize(unread)} could not be read and was filled with blanks)" if unread else ""))
-    say(f"HANDOFF: brokenfiles {listfile}")
+    hand_on(listdir)
+
+
+def hand_on(folder):
+    global HAND_ON
+    HAND_ON = folder; note(f"the copies are in {folder}")
+
+
+HAND_ON = None        # where damaged videos were copied to: the next step is to repair them there
 
 
 def _earlier_copy(p, c, top):
@@ -445,7 +461,7 @@ def printer_step(c, s, args):
             for n in bins:
                 if n != keep: s.move(os.path.join(c.mount, n), "extra firmware file on printer card")
             fixed(f"left one firmware file ({keep}) on the printer card")
-    printer_tips()
+    if bins or cur: printer_tips()
 
 
 def printer_tips():
@@ -663,7 +679,7 @@ def deck_image(path):
         raise Stop("The image is damaged (its built-in check failed). Download it again from Valve.")
     if not (head[510:512] == b"\x55\xaa" and head[512:520] == b"EFI PART"):
         raise Stop("This file doesn't contain a disk image (no partition table). Download it again from Valve.")
-    fixed(f"the SteamOS recovery image is complete and intact (SHA-256 {h.hexdigest()})")
+    note(f"OK: the SteamOS recovery image is complete and intact (SHA-256 {h.hexdigest()})")
     deck_tips()
 
 
@@ -744,10 +760,10 @@ def main(argv):
                 _forget(s)
         return 0
     if not cards:
-        note("no memory card from a gadget is plugged in")
+        note("no memory card or USB stick is plugged in (the Unbrick stick doesn't count)")
         if cmd == "deck": deck_tips()
         if cmd == "printer": printer_tips()
-        return 0
+        say("\nNext: put the card in this computer's card slot or a USB card reader, wait until it opens, then try again."); return 0
     if cmd == "detect":
         for c in cards: describe(c)
         return 0
@@ -784,7 +800,26 @@ def main(argv):
                  + (f" (anything already changed can be put back with: {C.UNDO_CMD} undo)" if s and s.data["actions"] else ""))
     if s and not s.data["actions"]:
         _forget(s)
+    elif s and os.path.realpath(s.dir).startswith(os.path.realpath(C.user_home()) + os.sep): C.chown_like_user(s.dir)
+    closing(cards, cmd == "scan" and not (args.get("device") or args.get("root") or args.get("image")))
     return 0
+
+
+def closing(cards, looked_around):
+    """One last line: what was found, and the single best next step."""
+    t = C.TALLY; left = t["found"] + t["warn"]; n = len(left)
+    if looked_around and all(c.kind == "unknown" for c in cards) and not left and not t["fixed"]:
+        say("\nResult: a card is plugged in, but it isn't from a gadget Unbrick knows, so nothing on it was checked."); return
+    many = lambda k: f"{k} thing" + ("" if k == 1 else "s")
+    if HAND_ON: say(f'\nResult: damaged videos were found and copied to this computer. The originals are still on the card.\nNext: open "Repair broken files" in Unbrick and choose this folder: {HAND_ON}'); return
+    if t["found"] and C.MODE == "scan": say(f"\nResult: {many(n)} found. Press Fix: it puts right what is safe to change, and everything it changes can be undone."); return
+    if C.MODE == "auto" and t["fixed"]:
+        more = len(t["found"]) - len(t["fixed"])
+        say(f"\nResult: {many(len(t['fixed']))} put right. " + (f"Still to look at: {t['warn'][0]}" if t["warn"] else f"{many(more)} more needs you: read the FOUND lines above." if more > 0 else
+            "Eject the card properly and try it in the gadget. Undo can put everything back.")); return
+    if n: say(f"\nResult: {many(n)} still need{'s' if n == 1 else ''} you. Start with: {left[0]}"); return
+    say("\nResult: " + (f"nothing wrong seen, but {t['unchecked'][0]}, so this isn't an all-clear." if t["unchecked"] else
+                      "nothing wrong found on the card. If the gadget still complains, clean the card's contacts and try another card in it."))
 
 
 def _forget(s):

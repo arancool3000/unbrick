@@ -16,7 +16,7 @@ tool: browser, apps, scamcheck
 2. Edge: Settings > Reset settings.
 3. Safari: Settings > Extensions, remove unknown ones; Settings > General, set the homepage.
 4. Firefox: Help > More troubleshooting information > Refresh Firefox.
-5. Chrome says 'Managed by your organisation' on a home computer: close the browser and run Everyday fixes, which removes forced settings and can undo it. Not on a work or school computer.
+5. Chrome says 'Managed by your organisation' on a home computer: close the browser and run Everyday fixes. It takes off a forced home page or search engine (Undo puts it back) and names any forced extension. Not on a work or school computer.
 
 ## Unbrick tool
 - More tools > Browser reset helper
@@ -25,4 +25,3 @@ tool: browser, apps, scamcheck
 
 ## When to stop and get a pro
 - Settings change back after resetting.
-- Always back up important files before bigger fixes.

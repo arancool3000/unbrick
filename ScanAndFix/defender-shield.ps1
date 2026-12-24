@@ -23,12 +23,16 @@ $ASR = [ordered]@{
 function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Status {
   $s = Get-MpComputerStatus; $p = Get-MpPreference
-  if (-not $s) { Say 'Microsoft Defender is not running here (another antivirus may be in charge).'; return }
+  if (-not $s -or -not $s.AntivirusEnabled) { Say 'Microsoft Defender is not running here. If another antivirus is in charge, that is normal. If not, turn Defender on: Windows Security > Virus & threat protection.'; return }
   Say ("Real-time protection: " + $(if ($s.RealTimeProtectionEnabled) { 'on' } else { 'OFF' }))
   Say ("Tamper Protection (stops anything changing Defender): " + $(if ($s.IsTamperProtected) { 'on' } else { 'OFF - turn it on: Windows Security > Virus & threat protection > Manage settings > Tamper Protection' }))
   $on = 0; for ($i = 0; $i -lt $p.AttackSurfaceReductionRules_Ids.Count; $i++) { if ($ASR.Contains($p.AttackSurfaceReductionRules_Ids[$i].ToLower()) -and $p.AttackSurfaceReductionRules_Actions[$i] -eq 1) { $on++ } }
   Say "Attack-blocking rules on: $on of $($ASR.Count)"
-  Say ("Watcher: " + $(if (Get-ScheduledTask -TaskName 'Unbrick Defender shield' -ErrorAction SilentlyContinue) { 'on' } else { 'off' }))
+  $task = Get-ScheduledTask -TaskName 'Unbrick Defender shield' -ErrorAction SilentlyContinue
+  Say ("Watcher (puts Defender's settings back if something changes them): " + $(if ($task) { 'on' } else { 'off' }))
+  Say ('Result: ' + $(if (-not $s.RealTimeProtectionEnabled) { "Defender's real-time protection is off. Do this next: Windows Security > Virus & threat protection > Manage settings, and switch it on." }
+    elseif (-not $s.IsTamperProtected) { 'Defender is on, but malware could switch it off. Do this next: turn on Tamper Protection (see above).' }
+    elseif (-not $task -or $on -lt $ASR.Count) { "Defender is on. For extra blocking, press Fix. Undo puts everything back." } else { 'everything is on. There is nothing you need to do.' }))
 }
 function RuleAction($p, $id) {   # what a rule is set to now, or $null when it isn't set
   $ids = @($p.AttackSurfaceReductionRules_Ids | ForEach-Object { "$_".ToLower() }); $i = [array]::IndexOf($ids, $id)

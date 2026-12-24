@@ -30,8 +30,8 @@ t "scan finds the policy file" 'echo "$OUT" | grep -q "FOUND browsers: Chromium-
 t "scan finds the dead proxy" 'echo "$OUT" | grep -q "FOUND proxy"'
 t "scan finds stuck print jobs" 'echo "$OUT" | grep -q "FOUND printers: .*stuck"'
 t "scan finds the paused printer" 'echo "$OUT" | grep -q "FOUND printers: .*paused"'
-t "scan finds the damaged icon cache" 'echo "$OUT" | grep -q "FOUND iconcache"'
-t "scan finds automatic time off" 'echo "$OUT" | grep -q "FOUND clock: automatic time is switched off"'
+t "scan finds the damaged icon cache" 'echo "$OUT" | grep -q "FOUND icons"'
+t "scan mentions automatic time off, and leaves it" 'echo "$OUT" | grep -q "OK clock: .*was left off"'
 t "scan changed nothing" '[ "$before" = "$(md5sum /etc/environment /usr/share/icons/hicolor/icon-theme.cache | md5sum)" ] && [ -f /etc/opt/chrome/policies/managed/zz-sample.json ]'
 t "no traceback, no user name in output" '! echo "$OUT" | grep -qiE "traceback|$TU"'
 
@@ -46,7 +46,7 @@ t "policy file moved" '[ ! -e /etc/opt/chrome/policies/managed/zz-sample.json ]'
 t "proxy line switched off" 'grep -q "^# switched off by Unbrick: http_proxy" /etc/environment'
 t "print queue empty and printer resumed" '[ -z "$(lpstat -o unbrick-test 2>/dev/null)" ] && lpstat -p unbrick-test | grep -qv disabled'
 t "icon cache valid again" 'gtk-update-icon-cache --validate /usr/share/icons/hicolor'
-t "automatic time on" '[ "$(timedatectl show -p NTP --value)" = yes ]'
+t "automatic time still off (the clock is right)" '[ "$(timedatectl show -p NTP --value)" = no ]'
 t "restore log has no user name" '! grep -q "$TU" "$ST/Quarantine/apps/$RUN/restore.log"'
 t "second run finds nothing to fix" 'APPS_STUCK_MIN=0 bash "$APPS/apps-linux.sh" scan --no-report --only browsers,proxy,printers,iconcache,clock 2>&1 | grep -c " FOUND " | grep -qx 0'
 
@@ -58,7 +58,7 @@ t "Firefox user.js and extensions back" '[ -f "$TH/.mozilla/firefox/x1y2z3.defau
 t "policy file back" '[ -f /etc/opt/chrome/policies/managed/zz-sample.json ]'
 t "proxy line back" 'grep -q "^http_proxy=" /etc/environment'
 t "printer paused again and job re-queued" 'lpstat -p unbrick-test | grep -q disabled && [ -n "$(lpstat -o unbrick-test)" ]'
-t "automatic time back off" '[ "$(timedatectl show -p NTP --value)" = no ]'
+t "automatic time still off" '[ "$(timedatectl show -p NTP --value)" = no ]'
 t "wait-online back as it was" '[ "$(systemctl is-enabled systemd-networkd-wait-online.service 2>/dev/null)" = "$WAIT" ]'
 t "second undo is refused politely" 'bash "$APPS/apps-linux.sh" undo "$RUN" 2>&1 | grep -q "already undone"'
 

@@ -316,7 +316,11 @@ function Do-Install {
     Say 'Run this from the Unbrick stick (its ScanAndFix folder), and make sure the stick has MANIFEST.sha256 at its top.'; exit 1 }
   if (-not (Is-Admin)) {
     $a = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" install"; if ($Yes) { $a += ' -Yes' }
-    try { $p = Start-Process -FilePath $PowerShell -ArgumentList $a -Verb RunAs -Wait -PassThru; exit $p.ExitCode }
+    try { $p = Start-Process -FilePath $PowerShell -ArgumentList $a -Verb RunAs -Wait -PassThru
+      # the administrator window closes by itself: say here how it went
+      if ($p.ExitCode) { Say 'Auto-start was not turned on. To see why, open PowerShell as administrator and run this again.' }
+      elseif (Test-Path -LiteralPath $Trusted) { Say 'Auto-start is on. Unplug the stick; next time it is plugged in, the repair starts by itself.' } else { Say 'Nothing changed.' }
+      exit $p.ExitCode }
     catch { Say 'Nothing changed: auto-start needs an administrator to say yes.'; exit 1 }
   }
   Say 'Auto-start: whenever this Unbrick stick is plugged into this computer, it checks the computer and'
@@ -332,6 +336,7 @@ function Do-Install {
   if ($vol -and @('FAT32', 'exFAT', 'FAT') -notcontains [string]$vol.FileSystem) { Say "Note: this stick isn't formatted FAT32 or exFAT. Auto-start only runs from those, so rebuild it with build.sh." }
 
   $script:Step = 'reading the fingerprints'
+  Say 'Reading every repair file on the stick, so that only this stick is trusted. This can take a few minutes...'
   $manifest = Read-Manifest (Join-Path $stick 'MANIFEST.sha256')
   $lines = New-Object System.Collections.Generic.List[string]; $bad = 0
   foreach ($rel in (List-Scope $stick)) {
@@ -391,7 +396,9 @@ function Do-Install {
 function Do-Uninstall {
   $script:Step = 'turning auto-start off'
   if (-not (Is-Admin)) {
-    try { $p = Start-Process -FilePath $PowerShell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" uninstall" -Verb RunAs -Wait -PassThru; exit $p.ExitCode }
+    try { $p = Start-Process -FilePath $PowerShell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" uninstall" -Verb RunAs -Wait -PassThru
+      if (Test-Path -LiteralPath $Base) { Say 'Auto-start is still set up. To see why, open PowerShell as administrator and run this again.' } else { Say 'Auto-start is off. Plugging in the stick no longer starts anything.' }
+      exit $p.ExitCode }
     catch { Say 'Nothing changed: turning auto-start off needs an administrator to say yes.'; exit 1 }
   }
   $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -413,7 +420,8 @@ function Do-Status {
     Say 'Auto-start is ON.'
     if ($t.State -eq 'Running') { Say '  A stick is plugged in and being handled right now.' }
     try { Get-Content -LiteralPath (Join-Path $Base 'installed.txt') | ForEach-Object { Say "  $_" } } catch { }
-  } elseif ($t -or $f) { Say 'Auto-start is only partly set up. Run install again, or uninstall.' }
+  } elseif ($f -and -not (Is-Admin)) { Say 'Auto-start was set up on this computer. Run this as administrator to see whether it is working.' }   # Windows hides the task from everyone else
+  elseif ($t -or $f) { Say 'Auto-start is only partly set up. Run install again, or uninstall.' }
   else { Say 'Auto-start is OFF.' }
   if (Test-Path -LiteralPath $LogFile) { Say 'Last events:'; Get-Content -LiteralPath $LogFile -Tail 6 | ForEach-Object { Say "  $_" } }
 }

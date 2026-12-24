@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "about": "Extras the stick downloads for itself the first time it runs with internet (finish-stick.sh / finish-stick.ps1). Lowest priority number first. Every file has its official size and SHA-256; a file that doesn't match is thrown away. The virus definitions change every day, so they come through ClamAV's own updater, which checks ClamAV's digital signature instead.",
-  "updated": "2026-12-20",
+  "updated": "2026-12-24",
   "reserve_mb": 300,
   "online_check": "https://github.com",
   "components": [
@@ -25,10 +25,10 @@
       "systems": "windows",
       "files": [
         {
-          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick.exe",
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.2.72/Unbrick.exe",
           "save_as": "Unbrick.exe",
-          "size": 12865581,
-          "sha256": "3e8c3772658f17c6a3d15189433abc6d02d6936b36fc8289cfc5796495a6173d"
+          "size": 13060855,
+          "sha256": "5da67c78fe15eaa552bd23f1be6930a42f5f975368923f73b96253ae8aca35de"
         }
       ]
     },
@@ -40,10 +40,10 @@
       "systems": "mac",
       "files": [
         {
-          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-Mac.zip",
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.2.72/Unbrick-Mac.zip",
           "save_as": "Unbrick-Mac.zip",
-          "size": 10689754,
-          "sha256": "5ac925f946357bd9f1786db2f7e1564fc1600f4d4cd13da2159382917faf0d19"
+          "size": 13080978,
+          "sha256": "122002d621d96bfdcafadcdc18f25bc1a449623465a8089e9723d1ed10209ed1"
         }
       ]
     },
@@ -55,10 +55,28 @@
       "systems": "mac",
       "files": [
         {
-          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.1.0/Unbrick-mac-intel.zip",
-          "save_as": "Unbrick-Mac-Intel.zip",
-          "size": 13655058,
-          "sha256": "fdd35feebf6b746a2d53896a5278dc763f8da7efd5bae1321def7bf02bdb909f"
+          "url": "https://github.com/arancool3000/unbrick/releases/download/v0.2.72/Unbrick-mac-intel.zip",
+          "save_as": "Unbrick-mac-intel.zip",
+          "size": 13712871,
+          "sha256": "2f859d879b281430eb3199b27ee77dbe0abdb0451074d9ff1e51a0558b52cf24"
+        }
+      ]
+    },
+    {
+      "id": "python-windows",
+      "name": "Python for Windows",
+      "needed_for": "running Unbrick's tools on Windows when Unbrick.exe can't",
+      "priority": 2,
+      "systems": "windows",
+      "files": [
+        {
+          "url": "https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip",
+          "size": 10927990,
+          "sha256": "1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890",
+          "unpack": "zip",
+          "into": "Tools/Windows/python",
+          "unpacked_size": 21203018,
+          "check": "Tools/Windows/python/python.exe"
         }
       ]
     },
@@ -163,24 +181,6 @@
           "strip": 1,
           "into": "Tools/Linux/platform-tools",
           "unpacked_size": 22924533
-        }
-      ]
-    },
-    {
-      "id": "python-windows",
-      "name": "Python for Windows",
-      "needed_for": "opening the Unbrick window on Windows if Unbrick.exe can't start",
-      "priority": 6,
-      "systems": "windows",
-      "files": [
-        {
-          "url": "https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip",
-          "size": 10927990,
-          "sha256": "1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890",
-          "unpack": "zip",
-          "into": "Tools/Windows/python",
-          "unpacked_size": 21203018,
-          "check": "Tools/Windows/python/python.exe"
         }
       ]
     },

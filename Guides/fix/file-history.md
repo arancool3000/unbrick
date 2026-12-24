@@ -21,4 +21,3 @@ tool: backups
 
 ## When to stop and get a pro
 - Backup drive failing.
-- Always back up important files before bigger fixes.

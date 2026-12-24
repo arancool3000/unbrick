@@ -24,5 +24,5 @@ tool: consolerescue, consoles
 - More tools > Consoles and TVs: checks a file you already downloaded.
 - Neither has been tried on a real console yet.
 
-## Get a professional
-If Safe Mode, the Startup Troubleshooter or Maintenance Mode won't open, or the reinstall fails with the official file, contact PlayStation, Xbox or Nintendo repair.
+## When to stop and get a pro
+- Safe Mode, the Startup Troubleshooter or Maintenance Mode won't open, or the reinstall fails with the official file: contact PlayStation, Xbox or Nintendo repair.

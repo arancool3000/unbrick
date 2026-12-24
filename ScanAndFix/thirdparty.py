@@ -80,26 +80,34 @@ def find(query, tools):
     return [t for s, t in scored if s >= scored[0][0] * 0.6][:6] if scored else []
 
 
+TAG = {"on stick": "on the stick", "not yet": "not on the stick yet", "manual": "get it from its own website", "apt": "from your Linux's own software", "built in": "already on every Mac"}
+
 def cmd_list(tools, to, query):
     if query: tools = find(query, tools)
-    if not tools: print("No tool matches that. Try other words, or 'list' on its own for everything."); return 1
+    if not tools: print("No tool matches that. Try other words, such as battery, virus or partition."); return 1
     for o in ("windows", "mac", "linux"):
         mine = [t for t in tools if t["os"] == o]
         if not mine: continue
-        print(f"\n=== {o.capitalize()} ({len(mine)} tools) ===")
+        print(f"\n=== {o.capitalize()} ({len(mine)} tool{'s' if len(mine) > 1 else ''}) ===")
         cats = {}
         for t in mine: cats.setdefault(t.get("cat", "Other"), []).append(t)
         for c in sorted(cats):
+            if not query:   # everything at once: names only, or it's a wall of text
+                print(f"  {c}: " + ", ".join(t["name"] + (" (on the stick)" if on_stick(to, t) == "on stick" else "") for t in cats[c])); continue
             print(f"\n  {c}")
             for t in cats[c]:
-                tag = on_stick(to, t) + (", for the Windows boot menu (T)" if o == "windows" and this_os() != "windows" and t.get("pe") else "")
-                print(f"    {t['id']:<18} {t['name']}  [{tag}]\n{'':23}{t.get('what', '')}")
-    print(f"\n{len(tools)} tools. 'show <id>' for steps, 'fetch <id>' to put one on the stick, 'run <id>' to open it.")
+                tag = TAG[on_stick(to, t)] + (", for the Windows boot menu (T)" if o == "windows" and this_os() != "windows" and t.get("pe") else "")
+                print(f"    {t['name']}  [{tag}]\n      {t.get('what', '')}")
+    if query:
+        i = tools[0]["id"]; st = on_stick(to, tools[0])
+        more = f", 'fetch {i}' puts it on the stick" if st == "not yet" else f", 'run {i}' opens it" if st == "on stick" else ""
+        print(f"\n{len(tools)} found. In a terminal: 'show {i}' gives the steps{more}.")
+    else: print(f"\n{len(tools)} tools. Type a tool's name, or what you need (battery, virus, partition), to see what it does and get it.")
     return 0
 
 
 def cmd_show(t, to):
-    print(f"{t['name']}  ({t['os'].capitalize()}, {t.get('cat', '')})  [{on_stick(to, t)}]\n\n{t.get('what', '')}\n")
+    print(f"{t['name']}  ({t['os'].capitalize()}, {t.get('cat', '')})  [{TAG[on_stick(to, t)]}]\n\n{t.get('what', '')}\n")
     for i, h in enumerate(t.get("how", []), 1): print(f"  {i}. {h}")
     if t.get("needs"): print(f"\nNeeds: {t['needs']}")
     if "pe" in t: print("Works from the Windows boot menu (T)." if t["pe"] else "Run it inside Windows.")
@@ -111,8 +119,13 @@ def cmd_show(t, to):
 
 def get(url):
     ua = {"User-Agent": "Unbrick/1.0"} if "sourceforge.net/" in url else UA   # SourceForge gives anything calling itself a browser a web page, not the file
-    with urllib.request.urlopen(urllib.request.Request(url, headers=ua), timeout=180) as r:
-        return r.read(), r.geturl()
+    with urllib.request.urlopen(urllib.request.Request(url, headers=ua), timeout=60) as r:
+        size = int(r.headers.get("Content-Length") or 0); got = []; n = 0; at = time.time() + 10
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            got.append(chunk); n += len(chunk)
+            if time.time() > at: at = time.time() + 10; print(f"        {n >> 20}{f' of {size >> 20}' if size else ''} MB...", flush=True)
+        if n < size: raise urllib.error.URLError("cut off")
+        return b"".join(got), r.geturl()
 
 
 def check(t, data):
@@ -122,10 +135,11 @@ def check(t, data):
 
 def fetch_one(t, to):
     st = on_stick(to, t)
-    if st in ("on stick", "built in"): print(f"  have  {t['name']}"); return "ok"
-    if st == "apt": print(f"  apt   {t['name']}: sudo apt install {t['apt']}"); return "manual"
+    if st in ("on stick", "built in"): print(f"  {t['name']} is already {'on every Mac' if st == 'built in' else 'on the stick'}."); return "ok"
+    if st == "apt": print(f"  {t['name']} comes with your Linux's own software. In a terminal: sudo apt install {t['apt']}"); return "manual"
     if t.get("manual") or not (t.get("url") or t.get("github")):
-        print(f"  page  {t['name']}: download it yourself from {t.get('page')}"); return "manual"
+        print(f"  {t['name']} can only be had from its maker's website: {t.get('page')}"); return "manual"
+    print(f"  Getting {t['name']} from {'github.com' if t.get('github') else urllib.parse.urlparse(t['url']).netloc}...", flush=True)
     try:
         url = t.get("url")
         if t.get("github"):
@@ -154,12 +168,15 @@ def fetch_one(t, to):
         shutil.rmtree(final_d, ignore_errors=True); os.replace(d, final_d); d = final_d   # it held no files, or on_stick would have said so
         with open(os.path.join(to, "fetched.txt"), "a") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}  {t['id']}  {src}  sha256={hashlib.sha256(data).hexdigest()}\n")
-        print(f"  got   {t['name']}  ({len(data) // 1024} KB) -> {d}"); return "ok"
+        print(f"  {t['name']} is on the stick now ({max(1, len(data) >> 20)} MB), in {d}."); return "ok"
     except Exception as e:
         shutil.rmtree(os.path.join(to, "." + t["id"] + ".part"), ignore_errors=True)
         full = getattr(e, "errno", None) == errno.ENOSPC
-        why = "the stick is full" if full else "couldn't reach the website (check the internet connection)" if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) else e
-        print(f"  FAIL  {t['name']}: {why}"); return "bad"
+        http = isinstance(e, urllib.error.HTTPError)
+        why = ("the stick is full" if full else f"its website answered with an error ({e.code}). Try again later" if http
+               else "couldn't reach the website. Check the internet connection and try again" if isinstance(e, (urllib.error.URLError, OSError)) and not isinstance(e, (PermissionError, FileNotFoundError))
+               else "its maker has moved the download" if isinstance(e, StopIteration) else e if isinstance(e, ValueError) else "it couldn't be unpacked or saved on the stick")
+        print(f"  Couldn't get {t['name']}: {why}." + (f" You can also get it from {t['page']}" if t.get("page") else "")); return "bad"
 
 
 def find_run(t, to):
@@ -181,11 +198,11 @@ def cmd_run(t, to):
         if shutil.which(cmd) and this_os() == "linux":
             print(f"Starting {cmd} (repair tools mostly need sudo: run 'sudo {cmd}' in a terminal if it says permission denied)")
             subprocess.Popen([cmd]); return 0
-        print(f"{t['name']} is not installed here. In a Linux terminal:\n  sudo apt install {t['apt']}\n  {t['how'][1] if len(t['how']) > 1 else cmd}")
+        print(f"{t['name']} isn't on this computer." + (f" In a Linux terminal:\n  sudo apt install {t['apt']}" if t.get("apt") else f" Get it from its maker's website: {t.get('page')}"))
         return 1
     p = find_run(t, to)
     if not p:
-        print(f"{t['name']} is not on the stick yet. Run: thirdparty.py fetch {t['id']}" + (f"\n(or get it from {t['page']})" if t.get("page") else ""))
+        print(f"{t['name']} isn't on the stick yet. " + (f"Get it from its maker's website: {t['page']}" if t.get("manual") and t.get("page") else f"Press Fetch first (in a terminal: thirdparty.py fetch {t['id']})."))
         return 1
     me = this_os()
     if me != t["os"]:
@@ -211,7 +228,7 @@ def main(a):
     if not query: print(f"Say which tool, e.g. thirdparty.py {cmd} etrecheck"); return 2
     if cmd == "fetch" and query == "all":
         os.makedirs(to, exist_ok=True); r = [fetch_one(t, to) for t in tools]
-        print(f"\n{r.count('ok')} ready, {r.count('bad')} failed, {r.count('manual')} to get by hand, in {to}")
+        print(f"\n{r.count('ok')} tools are on the stick, {r.count('bad')} couldn't be downloaded, {r.count('manual')} are only on their maker's website.")
         return 1 if "bad" in r else 0
     hits = find(query, tools)
     if not hits: print(f"No tool matches '{query}'. Try 'list' to see them all."); return 1

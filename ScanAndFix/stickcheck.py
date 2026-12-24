@@ -11,6 +11,8 @@ wherever the files are. To START a computer from it, three things must be true:
   2. EFI/BOOT/BOOTX64.EFI is at the top of the stick, not inside the Unbrick-USB folder.
   3. unbrick/ (the rescue system) is at the top too: EFI/debian/grub.cfg looks for /unbrick/unbrick-stick.txt and nowhere
      else. The rescue system then needs ScanAndFix/ at the top, or in "System files" (the beginner layout).
+The full edition (build.sh) is different: its start menu (Ventoy) is on a small hidden partition of its own, so the big
+one may be exFAT and needs no EFI folder.
 
 Exit codes: 0 ready to start a PC, 1 works only inside a running computer (the reason is printed), 2 couldn't check.
 Only the Python 3 standard library.
@@ -171,6 +173,27 @@ def find_efi(root, stick):
     return ("folder", inner) if inner else ("", "")
 
 
+def ventoy(root, stick):
+    """The full edition's start menu. -> None: this isn't a full edition. "yes": its hidden start-up partition is on the
+    same drive. "no": it isn't. "unknown": this computer can't tell."""
+    if not find(root, "ventoy", "ventoy.json"): return None
+    try:
+        if not any(n.lower().endswith(".iso") for d in {root, stick, find(root, "System files") or root} for n in os.listdir(d)): return None
+    except OSError: return None
+    try:
+        if OS == "Darwin":
+            disk = plistlib.loads(_run(["diskutil", "info", "-plist", root])).get("ParentWholeDisk")
+            parts = plistlib.loads(_run(["diskutil", "list", "-plist", "/dev/" + disk]))["AllDisksAndPartitions"][0]["Partitions"]
+            return "yes" if any(x.get("VolumeName") == "VTOYEFI" for x in parts) else "no"
+        if OS == "Linux":
+            with open("/proc/self/mounts") as f:
+                dev = next(p[0] for p in map(str.split, f) if len(p) > 2 and p[1].replace("\\040", " ") == root)
+            disk = lambda d: os.path.dirname(os.path.realpath(os.path.join("/sys/class/block", os.path.basename(os.path.realpath(d)))))
+            if os.path.isdir("/dev/disk/by-label"): return "yes" if os.path.exists("/dev/disk/by-label/VTOYEFI") and disk("/dev/disk/by-label/VTOYEFI") == disk(dev) else "no"
+    except Exception: pass
+    return "unknown"
+
+
 def check(stick):
     root = drive_root(stick)
     fs = fs_type(root)
@@ -183,6 +206,10 @@ def check(stick):
         res.update(ready=False, fixable=False, own_disk=True,
                    reasons=["these files are on this computer's own disk, not on a USB stick"])
         return res
+    full = ventoy(root, stick)
+    if full:
+        if full == "no": reasons = ["it was made with the full start menu, but the hidden start-up part of it isn't on the drive"]
+        res.update(full_edition=full, ready=full == "yes", fixable=False, reasons=reasons); return res
     if fs in ("exfat", "ntfs", "apfs", "hfs", "ext"):
         reasons.append(f"the stick is {FS_WORDS[fs]}, and a computer can only start from a FAT32 stick")
     want = boot_fingerprint(stick)
@@ -227,6 +254,9 @@ def explain(res):
     if res["ready"]:
         say("  Ready: a computer that won't start can start from this stick.")
         return 0
+    if res.get("full_edition") == "unknown":
+        say("  Probably ready: this is the full stick with its own start menu. This computer can't see the hidden start-up part, so that couldn't be confirmed.")
+        return 2
     if not res["reasons"]:
         say("  Probably ready, but the stick's format couldn't be read, so this couldn't be confirmed.")
         return 2
@@ -234,6 +264,7 @@ def explain(res):
     for r in res["reasons"]: say(f"    - {r}.")
     if res.get("own_disk"):
         say("  Fix it: copy Unbrick onto a USB stick (Guide/Phone.md shows how, even from a phone)."); return 1
+    if res.get("full_edition"): say("  Fix it: copy your own files off the stick, then make it again with Unbrick's stick builder."); return 1
     if res.get("foreign_efi") or res.get("extra_efi"):
         say("  Fix it: on the stick, delete every EFI folder at the top, then copy Unbrick's files across again.")
         say("  (Or erase the stick as FAT32 first, so only Unbrick is on it.)")

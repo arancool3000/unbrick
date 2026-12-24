@@ -318,8 +318,8 @@ def rebuild(d):
     info = _trailer_info(d, found)
     encrypted = b"Encrypt" in info
     if encrypted and facts["objstm_failed"]:
-        raise Plain("this PDF is password-protected and stored in a way that needs qpdf to rebuild it "
-                    "(qpdf is on the full stick under Tools/)")
+        raise Plain("this PDF is password-protected and stored in a way that only the free program qpdf "
+                    "can rebuild")
     # streams: real lengths, and the readable start of cut-off compressed streams
     facts["damaged_streams"] = 0
     for o in objs.values():

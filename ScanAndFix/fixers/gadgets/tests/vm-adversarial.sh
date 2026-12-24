@@ -133,7 +133,7 @@ cp "$MEDIA/cut.mp4" /mnt/a1/DCIM/100GOPRO/GX010002.MP4; cp "$MEDIA/good.mp4" /mn
 dirty "$T/twice.img"; mount -o noatime "$L" /mnt/a1
 MODE=auto G camera --device "$L" > "$T/o1" 2>&1; MODE=auto G camera --device "$L" > "$T/o2" 2>&1
 expect "first run repairs and copies" "FIXED copied 1 damaged" "$T/o1"; refuse "second run: nothing repaired or copied" "FIXED" "$T/o2"
-expect "second run still hands the copy on" "HANDOFF: brokenfiles" "$T/o2"; expect "second run says it was already copied" "already copied off" "$T/o2"
+expect "second run still says where the copies are" "the copies are in " "$T/o2"; expect "second run says it was already copied" "already copied off" "$T/o2"
 [ "$(find "$HOME/Unbrick-Recovered" -name 'GX010002.MP4' | wc -l)" = 1 ] && ok "only one copy of the damaged video" || bad "video copied twice"
 umount /mnt/a1; losetup -d "$L"
 L=$(img deck2 64M); mkfs.ext4 -q -L SteamDeck "$L"; mount "$L" /mnt/a1; mkdir -p /mnt/a1/steamapps; head -c 900000 /dev/urandom > /mnt/a1/steamapps/g.pak; umount /mnt/a1

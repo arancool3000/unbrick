@@ -9,88 +9,80 @@ Undo: the old volume is printed before any change; set it back in Sound settings
 import re
 from doctorkit import *
 
-UNCHECKED = []
-def unchecked(s): UNCHECKED.append(s); say(f"  Couldn't check: {s}")   # never counts as "all good"
-def finish():
-    if UNCHECKED and not PROBLEMS: say(""); say("Summary: some checks couldn't run, so this isn't an all-clear.")
-    else: summary()
-
-def default_dev(sp, kind):
-    cur = None
-    for line in sp.splitlines():
-        m = re.match(r"^ {8}(\S.*):$", line)
-        if m: cur = m.group(1)
-        elif f"Default {kind} Device: Yes" in line and cur: return cur
-    return None
+MUTED, SILENT, MIC0, STOPPED = "the sound is muted", "the volume is at zero", "the microphone level is at zero", "the part of the system that plays sound has stopped"
 
 def mac():
-    say("[1/3] Sound output")
-    how("we ask macOS for the default output device (system_profiler) and the volume (osascript).")
-    sp = run(["system_profiler", "SPAudioDataType"], 40)
-    if not sp.strip(): unchecked("macOS didn't list its sound devices")
-    out, inp = default_dev(sp, "Output"), default_dev(sp, "Input")
+    say("[1/3] Where the sound goes")
+    how("we ask macOS which speakers and microphone it uses, and how loud they are.")
+    page = mac_page("SPAudioDataType")
+    if page is None: unchecked("macOS didn't list its sound devices")
+    devs = [d for g in page or [] for d in g.get("_items") or []]
+    out, inp = (next((d.get("_name") for d in devs if d.get(f"coreaudio_default_audio_{k}_device") == "spaudio_yes"), None) for k in ("output", "input"))
     say(f"  Sound goes to: {out or 'unknown'}")
     if out and re.search(r"display|hdmi|monitor|tv\b", out, re.I):
-        problem(f"sound goes to {out} (a screen or TV), not the speakers", "pick the speakers in System Settings > Sound > Output, or turn up the screen's own volume.")
+        problem(f"sound goes to {out} (a screen or TV), not the speakers", "if you hear nothing, pick the speakers in System Settings > Sound > Output, or turn up the screen's own volume.")
     v = run(["osascript", "-e", "get volume settings"])
     vol = re.search(r"output volume:(\d+)", v); muted = "output muted:true" in v
     iv = re.search(r"input volume:(\d+)", v)
-    say(f"  Volume: {vol.group(1) if vol else '?'} / 100, muted: {'yes' if muted else 'no'}")
-    if muted: problem("the sound is muted", "press the mute key, or Fix unmutes it.")
-    if vol and vol.group(1) == "0": problem("the volume is at zero", "turn it up, or Fix sets it to 50.")
+    if vol: say(f"  Volume: {vol.group(1)} out of 100" + (", muted" if muted else ""))
+    elif v.strip(): say("  This output has no volume setting on the Mac: use the buttons on the screen or speaker itself.")
+    else: unchecked("macOS didn't say how loud the sound is")
+    if muted: problem(MUTED, "press the mute key, or press Fix.")
+    if vol and vol.group(1) == "0": problem(SILENT, "turn it up, or press Fix to set it to half.")
     say("[2/3] Microphone")
-    say(f"  Microphone in use: {inp or 'none found'}; input level: {iv.group(1) if iv else '?'} / 100")
-    if not inp and sp.strip(): problem("no microphone found", "plug one in, or check System Settings > Sound > Input.")
-    if iv and iv.group(1) == "0": problem("the microphone level is zero", "raise Input volume in System Settings > Sound, or Fix sets it to 75.")
-    say("  Tip: if only one app cannot hear you, allow it in System Settings > Privacy & Security > Microphone.")
-    say("[3/3] Sound service (coreaudiod)")
-    if run(["pgrep", "coreaudiod"]).strip(): ok("coreaudiod is running")
-    else: problem("the sound service coreaudiod is not running", "Fix restarts it.")
+    say(f"  Microphone in use: {inp or 'none found'}" + (f", level {iv.group(1)} out of 100" if inp and iv else ""))
+    if not inp and page is not None:
+        if "InternalBattery" in run(["pmset", "-g", "batt"]): problem("no microphone found", "pick one in System Settings > Sound > Input. If the list is empty, restart the Mac.")
+        else: say("  A Mac mini, Studio or Pro has no microphone of its own: plug one in.")
+    if inp and iv and iv.group(1) == "0": problem(MIC0, "raise Input volume in System Settings > Sound, or press Fix.")
+    say("  If only one app can't hear you: System Settings > Privacy & Security > Microphone, and switch that app on.")
+    say("[3/3] Sound service")
+    if run(["pgrep", "coreaudiod"]).strip(): ok("the sound service is running")
+    else: problem(STOPPED, "press Fix to restart it.")
     if wants_fix():
-        say(""); say("Fixing (you pressed Fix):")
-        say(f"  Undo note: volume was {vol.group(1) if vol else '?'}, muted={muted}, mic level {iv.group(1) if iv else '?'}.")
-        def setvol(cmd, now, msg):   # FIXED only if macOS says it took
+        say(""); say("Fixing:")
+        say(f"  Before: volume {vol.group(1) if vol else 'unknown'}, {'muted' if muted else 'not muted'}, microphone level {iv.group(1) if iv else 'unknown'}.")
+        def setvol(cmd, now, msg, cures):   # FIXED only if macOS says it took
             run(["osascript", "-e", cmd])
-            if re.search(now, run(["osascript", "-e", "get volume settings"])): fixed(msg)
-            else: say(f"  macOS didn't do that: {msg}. Use System Settings > Sound.")
-        if muted: setvol("set volume output muted false", r"output muted:false", "unmuted the sound")
-        if vol and vol.group(1) == "0": setvol("set volume output volume 50", r"output volume:[1-9]", "volume set to 50")
-        if iv and iv.group(1) == "0": setvol("set volume input volume 75", r"input volume:[1-9]", "microphone level set to 75")
-        if sudo_ok(["killall", "coreaudiod"]): fixed("restarted coreaudiod (macOS starts it again by itself)")
-        else: say("  Restarting coreaudiod needs an administrator: run  sudo killall coreaudiod  in Terminal.")
+            if re.search(now, run(["osascript", "-e", "get volume settings"])): fixed(msg, cures)
+            else: say("  macOS didn't change it: use System Settings > Sound.")
+        if muted: setvol("set volume output muted false", r"output muted:false", "unmuted the sound", MUTED)
+        if vol and vol.group(1) == "0": setvol("set volume output volume 50", r"output volume:[1-9]", "volume set to 50", SILENT)
+        if inp and iv and iv.group(1) == "0": setvol("set volume input volume 75", r"input volume:[1-9]", "microphone level set to 75", MIC0)
+        if restart("coreaudiod"): fixed("restarted the sound service", STOPPED)
+        else: say("  Unbrick couldn't restart the sound service here. Restarting the Mac does the same.")
 
 def win():
     say("[1/3] Sound devices")
-    how("we ask Windows for sound devices and whether the Windows Audio services are running.")
+    how("we ask Windows for its sound devices, and whether its sound service is running.")
     devs = ps_json("Get-CimInstance Win32_SoundDevice | Select-Object Name,Status")
     svcs = ps_json("Get-Service Audiosrv,AudioEndpointBuilder | Select-Object Name,Status")
-    if not svcs: unchecked("Windows didn't answer about its sound services")
-    if not devs and svcs: problem("no sound device found", "install the sound driver (Missing drivers tool).")
+    if not svcs: unchecked("Windows didn't answer about its sound service")
+    if not devs and svcs: problem("no sound device found", "install the sound driver with Missing drivers.")
     for d in devs:
-        say(f"  {d.get('Name')}: {d.get('Status')}")
-        if d.get("Status") not in ("OK", None): problem(f"{d.get('Name')} reports {d.get('Status')}", "reinstall its driver in Device Manager.")
-    say("[2/3] Volume, mute, microphone: open Settings > System > Sound (start ms-settings:sound); check Output, Input and")
-    say("  Settings > Privacy > Microphone. Windows does not let scripts read the mute switch safely.")
-    say("[3/3] Sound services")
-    bad = []
-    for s in svcs:
-        st = str(s.get("Status")); say(f"  {s.get('Name')}: {st}")
-        if st not in ("4", "Running"): bad.append(s.get("Name"))
-    if bad: problem("the Windows Audio service is not running", "Fix restarts it.")
+        good = d.get("Status") in ("OK", None); say(f"  {d.get('Name')}: {'ready' if good else 'not working'}")
+        if not good: problem(f"{d.get('Name')} isn't working", "install its driver again with Missing drivers or Windows Update.")
+    say("[2/3] Volume and microphone")
+    say("  Windows doesn't tell Unbrick the volume. Click the speaker icon by the clock: is it muted, and are the right speakers picked?")
+    say("  Microphone not heard: Settings > Privacy & security > Microphone, and switch it on for the app.")
+    say("[3/3] Sound service")
+    if svcs and any(str(s.get("Status")) not in ("4", "Running") for s in svcs): problem(STOPPED, "press Fix to restart it.")
+    elif svcs: ok("the sound service is running")
     if wants_fix():
-        say(""); say("Fixing (you pressed Fix):")
-        if "DONE" in ps("$ErrorActionPreference='Stop'; Restart-Service AudioEndpointBuilder -Force; Start-Service Audiosrv; if((Get-Service Audiosrv).Status -eq 'Running'){'DONE'}"): fixed("restarted Windows Audio (nothing to undo; same as a reboot for sound)")
+        say(""); say("Fixing:")
+        if "DONE" in ps("$ErrorActionPreference='Stop'; Restart-Service AudioEndpointBuilder -Force; Start-Service Audiosrv; if((Get-Service Audiosrv).Status -eq 'Running'){'DONE'}"): fixed("restarted the sound service", STOPPED)
         else: say("  Windows didn't let Unbrick restart the sound service. Restart the computer, or open Unbrick as administrator.")
 
 def lin():
-    say("[1/1] Sound (PulseAudio/PipeWire)")
-    P = ["env", "LC_ALL=C", "pactl"]; o = run(P + ["get-sink-mute", "@DEFAULT_SINK@"])   # in English, whatever the system language
-    if o.strip(): say(f"  {o.strip()}")
-    else: unchecked("the sound system didn't answer. Run this as yourself, not as root, while signed in to the desktop")
-    if "yes" in o: problem("the sound is muted", "Fix unmutes it.")
+    say("[1/1] Sound")
+    P = ["env", "LC_ALL=C", "pactl"]; o = run(P + ["get-sink-mute", "@DEFAULT_SINK@"]); v = re.search(r"(\d+)%", run(P + ["get-sink-volume", "@DEFAULT_SINK@"]))   # in English, whatever the system language
+    if not o.strip(): unchecked("the sound system didn't answer (sign in to the desktop first)"); return
+    say(f"  {'Muted' if 'yes' in o else 'Not muted'}" + (f", volume {v.group(1)}%" if v else ""))
+    if "yes" in o: problem(MUTED, "press the mute key, or press Fix.")
+    if v and v.group(1) == "0": problem(SILENT, "turn it up with the volume keys, or in Settings > Sound.")
     if wants_fix() and "yes" in o:
         run(P + ["set-sink-mute", "@DEFAULT_SINK@", "0"])
-        if "no" in run(P + ["get-sink-mute", "@DEFAULT_SINK@"]): fixed("unmuted")
+        if "no" in run(P + ["get-sink-mute", "@DEFAULT_SINK@"]): fixed("unmuted the sound", MUTED)
         else: say("  The sound system didn't unmute. Try the mute key.")
 
 if __name__ == "__main__":

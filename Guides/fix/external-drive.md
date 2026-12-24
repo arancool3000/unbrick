@@ -9,14 +9,15 @@ tool: diskhealth, deeprecover, disksurgeon
 - Asks to format or initialise
 
 ## Quick checks
-- Try another cable and port, plug in directly (no hub).
+- Asked to format or initialise it? Say no: get the files off first.
+- Try another cable and port, plugged straight in (no hub).
 - Does it spin up or light up?
 
 ## Fixes (safest first)
-1. Windows: right-click Start > Disk Management. If listed without a letter, right-click > Change Drive Letter and Paths.
-2. Mac: Finder > Settings > General > tick External disks; Disk Utility > View > Show All Devices, then Mount.
-3. Do NOT format when asked; recover the files first.
-4. Run First Aid (Mac) or chkdsk (Windows) only once the files are safe elsewhere.
+1. Windows: right-click Start > Disk Management. If it's listed without a letter, right-click it > Change Drive Letter and Paths.
+2. Mac: Finder > Settings > General > tick External disks. Or Disk Utility > View > Show All Devices, then Mount.
+3. Listed but won't open: get the files off with Deep Recovery.
+4. Run First Aid (Mac) or chkdsk (Windows) only once the files are safe somewhere else.
 
 ## Unbrick tool
 - More tools > Disk health
@@ -25,4 +26,3 @@ tool: diskhealth, deeprecover, disksurgeon
 
 ## When to stop and get a pro
 - Clicking, beeping or not spinning: If the files matter and nothing is backed up, stop here and get a professional before trying anything that writes to the disk.
-- Always back up important files before bigger fixes.

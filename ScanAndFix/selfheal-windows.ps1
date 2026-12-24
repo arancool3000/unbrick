@@ -13,23 +13,25 @@ function Note($t) { New-Item -ItemType Directory -Force $Dir | Out-Null; Add-Con
 function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 function RunCheck {
-  Say 'Checking Windows system files (SFC, look-only)...'
+  Say 'Checking Windows system files (look-only, 5 to 15 minutes)...'
   $v = & sfc.exe /verifyonly 2>&1 | Out-String
   $v = $v -replace "`0", ''
   if ($v -match 'did not find any integrity violations') { Say 'All system files are intact.'; Note 'ok'; return 0 }
   if ($v -notmatch 'found integrity violations') {   # busy, waiting for a restart, or not in English: no proof of damage, so no repair
     Say "Windows gave no clear answer about its system files (it may be waiting for a restart, or isn't in English). Nothing was changed."; Note 'no clear answer'; return 1 }
-  Say 'Damaged system files found. Repairing the repair store first (DISM), then the files (SFC)...'
+  Say 'Damaged system files found. Repairing them (20 to 40 minutes)...'
   Note 'damage found: repairing'
   & DISM.exe /Online /Cleanup-Image /RestoreHealth | Out-Null
   $r = & sfc.exe /scannow 2>&1 | Out-String; $r = $r -replace "`0", ''
   if ($r -match 'successfully repaired|did not find any integrity violations') {
     Say "$(Get-Date -Format HH:mm:ss) FIXED Windows repaired its damaged system files (details: C:\Windows\Logs\CBS\CBS.log)."; Note 'repaired'; return 0 }
-  Say 'WARNING: some system files could not be repaired from here. Run Unbrick > Repair, or Windows Recover from the stick.'
+  Say 'WARNING: some system files could not be repaired from here. Restart the PC and run Repair in Unbrick.'
   Note 'NOT fully repaired'; return 1
 }
 
 function Install {
+  if ([Globalization.CultureInfo]::InstalledUICulture.TwoLetterISOLanguageName -ne 'en') {   # SFC only answers in Windows' own language
+    Say "WARNING: self-repair can only read the answers of an English Windows for now, so it was not switched on here. Run Repair now and then instead."; exit 1 }
   New-Item -ItemType Directory -Force $Dir | Out-Null
   # what runs as SYSTEM may only be changed by SYSTEM and administrators (IDs, not names: they work in every language)
   icacls $Dir /setowner '*S-1-5-32-544' /T /C 2>&1 | Out-Null

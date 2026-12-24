@@ -111,15 +111,10 @@ def scrub(text, *secrets):
 def _log(msg, *secrets):
     """Raw tool messages go to the details log, never to the screen (and never with a key in them)."""
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + "encryption: " + scrub(msg, *secrets).replace("\n", " | ")[:600] + "\n"
-    try:
-        if not sys.stderr.isatty():
-            sys.stderr.write(line); return
-    except (OSError, ValueError):
-        pass
-    try:
+    try:                                         # (not to stderr either: the app shows a tool's stderr on its page)
         d = os.path.join(STICK, "Reports", "details"); os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "encryption.log"), "a") as f: f.write(line)
-    except OSError:
+        with open(os.path.join(d, "encryption.log"), "a", encoding="utf-8", errors="replace") as f: f.write(line)
+    except (OSError, ValueError):
         pass
 
 
@@ -127,8 +122,9 @@ def _exec(cmd, data=None, timeout=120):
     """(rc, stdout bytes, stderr text). On a timeout the program is killed and, if it is stuck inside the system on a
     failing disk (where even a kill waits for the disk), left behind instead of waited for: the check never hangs."""
     try:
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}    # no console window flashing up behind the app
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     except FileNotFoundError:
         return 127, b"", "not installed"
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -313,7 +309,7 @@ def undo_note(what, how):
     d = backup_dir()
     if not d: return
     try:
-        with open(os.path.join(d, "undo-log.txt"), "a") as f:
+        with open(os.path.join(d, "undo-log.txt"), "a", encoding="utf-8", errors="replace") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M')}  {what}\n    to undo: {how}\n")
     except OSError:
         pass
@@ -395,6 +391,11 @@ def _unescape(name):
     return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), name)
 
 
+def _lsblk_dev(name, type_):
+    """The device path for one lsblk row: LVM, encryption and multipath live under /dev/mapper, the rest under /dev."""
+    return ("/dev/mapper/" if type_ in ("lvm", "crypt", "mpath", "dm") else "/dev/") + _unescape(name)
+
+
 def _kv(text):
     out = {}
     for line in text.splitlines():
@@ -469,14 +470,13 @@ def detect_linux(volume, run=run, read=read_raw):
 
 
 def linux_children(dev, run=run):
-    """The encrypted partitions on a whole disk (by what blkid's database says; no disk reads)."""
+    """The encrypted partitions (and LVM or RAID volumes) on a whole disk, by what blkid's database says; no disk reads."""
     rc, out, _ = run(["lsblk", "-n", "-r", "-o", "NAME,TYPE,FSTYPE", dev], timeout=15)
     kids = []
     for line in out.splitlines()[1:] if rc == 0 else []:
         p = line.split(" ") + ["", ""]
-        if p[1] == "part" and p[2].lower() in ("crypto_luks", "bitlocker"):
-            kids.append("/dev/" + _unescape(p[0]))
-    return kids
+        if p[2].lower() in ("crypto_luks", "bitlocker"): kids.append(_lsblk_dev(p[0], p[1]))
+    return list(dict.fromkeys(kids))
 
 
 def _linux_open_child(dev, run=run):
@@ -701,8 +701,10 @@ def _gate(volume, repair_kind, mode, key_stdin, json_mode, confirmed, run, read,
     if s == "none" and v["children"] and kind in ("boot", "firmware", "disk") and depth == 0:
         # a whole disk: a boot or layout change also concerns the encrypted partitions on it
         for child in v["children"]:
-            if detect(child, run, read, os_name)["scheme"] in ("none", "unknown"):
-                continue                         # only partitions known to be encrypted change the answer
+            known = detect(child, run, read, os_name)["scheme"]
+            if known == "none" or (known == "unknown" and os_name == "Darwin"):
+                continue                         # only encrypted partitions change the answer (Linux lists only those, so
+                                                 # one that can't be read is still encrypted: the gate below says no)
             g = _gate(child, kind, mode, key_stdin, json_mode, confirmed, run, read, os_name, talk, tries, depth + 1)
             notes.extend(g.notes)
             if g.verdict == SKIP:
@@ -817,33 +819,73 @@ def _windows_gate(volume, kind, mode, key_stdin, confirmed=False, run=run):
 
 # ---------------------------------------------------------------- status listing
 def status(volume=None, run=run, read=read_raw, os_name=None):
+    """One line per encrypted disk. Raises if the system won't list its disks: that is "couldn't check", never "none"."""
     os_name = os_name or OS
-    vols = []
+    vols, names, kinds = [], {}, {}
     if volume:
         vols = [volume]
     elif os_name == "Linux":
         rc, out, _ = run(["lsblk", "-n", "-r", "-o", "NAME,TYPE,FSTYPE"], timeout=30)
+        if rc != 0: raise OSError("lsblk failed")
         for l in out.splitlines():
             p = l.split(" ") + ["", ""]
-            if p[1] in ("part", "disk") and p[2].lower() in ("crypto_luks", "bitlocker"):
-                vols.append("/dev/" + _unescape(p[0]))
+            if p[2].lower() in ("crypto_luks", "bitlocker"):
+                d = _lsblk_dev(p[0], p[1])
+                vols.append(d); kinds[d] = "luks" if p[2].lower() == "crypto_luks" else "bitlocker"
     elif os_name == "Darwin":
         rc, out, _ = run(["diskutil", "apfs", "list", "-plist"], timeout=60)
-        try: pl = plistlib.loads(out.encode()) if rc == 0 else {}
-        except Exception: pl = {}
+        try: pl = plistlib.loads(out.encode()) if rc == 0 else None
+        except Exception: pl = None
+        if pl is None: raise OSError("diskutil failed")
         for c in pl.get("Containers", []):
+            by_role = {r: vv for vv in c.get("Volumes", []) for r in vv.get("Roles") or []}
             for vv in c.get("Volumes", []):
+                roles = set(vv.get("Roles") or [])
+                # one Mac disk is several volumes: list it once, by the name people see, without macOS's helper volumes
+                if roles & {"VM", "Preboot", "Recovery", "Update", "xART", "Hardware"} or ("System" in roles and "Data" in by_role): continue
                 if vv.get("FileVault") or vv.get("Locked"):
                     vols.append(vv.get("DeviceIdentifier", ""))
+                    names[vols[-1]] = (by_role.get("System", vv) if "Data" in roles else vv).get("Name") or ""
+        if not vols: vols = ["/"]                # an older Mac's FileVault (Core Storage) isn't in that list
     rows = []
-    for x in vols:
+    for x in dict.fromkeys(vols):
         v = detect(x, run, read, os_name)
         if v["scheme"] == "none": continue
+        if v["scheme"] == "unknown" and x in kinds:        # not allowed to read the disk itself, but the system knows this much
+            v = vol(kinds[x], x, locked=_linux_open_child(x, run)[0])
+        where = v["device"] or x
+        if names.get(x): where = f"{names[x]} ({where})"
+        if v["scheme"] == "unknown":
+            rows.append(f"{where}: couldn't be checked"); continue
         state = {True: "locked", False: "unlocked", None: "can't tell"}[v["locked"]]
-        rows.append(f"{v['device'] or x}: {NAMES.get(v['scheme'], v['scheme'])}, {state}"
+        rows.append(f"{where}: {NAMES.get(v['scheme'], v['scheme'])}, {state}"
                     + (", has a recovery key" if v.get("recovery_key") else "")
                     + (", unlocks with the security chip (TPM)" if v.get("tpm") else ""))
     return rows
+
+
+COULD_NOT_CHECK = "Couldn't check the disks for encryption this time. Run it again as administrator."
+
+
+def summary(rows):
+    """The last line: what was found and the one thing to do next."""
+    if rows is None: return COULD_NOT_CHECK
+    if not rows: return "No encrypted disks found."
+    n = len(rows); disks = "disk" if n == 1 else "disks"
+    if any(r.endswith("couldn't be checked") for r in rows):
+        return "Not every disk could be checked. Run it again as administrator."
+    if any(", locked" in r for r in rows):
+        return "A locked disk is not a fault: the files are safe. Unlock it with its own password or recovery key before repairing it."
+    if any("can't tell" in r for r in rows):
+        return "Unbrick leaves a disk it can't recognise alone. If it's VeraCrypt, open it in VeraCrypt."
+    return (f"{n} encrypted {disks}, unlocked and working as normal. "
+            "Make sure the recovery key or password is also written down, away from this computer.")
+
+
+def windows_status(run=run):
+    """encryption.ps1 knows BitLocker from the inside and already ends with its own summary."""
+    rc, out, _ = run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "encryption.ps1"), "-Status"], timeout=180)
+    return [l.rstrip() for l in out.splitlines() if l.strip()] if rc == 0 and out.strip() else [COULD_NOT_CHECK]
 
 
 def main(argv):
@@ -856,6 +898,10 @@ def main(argv):
         elif x.startswith("--"): flags.append(x)
         else: a.append(x)
     json_mode = "--json" in flags
+    if OS == "Windows" and a[:1] == ["status"]:
+        print("Looking for encrypted disks...", flush=True)
+        for l in windows_status(): print(l)
+        return 0
     if OS == "Windows" and a and a[0] != "gate":
         print("On Windows use encryption.ps1."); return 1
     if a[:1] == ["gate"] and len(a) >= 3:
@@ -872,12 +918,12 @@ def main(argv):
             print(r.reason if r.verdict == SKIP else r.device)
         return EXIT[r.verdict]
     if a[:1] == ["status"]:
+        print("Looking for encrypted disks...", flush=True)
         try: rows = status(a[1] if len(a) > 1 else None)
         except Exception as e:
             _log(f"status: {type(e).__name__}: {e}"); rows = None
-        if rows is None: print("Couldn't check the disks for encryption this time.")
-        elif not rows: print("No encrypted disks found." if len(a) == 1 else f"{a[1]}: not encrypted.")
         for r in rows or []: print(r)
+        print(f"{a[1]}: not encrypted." if rows == [] and len(a) > 1 else summary(rows))
         return 0
     if a[:1] == ["lock"] and len(a) == 2:
         ok = lock(a[1])

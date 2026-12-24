@@ -39,6 +39,7 @@ def _find_stick():
     return os.path.dirname(os.path.dirname(HERE))
 STICK = _find_stick()
 SCANFIX = os.path.join(STICK, "ScanAndFix")
+ME = f'{"python" if OS == "windows" else "python3"} "{os.path.abspath(__file__)}"'     # typed as it is, this works from any folder
 
 
 class Stop(Exception):
@@ -1394,11 +1395,12 @@ def clean_step(reader, ctx):
         say("  Some names show up with '?' because this computer opened the e-reader without UTF-8 names. Those files")
         say("  were left in place. Unplug it and plug it back in (desktops open it the right way), or on Linux open it")
         say("  with:  sudo mount -o utf8 <its partition> <folder>   and run this again.")
+    ctx["moved"], ctx["left"] = moved, asked_no
     say(f"  {moved} troublemaker{'s' if moved != 1 else ''} moved to quarantine"
         + (f", {asked_no} left in place" if asked_no else "") + ".")
     if moved:
         say(f"  Everything moved is in {q.dir if not q.dir.startswith(STICK) else os.path.relpath(q.dir, STICK)}")
-        say(f"  To put it all back:  python3 {os.path.relpath(os.path.abspath(__file__), STICK)} undo {q.session}")
+        say(f"  To put it all back:  {ME} undo {q.session}")
     fr = free_space(reader.root)
     if fr is not None and fr < 150 * MB:
         found(f"the e-reader is nearly full ({hsize(fr)} free). E-readers need room to index books; "
@@ -1532,7 +1534,7 @@ def addons_step(reader, ctx):
     warn(f"{len(sus)} add-on piece(s) changed since the e-reader was last known to work")
     ctx["addon_suspects"] = [u for u, _ in sus]
     say("  If the e-reader crashes or restarts by itself, find which one with (half at a time, each step undoable):")
-    say(f"    python3 {os.path.relpath(os.path.abspath(__file__), STICK)} bisect start")
+    say(f"    {ME} bisect start")
     return True
 
 
@@ -1575,7 +1577,7 @@ def bisect_cmd(reader, sub, all_addons=False):
     # search goes on among the ones before it, until the e-reader works with only the culprits set aside.
     sp = bisect_state_path(reader)
     st = jload(sp, None)
-    me = f"python3 {os.path.relpath(os.path.abspath(__file__), STICK)}"
+    me = f"{ME}"
     if st is not None and not all(k in st for k in ("session", "pending", "culprits", "lo", "hi", "test", "aside")):
         if sub != "stop": raise Stop(f"The search was started by an older version of this tool. Stop it with:  {me} bisect stop")
 
@@ -1748,12 +1750,18 @@ def firmware_step(reader, ctx):
     if ver: say(f"  Software version on the {reader.name}: {ver}" + (f" ({model})" if model else ""))
     else: say(f"  The {reader.name} doesn't write its software version on its drive.")
     if reader.kind == "kindle":
-        say("  To see the exact model and version on the Kindle: Settings > Device Options > Device Info.")
         ups = update_files(reader)
         for u in ups:
             m = re.match(r"(?i)^update_kindle_(.*?)_?(\d+\.\d+[\d.]*)?\.bin$", u)
             hint = clean(m.group(1).replace("_", " ")) if m and m.group(1) else ""
             say(f"  An update file is already at the top level of the drive" + (f" (for: {hint})" if hint else "") + ".")
+        if ctx.get("brief"):       # in the full run: the short version ('firmware' alone gives every step)
+            say("  Newer official software: find your model on Amazon's page below, and copy the .bin file it gives you to the top")
+            say("  of the Kindle's drive, next to the 'documents' folder. Then on the Kindle: Settings > Device Options > Advanced")
+            say("  Options > 'Update Your Kindle'." + (" An update can switch off add-ons that didn't come from Amazon." if addon_units(reader) else ""))
+            say(f"   {AMAZON_UPDATES}")
+            return True
+        say("  To see the exact model and version on the Kindle: Settings > Device Options > Device Info.")
         say("  To update it with Amazon's official software:")
         say(f"   1. Open Amazon's 'Kindle E-Reader Software Updates' page: {AMAZON_UPDATES}")
         say("      (or your country's Amazon site: Help > Kindle E-Reader Software Updates). Find your model, click")
@@ -1868,7 +1876,26 @@ def need_reader(opts):
     raise Stop("No e-reader found. Plug it in with a data cable (many cables only charge), unlock it and leave it on "
                "the home screen. If it's open as a folder Unbrick doesn't recognise, say where with --root <folder>.")
 
+NEXT = ""        # the one line everything ends with
+def next_step(reader, ctx):
+    """What was found and the single best thing to do now."""
+    me, name = ME, reader.name
+    left, moved, safe = ctx.get("left", 0), ctx.get("moved", 0), (ctx.get("rescue") or {}).get("manifest", {}).get("verified")
+    if ctx.get("fs_state") == "errors" and not ctx.get("repaired"):
+        if MODE == "scan": return f"the {name}'s drive has errors. Press Fix: it copies your books off first."
+        return (f"the {name}'s drive has errors" + (", and your books are safely copied" if safe else "") +
+                f". To repair it, in a Terminal:  {'' if OS == 'windows' else 'sudo '}{me} checkdrive --yes-repair")
+    if MODE == "scan" and left:
+        return (f"{left} thing{'s' if left != 1 else ''} on the {name} can make it crash or freeze. Press Fix: it copies your books off, "
+                "then moves them aside, and they can be put back.")
+    restart = "hold its power button for 40 seconds to restart it" if reader.kind == "kindle" else "restart it"
+    if moved: return f"eject the {name} and {restart}. If it behaves now, one of the things moved aside was the cause."
+    if ctx.get("addon_suspects"): return f"an add-on changed since the {name} last worked. To find which one, in a Terminal:  {me} bisect start"
+    unsure = " (its drive couldn't be checked for errors)" if ctx.get("fs_state") == "unknown" else ""
+    return f"nothing found on the {name}'s drive that would make it crash{unsure}. If it still misbehaves, eject it and {restart}."
+
 def cmd_detect(opts):
+    global NEXT
     readers, usb = find_readers()
     for v, k, prod in usb:
         say(f"  On USB: {KIND_NAME.get(k)}" + (f" ({prod})" if prod and prod.lower() not in KIND_NAME.get(k, '').lower() else ""))
@@ -1884,15 +1911,18 @@ def cmd_detect(opts):
             say("  use Amazon's 'Send to Kindle' app for Mac, or Android File Transfer / OpenMTP.")
         say("  If it's an older Kindle that used to open as a drive: run  kindle.py unreadable")
     if not usb and not readers: say("  No e-reader found.")
+    if readers: NEXT = "press Fix. It copies your books off first, then checks the drive and moves aside what makes it crash."
+    elif not usb: NEXT = "plug it in with a cable that carries data (many only charge), unlock it, leave it on the home screen and try again."
     return 0
 
 def cmd_all(opts):
+    global NEXT
     n = 7
     step(1, n, "Finding the e-reader")
     reader = need_reader(opts)
     say(f"  {reader.describe()}")
     if reader.kind not in ("kindle",): say(f"  It's not a Kindle, so the general e-reader steps are used.")
-    ctx = {}
+    ctx = {"brief": True}
     step(2, n, "Rescue first: copying books, notes and collections to the stick")
     if MODE == "scan":
         say("  (scan only: nothing is copied, and nothing on the e-reader is changed)")
@@ -1917,10 +1947,11 @@ def cmd_all(opts):
     say("")
     q = ctx.get("quarantine")
     if q and q.moved():
-        say(f"Everything moved can be put back with one command:  python3 {os.path.relpath(os.path.abspath(__file__), STICK)} undo {q.session}")
+        say(f"Everything moved can be put back with one command:  {ME} undo {q.session}")
     if addon_units(reader) and not jload(baseline_path(reader), None) and not ctx.get("addon_suspects") and MODE == "ask":
         if ask("Is the e-reader working normally right now? If so, Unbrick remembers its add-ons as known-good"):
             save_baseline(reader); fixed("known-good list of add-ons saved")
+    NEXT = next_step(reader, ctx)
     return 0
 
 def cmd_single(name, opts):
@@ -1997,7 +2028,7 @@ def cmd_undo(opts, session=None):
     others = [x for x in sessions() if outstanding(x[3]) and x[2] not in {t[2] for t in targets}]
     if others:
         say(f"  {len(others)} other quarantine session(s) still hold items: {', '.join(x[2] for x in others[-5:])}")
-        say(f"  Put those back too with:  python3 {os.path.relpath(os.path.abspath(__file__), STICK)} undo all")
+        say(f"  Put those back too with:  {ME} undo all")
     return rc
 
 def cmd_unreadable(opts):
@@ -2058,8 +2089,10 @@ def main(argv):
     except Stop as e:
         say(str(e)); return 1
     finally:
+        if NEXT: REPORT.append("Next step: " + NEXT)
         rep = save_report()
         if rep and cmd not in ("detect",): say(f"  Report saved: {rep}")
+        if NEXT: say("Next step: " + NEXT)
 
 def entry():
     try: sys.stdout.reconfigure(errors="replace")

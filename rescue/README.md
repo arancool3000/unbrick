@@ -66,17 +66,40 @@ Shim only runs programs signed by Debian (GRUB, kernel, MOK manager), so nothing
 screen. Kernel modules are Debian-signed too; with Secure Boot on the kernel is in "lockdown" mode, which the
 repair tools do not need to get around.
 
+## Intel Macs (the Option-key screen)
+
+Switch the Mac off, plug the stick straight into it, press power and hold **Option** at once until the disks appear.
+Unbrick shows as **EFI Boot** (often an orange icon), never under the stick's own name.
+
+| What the Mac looks for | The drag-and-drop stick (this one) | The full stick (`build.sh`, `build-mac.sh`) |
+|---|---|---|
+| A FAT or Mac-format partition. Macs can't start from exFAT or NTFS | One FAT32 partition | The big partition is exFAT, which the Mac skips. Only Ventoy's own small FAT partition can appear |
+| `EFI/BOOT/BOOTX64.EFI` at the top of it | Yes, if the files were copied to the top of the stick | Yes, Ventoy's own |
+| Partition style | Old-style (MBR), as sticks are sold; GPT works too | MBR; `GPT=1 ./build.sh` makes GPT |
+| Secure Boot | Macs before 2018 have none, so nothing to switch off. Macs with a T2 chip: see Limits | The same |
+
+So a 2013 to 2015 MacBook that doesn't show the stick usually has one of these: the stick is **exFAT** (most sticks of
+64 GB and more), the files are inside an `Unbrick-USB` folder, the `EFI` folder is missing or half copied, the stick is
+in a hub, or the Mac has a firmware password (it then asks for it first). `python3 ScanAndFix/stickcheck.py check` names
+the first three. If only the full stick is ignored or stops at a black screen, use the drag-and-drop stick for that Mac:
+Ventoy has an [open report](https://github.com/ventoy/Ventoy/issues/3787) of a 2012 MacBook Air and a 2015 MacBook Pro
+doing that, and the drag-and-drop stick doesn't use Ventoy.
+
+This layout starts in QEMU with firmware that has no Secure Boot. It has **not** been started on a real Mac yet.
+
 ## Limits
 
 - **UEFI only.** Very old PCs (before about 2012) or PCs set to "Legacy/CSM only" cannot start from a FAT32 stick
-  this way; use the full Ventoy stick (`build.sh`). Apple silicon Macs cannot start it at all; Intel Macs can
-  (hold Option), but Macs with a T2 chip need "Allow booting from external media" and Secure Boot set to
+  this way; use the full Ventoy stick (`build.sh`). Apple silicon Macs cannot start it at all. Intel Macs should
+  (see above), but Macs with a T2 chip need "Allow booting from external media" and Secure Boot set to
   "No Security" in Startup Security Utility (they do not trust Microsoft's third-party certificate).
 - **FAT32, not exFAT.** Sticks of 64 GB and more usually come as exFAT, which PC firmware cannot read. Use a
   stick of 32 GB or less (they come as FAT32), or format it as FAT32 first.
 - Files must be on the **top** of the stick: `EFI`, `unbrick` and `ScanAndFix` next to each other, not inside
   an `Unbrick-USB` folder.
 - Wi-Fi needs a supported chip: Intel, Realtek, Atheros/Qualcomm, Broadcom and MediaTek firmware is included.
+  The Broadcom chip in most 2013 to 2015 MacBooks (BCM4360) has no free driver, so use a cable or a phone's USB sharing there.
+- "Recover, and let me take the stick out" runs from memory: reports and recovered files are not kept on the stick.
   Wi-Fi details are not saved on the stick (they would be readable by anyone holding it).
 - x86-64 is tested. arm64 builds but is untested: most Arm Windows laptops need device-specific Linux support
   and ship with Microsoft's third-party certificate turned off.

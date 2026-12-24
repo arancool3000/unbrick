@@ -3,6 +3,7 @@
 keywords: smart board touch board interactive whiteboard interactive panel promethean activpanel activboard benq viewsonic clevertouch newline boxlight touch not working touch offset wrong place ghost touches pen not working no picture frozen panel android classroom
 os: Both
 tool: touchboard
+next: check that both cables are in, picture and USB touch, then turn the panel fully off for 30 seconds.
 
 ## Symptoms
 - The picture shows but touching the board does nothing
@@ -19,15 +20,15 @@ tool: touchboard
 - Wipe the screen edge and frame: dust, a magnet, a cup or a sticker on the frame causes ghost touches on infrared panels.
 
 ## Fixes (safest first)
-1. No touch: run Unbrick's Smart touch board doctor. If it says "picture connected but touch is not", the USB touch cable is missing, loose or too long (over 5 m needs an active USB extension). Try another USB port on the computer.
+1. No touch: run Smart touch board doctor. If it says the touch isn't connected, the USB touch cable is missing, loose or too long (over 5 m needs a powered USB extension). Try another USB port on the computer.
 2. Touch in the wrong place or on the wrong screen (Windows): Control Panel > Tablet PC Settings > Setup > Touch input, then touch the board when it turns white (press Enter on the other screens). Then "Calibrate". Undo: "Reset" on the same page.
-3. Touch in the wrong place (Mac or the maker's software): use the maker's "Orient" / "Calibrate" in SMART Settings, ActivManager (Promethean) or the panel's own settings menu. Mirroring the displays also stops the touch going to the laptop screen.
+3. Touch in the wrong place (Mac): use Orient or Calibrate in the maker's program (SMART Settings, or ActivManager for Promethean) or the panel's own menu. Mirroring the screens also stops the touch going to the laptop.
 4. Ghost touches: clean the frame, remove anything touching the edge, keep strong sunlight or spotlights off the frame, unplug other USB gadgets from the panel, and update the panel's firmware.
-5. Pens not working: SMART and older Promethean boards need the maker's driver (SMART Product Drivers, ActivDriver). Check the pen tray/pen batteries; on passive-pen panels the pen's thick and thin ends are recognised by size, so press flat.
+5. Pens not working: check the pen's batteries. SMART and older Promethean boards also need the maker's driver (SMART Product Drivers, ActivDriver).
 6. No picture: see the "Projector / No signal" guide: Source button, cable, adapter, resolution 1920 x 1080 at 60 Hz.
-7. Frozen built-in Android: hold the power button until it turns off (or use the back switch), wait 30 seconds. If one app keeps freezing, clear its cache: Settings > Apps > (app) > Storage > Clear cache. With adb set up, Unbrick's "Android" button can list apps, clear caches and restart it.
-8. Firmware: update only with the maker's own method: the panel's Settings > System/About > System update (over the network), or the maker's update file on a USB stick as their support page says. Never turn it off during an update.
-9. Factory reset (last resort, removes accounts and apps): usually in the panel's Settings > System > Reset / Restore factory settings. The exact menu differs per brand and model (SMART, Promethean, BenQ, ViewSonic, Clevertouch, Newline): see the maker's manual. Schools often lock this with an admin password from IT.
+7. Frozen panel: hold its power button until it turns off (or use the back switch), and wait 30 seconds. If one app keeps freezing: Settings > Apps > the app > Storage > Clear cache.
+8. Update it only the maker's way: the panel's Settings > System > System update, or the update file from the maker's support page. Never turn it off during an update.
+9. Last of all, a factory reset: it removes accounts and apps. Usually Settings > System > Reset; the maker's manual has the exact menu. Schools often lock it: ask IT.
 
 ## Unbrick tool
 - More tools > Smart touch board doctor. It hasn't been tried on a real board yet.

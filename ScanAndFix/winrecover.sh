@@ -2,7 +2,7 @@
 # Unbrick Windows Recover: repairs a Windows PC that won't start, from Unbrick's own rescue system (Linux).
 # Every change is backed up first to the stick (Undo/windows-recover/<time>/) and can be put back with "undo".
 #   bash winrecover.sh               menu
-#   bash winrecover.sh <action>      startup | updates | drivers | safemode-on | safemode-off | viruses | files | undo
+#   bash winrecover.sh <action>      startup | updates (looks and explains only) | drivers | safemode-on | safemode-off | viruses | files | undo
 # Refuses BitLocker-locked and hibernated (Fast Startup) Windows disks for changes. Plain English only.
 set -u
 STICK=${STICK:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -75,14 +75,18 @@ fix_startup() {
     local src="$W/Windows/Boot/EFI" dst="$E/EFI/Microsoft/Boot"
     [ -f "$src/bootmgfw.efi" ] || { say "Windows' own start-up files are missing from Windows\\Boot\\EFI. Use Windows' recovery screen to reinstall."; close_windows; return 1; }
     if [ -d "$E/EFI/Microsoft" ]; then backup "$E/EFI/Microsoft" || { close_windows; return 1; }; fi
-    if ! { mkdir -p "$dst" && cp -r "$src/." "$dst/" && sync && cmp -s "$src/bootmgfw.efi" "$dst/bootmgfw.efi"; }; then
+    # A PC that has moved to Microsoft's 2023 signature can refuse the older file in Boot\EFI (black screen, "Secure Boot violation").
+    # Windows keeps the newer one in Boot\EFI_EX; without that, the one that was on the start-up partition stays.
+    local mgr="$src/bootmgfw.efi" new=""
+    if grep -a -q -s 'Windows UEFI CA 2023' "$dst/bootmgfw.efi" "$E/EFI/Boot/bootx64.efi" || grep -a -q -s 'Windows Production PCA 2011' /sys/firmware/efi/efivars/dbx-*; then
+      if [ -f "$W/Windows/Boot/EFI_EX/bootmgfw_EX.efi" ]; then mgr="$W/Windows/Boot/EFI_EX/bootmgfw_EX.efi"; new=yes
+      elif [ -s "$dst/bootmgfw.efi" ]; then mgr="$UNDO/$STAMP/$(echo "$E/EFI/Microsoft" | sed 's#^/##; s#/#__#g')/Boot/bootmgfw.efi"; fi
+    fi
+    if ! { mkdir -p "$dst" && cp -r "$src/." "$dst/" && cp "$mgr" "$dst/bootmgfw.efi" &&
+           { [ -z "$new" ] || [ ! -f "${mgr%/*}/bootmgr_EX.efi" ] || cp "${mgr%/*}/bootmgr_EX.efi" "$dst/bootmgr.efi"; } && sync && cmp -s "$mgr" "$dst/bootmgfw.efi"; }; then
       say "The start-up files could not be copied (is the start-up partition full?). Putting the old ones back."
       close_windows; [ -f "$UNDO/$STAMP/files.txt" ] && undo; return 1; fi
-    if [ -f "$dst/BCD" ] && [ "$(head -c 4 "$dst/BCD")" = regf ]; then say "Windows' start-up settings (BCD) are present and readable."
-    else
-      say "Windows' start-up settings (BCD) are missing or damaged. A fresh one can only be built by Windows itself:"
-      say "on the Windows recovery screen choose Troubleshoot > Advanced > Command Prompt and type:  bcdboot C:\\Windows"
-    fi
+    local bcd=yes; [ -f "$dst/BCD" ] && [ "$(head -c 4 "$dst/BCD")" = regf ] || bcd=""
     mkdir -p "$E/EFI/Boot"; [ -f "$E/EFI/Boot/bootx64.efi" ] || cp "$dst/bootmgfw.efi" "$E/EFI/Boot/bootx64.efi"
     if ! efibootmgr 2>/dev/null | grep -q "Windows Boot Manager"; then
       local disk part; disk=/dev/$(lsblk -no PKNAME "$ESPDEV"); part=$(cat "/sys/class/block/$(basename "$ESPDEV")/partition")
@@ -90,6 +94,11 @@ fix_startup() {
         && say "Added Windows back to this PC's start-up list." || say "Couldn't add Windows to the start-up list; it will still start from the fallback."
     fi
     say "$(date +%H:%M:%S) FIXED Windows' start-up files were refreshed from Windows' own copy (old ones saved; undo puts them back)."
+    if [ -n "$bcd" ]; then say "Take the stick out and start the PC."
+    else
+      say "WARNING Windows still can't start: its start-up settings (BCD) are missing or damaged, and only Windows itself can make new ones."
+      say "On the Windows recovery screen choose Troubleshoot > Advanced options > Command Prompt and type:  bcdboot C:\\Windows"
+    fi
   else
     say "This PC starts the older (BIOS) way. Its start-up code can only be rewritten safely by Windows:"
     say "on the Windows recovery screen: Troubleshoot > Advanced > Command Prompt, then: bootrec /fixmbr and bootrec /fixboot"
@@ -97,15 +106,24 @@ fix_startup() {
   close_windows
 }
 
-# ---------- 2. undo a half-installed update ----------
-undo_updates() {
-  open_windows_rw || return 1
-  local p="$W/Windows/WinSxS/pending.xml"
-  if [ -f "$p" ]; then backup "$p" || { close_windows; return 1; }
-    mv "$p" "$p.unbrick-$STAMP" && [ ! -e "$p" ] || { say "The half-installed update could not be stopped (the Windows disk can't be written to)."; close_windows; return 1; }
-    say "$(date +%H:%M:%S) FIXED a half-installed Windows update was stopped (it can be tried again from Windows Update)."
-  else say "No half-installed update is waiting. If an update that DID install broke Windows, use Uninstall Updates on the Windows recovery screen."; fi
+# ---------- 2. a half-installed update ----------
+# Looks only. Taking pending.xml away from outside leaves Windows with half of its files new, half old and its registry still
+# asking for the missing list, which can itself stop it starting. Windows' own tool (DISM) takes all of it back together.
+half_update() {
+  find_windows || return 1
+  ntfs-3g -o ro "$WINDEV" "$W" || { say "Couldn't open the Windows disk."; return 1; }
+  local p="$W/Windows/WinSxS/pending.xml" old
+  old=$(ls "$p".unbrick-* 2>/dev/null | head -1)
+  if [ -f "$p" ]; then say "WARNING a Windows update is half installed (since $(date -r "$p" '+%d %b %Y'))."
+    say "Only Windows' own tools can take it back safely, so nothing was changed from here. If Windows won't start:"
+  elif [ -n "$old" ]; then close_windows
+    say "WARNING an older Unbrick set a half-installed update aside on this PC. If Windows won't start, choose \"Undo the last change\" first."; return 0
+  else say "No half-installed update is waiting. If an update that did install broke Windows:"; fi
   close_windows
+  say "  1. Take the stick out and switch the PC on. Hold the power button as the Windows logo appears."
+  say "     Do this 3 times, and the recovery screen comes up."
+  say "  2. Choose Troubleshoot > Advanced options > Uninstall Updates > Uninstall latest quality update."
+  say "  3. If that fails, choose Command Prompt there and type:  dism /image:C:\\ /cleanup-image /revertpendingactions"
 }
 
 # ---------- 3. switch off a driver that came in recently ----------
@@ -117,12 +135,21 @@ reg_start() {  # $1 hive, $2 service, $3 value -> set Start, in the settings Win
   hivexregedit --merge --prefix 'HKEY_LOCAL_MACHINE\SYSTEM' "$1" /tmp/ub.reg >>"$LOG" 2>&1 || return 1
   [ "$(hivexget "$1" "\\$cs\\Services\\$2" Start 2>>"$LOG" | tr -d '\0\r')" = "$3" ]
 }
+recent_drivers() {   # newest first. A driver file keeps the date its maker built it, so go by when it was put on this disk (ctime),
+  # in the 3 days before Windows last ran (the PC may have been lying around broken for weeks)
+  local ran; ran=$(stat -c %Y "$W/Windows/System32/config/SYSTEM" "$W/pagefile.sys" 2>/dev/null | sort -n | tail -1)
+  ran="@$(( ${ran:-$(date +%s)} - 3 * 86400 ))"
+  { find "$W/Windows/System32/drivers" -maxdepth 1 -iname '*.sys' -newerct "$ran" -printf '%C@ %p\n'
+    # drivers from Windows Update and graphics card makers run straight from this folder
+    find "$W/Windows/System32/DriverStore/FileRepository" -maxdepth 2 -iname '*.sys' -newerct "$ran" -printf '%C@ %p\n'; } 2>/dev/null |
+    sort -rn | cut -d' ' -f2- | awk -F/ '!seen[tolower($NF)]++' | head -40
+}
 drivers() {
   open_windows_rw || return 1
-  local hive="$W/Windows/System32/config/SYSTEM" d=$W/Windows/System32/drivers list=() n=0 f name
-  while IFS= read -r f; do name=$(basename "$f" .sys); case "$(echo "$name" | tr 'A-Z' 'a-z')" in disk|partmgr|volmgr|volmgrx|volume|mountmgr|classpnp|fvevol|spaceport|ntfs|storport|stornvme|storahci|iastor*|vmd|i8042prt|kbdclass|mouclass|hidclass|hidusb|kbdhid|mouhid|usbhub*|usbxhci|usbccgp|ucx01000|pci|acpi|acpiex|volsnap|fltmgr|fileinfo|wof|clfs|cng|ksecdd|ksecpkg|ndis|netio|tcpip|wdf01000|wdfldr|vdrvroot|pdc|werkernel|msrpc|tm|fs_rec|rdyboost|mup|iorate|intelppm|dxgkrnl) continue;; esac   # Windows can't start without these
-    list+=("$name"); n=$((n+1)); say "$n) $name  (added $(date -r "$f" '+%d %b %H:%M'))"; done < <(find "$d" -maxdepth 1 -iname '*.sys' -mtime -3 2>/dev/null | sort)
-  if [ $n = 0 ]; then say "No drivers were added in the last 3 days."; close_windows; return 0; fi
+  local hive="$W/Windows/System32/config/SYSTEM" list=() n=0 f name
+  while IFS= read -r f; do name=${f##*/}; name=${name%.*}; case "$(echo "$name" | tr 'A-Z' 'a-z')" in disk|partmgr|volmgr|volmgrx|volume|mountmgr|classpnp|fvevol|spaceport|ntfs|storport|stornvme|storahci|iastor*|vmd|i8042prt|kbdclass|mouclass|hidclass|hidusb|kbdhid|mouhid|usbhub*|usbxhci|usbccgp|ucx01000|pci|acpi|acpiex|volsnap|fltmgr|fileinfo|wof|clfs|cng|ksecdd|ksecpkg|ndis|netio|tcpip|wdf01000|wdfldr|vdrvroot|pdc|werkernel|msrpc|tm|fs_rec|rdyboost|mup|iorate|intelppm|dxgkrnl) continue;; esac   # Windows can't start without these
+    list+=("$name"); n=$((n+1)); say "$n) $name  (added $(date -d "@$(stat -c %Z "$f")" '+%d %b %H:%M'))"; done < <(recent_drivers)
+  if [ $n = 0 ]; then say "No drivers were added in the 3 days before Windows last ran."; close_windows; return 0; fi
   printf '  Type the number of the driver to switch off (Enter = none): '; read -r k
   if [[ "$k" =~ ^[0-9]+$ ]] && [ "$k" -ge 1 ] && [ "$k" -le $n ]; then
     name=${list[$((k-1))]}; backup "$hive" || { close_windows; return 1; }
@@ -199,7 +226,7 @@ menu() {
     local c
     c=$(whiptail --title " Windows Recover " --menu "Repairs Windows from outside. Everything is backed up first and can be undone." 20 74 9 \
       1 "Fix Windows start-up (won't start, start-up files missing)" \
-      2 "Stop a half-installed update" \
+      2 "Half-installed update: check, and how to take it back" \
       3 "Switch off a driver that came in recently" \
       4 "Start Windows in Safe Mode next time" \
       5 "Switch Safe Mode off again" \
@@ -208,13 +235,13 @@ menu() {
       8 "Undo the last change" \
       9 "Back" 2>&1 >/dev/tty) || return
     clear; echo
-    case $c in 1) fix_startup;; 2) undo_updates;; 3) drivers;; 4) safemode on;; 5) safemode off;; 6) viruses;; 7) files;; 8) undo;; *) return;; esac
-    echo; read -r -s -n 1 -p "  Press any key to go back." _; echo
+    case $c in 1) fix_startup;; 2) half_update;; 3) drivers;; 4) safemode on;; 5) safemode off;; 6) viruses;; 7) files;; 8) undo;; *) return;; esac
+    echo; printf '  Press any key to go back.'; read -r -s -n 1 _; echo      # read -p would print into the log
   done
 }
 
 [ "$(id -u)" = 0 ] || { echo "  Windows Recover must run as the rescue system's administrator."; exit 1; }
 case "${1:-menu}" in
-  startup) fix_startup;; updates) undo_updates;; drivers) drivers;; safemode-on) safemode on;; safemode-off) safemode off;;
+  startup) fix_startup;; updates) half_update;; drivers) drivers;; safemode-on) safemode on;; safemode-off) safemode off;;
   viruses) viruses;; files) files;; undo) undo;; *) menu;;
 esac

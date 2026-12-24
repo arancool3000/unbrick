@@ -1,0 +1,91 @@
+name: Real check
+# Runs Unbrick for real on two Macs, a Windows PC and a Linux PC that GitHub throws away afterwards.
+# .github/scripts/real-check/realcheck.py explains each step and what counts as wrong. Nothing is released from here.
+on:
+  push:
+    branches: [claude/incredible]
+  workflow_dispatch:
+permissions:
+  contents: read
+# a newer push replaces a check that is still running
+concurrency:
+  group: real-check-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  PYTHONUTF8: "1"
+  CHECK: python .github/scripts/real-check/realcheck.py
+jobs:
+  look:
+    # nothing here may change the computer
+    name: Look (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Make a stick
+        id: stick
+        run: $CHECK stick
+      - name: Scripts and unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: $CHECK units
+      - name: The app's server
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        timeout-minutes: 10
+        run: $CHECK app
+      - name: Pictures of the settings guide and the app's window
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          pip install -q pywebview==6.2.1
+          $CHECK screens
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && env.REALCHECK_PICTURES != '' }}
+        with:
+          name: real-check-pictures-${{ matrix.os }}
+          path: ${{ env.REALCHECK_PICTURES }}
+          if-no-files-found: ignore
+      - name: Every tool, looking only, as the app runs it
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        timeout-minutes: 60
+        run: $CHECK look
+      - name: Every tool, looking only, as an ordinary person
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' && runner.os != 'Windows' }}
+        timeout-minutes: 45
+        run: $CHECK person
+
+  fix:
+    # changes a throwaway computer on purpose, then checks that undo puts it back
+    name: Fix and undo (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Make a stick
+        id: stick
+        run: $CHECK stick
+      - name: Fix, then undo
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        timeout-minutes: 60
+        run: $CHECK fix
+      - name: The main repair, automatic
+        if: ${{ !cancelled() && steps.stick.outcome == 'success' }}
+        timeout-minutes: 75
+        run: $CHECK auto

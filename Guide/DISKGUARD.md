@@ -7,11 +7,14 @@ finishes it off. So before any heavy repair, Unbrick asks the disk how it is.
 
 `python3 ScanAndFix/diskguard.py check` grades every drive the computer uses:
 
+In the app it is **More tools > Disk health**, and **Copy my files off** is the emergency grab below.
+
 | Verdict | What it means | What happens |
 |---|---|---|
 | healthy | nothing worrying | repairs go ahead |
 | worn | old, or a few areas already replaced | repairs go ahead; back up soon |
 | failing | areas it can't read, data errors, or its own self-check says so | heavy repairs are **paused** |
+| can't tell | the drive wouldn't answer | repairs can go ahead; keep a backup |
 
 It looks at the drive's own health report (SMART, or NVMe health for SSDs), at the system log for read errors,
 and, for drives that don't report health (SD cards, USB sticks), at a short read test. Data-transfer (CRC)
@@ -46,4 +49,5 @@ jumps over bad areas, and comes back for them later. Repairs and recovery are th
 
 ## When you want to repair anyway
 
-Once you have your files, `diskguard.py allow` lets repairs run on the failing drive until the next check.
+Once you have your files, `python3 ScanAndFix/diskguard.py allow` lets repairs run on the failing drive. If another drive
+starts failing, repairs are paused again.

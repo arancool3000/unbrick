@@ -24,5 +24,5 @@ tool: biosrescue
 ## Unbrick tool
 - More tools > Failed BIOS update rescue. It prepares the file and shows the steps; it has not been tried on a real dead board.
 
-## Get a professional
-If the maker documents no recovery for your model, or the recovery light/screen never appears, contact the maker: a board without recovery needs its chip reprogrammed.
+## When to stop and get a pro
+- The maker has no recovery steps for your model, or the recovery light or screen never appears. Contact the maker: a board without recovery needs its chip reprogrammed.

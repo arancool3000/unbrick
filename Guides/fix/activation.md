@@ -3,6 +3,7 @@
 keywords: activate windows not activated watermark product key license licence activation error
 os: Windows
 tool: reinstall
+next: open Settings > System > Activation and click Troubleshoot.
 
 ## Symptoms
 - 'Activate Windows' watermark
@@ -21,4 +22,3 @@ tool: reinstall
 
 ## When to stop and get a pro
 - The licence was never genuine: buy one.
-- Always back up important files before bigger fixes.

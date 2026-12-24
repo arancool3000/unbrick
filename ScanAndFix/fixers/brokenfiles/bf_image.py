@@ -431,8 +431,8 @@ def repair_jpeg(path, name_for, ref=None, note=None):
         elif refj:
             header += next(s for m, s in _tables_only(refj) if m in SOF_MARKERS); used.append("the picture size from the same camera's photo")
         else:
-            raise Plain("the photo's size was lost with its header; give a good photo from the same camera with "
-                        "--ref so it can be rebuilt")
+            raise Plain("the photo's size was lost with its header; copy a good photo from the same camera into the "
+                        "same folder and try again")
         if segs.get("dht"):
             header += b"".join(segs["dht"])
         elif refj:

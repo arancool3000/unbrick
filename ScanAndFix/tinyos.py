@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unbrick tiny rescue system: is it on this stick, complete, and in the start menu? Mac, Linux, Windows.
+It is an optional extra: the ordinary download has the full rescue system (unbrick/live) instead, and that is enough.
 
 The tiny rescue system (rescue-tiny/ in the source) is what a computer that no longer starts can start from.
 This checks it link by link, like the network doctor, and stops at the first broken link:
@@ -9,6 +10,7 @@ This checks it link by link, like the network doctor, and stops at the first bro
   4 menu      does the stick's start menu (EFI/debian/grub.cfg) offer the tiny system?
 MODE=scan explains only; MODE=auto also adds the tiny system to the stick's start menu (after saving a copy
 of the menu: "tinyos.py undo" puts it back). It never touches this computer's own disks.
+Exit codes: 0 fine, or not on this stick and not needed; 1 something needs you.
 """
 import os, sys, platform, shutil, time
 
@@ -54,6 +56,24 @@ def put(data, dst):
     with open(dst + ".new", "wb") as f: f.write(data); f.flush(); os.fsync(f.fileno())
     os.replace(dst + ".new", dst)
 
+def no_tiny(missing, some):
+    """The tiny system isn't (all) here. What matters is whether the stick can start a computer at all: ask the stick check."""
+    if some: say(f"  INCOMPLETE: {' and '.join(missing)} missing from unbrick/tiny. Copy that folder onto the stick again.")
+    else: say("  Not on this stick. It's an optional extra that isn't part of the ordinary download yet.")
+    say(); say("Can this stick start a computer without it?")
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import stickcheck
+        res = stickcheck.check(os.path.realpath(STICK))
+    except Exception as e: log(f"stick check: {e!r}"); say("  Couldn't check. Try again with the stick plugged straight into the computer."); return 1
+    if res["ready"]: say("  Yes. It has the full rescue system, which does everything the tiny one does. Nothing to do."); return 1 if some else 0
+    if res.get("own_disk"): say("  These files are on this computer's own disk, not on a stick. Open Unbrick from the stick and check again."); return 1
+    if not res["reasons"]: say("  Probably, but the stick's format couldn't be read."); return 1
+    say(f"  Not yet: {res['reasons'][0]}.")
+    say("Next step: " + (f"open the {res['files_in']} folder on the stick and move everything inside it to the top of the stick." if res.get("fixable") and res.get("files_in")
+                         else "download Unbrick-USB.zip again and copy everything inside it to the top of a FAT32 stick."))
+    return 1
+
 def undo():
     if not os.path.exists(BACKUP): say("Nothing to undo: the start menu was not changed by this tool."); return 0
     put(open(BACKUP, "rb").read(), GRUB); os.remove(BACKUP); log("undo: restored grub.cfg")
@@ -63,17 +83,12 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "undo": return undo()
     a = arch()
     say(f"Tiny rescue system on the stick, for this kind of computer ({a})")
-    say("How it works: a computer that no longer starts can start from the stick instead. Its firmware runs")
-    say("the signed start-up program (shim), which runs GRUB, which loads the tiny system's kernel and our own")
-    say("first stage; that finds the stick by its marker file and opens the tools with Unbrick's menu.")
+    say("  (How it works: a computer that no longer starts can start from the stick instead, into a small system with Unbrick's tools.)")
     say()
     files = {"kernel": f"vmlinuz-{a}", "first stage": f"initrd-{a}.img", "tools": f"tools-{a}.squashfs"}
     say("1 files: are the three files there?")
     missing = [k for k, f in files.items() if not os.path.isfile(os.path.join(TINY, f))]
-    if missing:
-        say(f"  NOT YET: missing {', '.join(missing)} in unbrick/tiny. The full Unbrick download for USB sticks")
-        say("  includes them; copy all of its files onto the stick again. (Builders: rescue-tiny/build-tiny.sh.)")
-        return 0
+    if missing: return no_tiny(missing, len(missing) < 3)
     say("  OK")
     say("2 intact: does each file look like what it should be?")
     bad = []
@@ -82,35 +97,34 @@ def main():
     if head(os.path.join(TINY, files["tools"]), 4) != b"hsqs": bad.append("tools")
     if bad:
         say(f"  DAMAGED: {', '.join(bad)}. A copy that stopped half way does this; copy unbrick/tiny onto the stick again.")
-        log(f"damaged: {bad}"); return 0
+        log(f"damaged: {bad}"); return 1
     say("  OK")
     say("3 size: does it fit?")
     mb = sum(os.path.getsize(os.path.join(TINY, f)) for f in files.values()) // 2**20
     free = shutil.disk_usage(STICK).free // 2**20
     say(f"  {mb} MB in all (plan: under 150 MB); {free} MB free on the stick for reports and rescued files.")
-    if free < 200: say("  Tip: under 200 MB free; rescued files need room. Delete old things in Recovered/ on the stick.")
+    if free < 200: say("  Under 200 MB free; rescued files need room. Move old files in the stick's Recovered folder somewhere else.")
     say("4 menu: does the stick's start menu offer it?")
     if not os.path.isfile(GRUB):
-        say("  This stick has no start menu (EFI/debian/grub.cfg): it is the app-only download. The rescue")
-        say("  download adds the start-up files; with them, this tool can add the tiny system to the menu.")
-        return 0
+        say("  This stick has no start menu (EFI/debian/grub.cfg), so no computer can start from it.")
+        say("Next step: download Unbrick-USB.zip again and copy everything inside it to the top of the stick."); return 1
     try: cfg = open(GRUB, encoding="utf-8", errors="replace").read()
-    except OSError as e: log(f"read grub.cfg: {e}"); say("  Could not read the start menu (the stick may be read-only)."); return 0
+    except OSError as e: log(f"read grub.cfg: {e}"); say("  The start menu couldn't be read. Unplug the stick, plug it in again and check once more."); return 1
     if MARK in cfg or "/unbrick/tiny/" in cfg:
         say("  OK: the start menu offers \"Unbrick tiny rescue system\"."); return 0
     if MODE != "auto":
-        say("  NOT YET: the start menu does not offer it. Press Fix to add it (the menu is saved first; Undo puts it back).")
-        return 0
+        say("  Not yet. Next step: press Fix to add it (the menu is saved first; Undo puts it back).")
+        return 1
     try:
         old = open(GRUB, "rb").read(); put(old, BACKUP)
         put(old + (("\n" if not cfg.endswith("\n") else "") + BLOCK).encode(), GRUB)
         log("added tiny entries to grub.cfg (backup: grub.cfg.unbrick-tiny-backup)")
     except OSError as e:
         log(f"write grub.cfg: {e}"); say("  Could not change the start menu (the stick may be locked or read-only). Nothing was changed.")
-        return 0
+        return 1
     ok = MARK in open(GRUB, encoding="utf-8", errors="replace").read()
-    say(f"  {time.strftime('%H:%M:%S')} FIXED: the start menu now offers \"Unbrick tiny rescue system\"." if ok else "  The change did not stick; Undo restores the saved menu.")
-    return 0
+    say(f"  {time.strftime('%H:%M:%S')} FIXED the start menu now offers \"Unbrick tiny rescue system\"." if ok else "  The start menu couldn't be changed. Undo puts the saved one back.")
+    return 0 if ok else 1
 
 if __name__ == "__main__":
     try: sys.exit(main())

@@ -25,7 +25,7 @@ tool: kioskguard, display, drivers
 2. Turn on its 'stop interruptions' option so crash dialogs, notifications and update restarts never appear during opening hours, and the nightly restart so updates install at 04:00 instead.
 3. Use a separate kiosk account with no admin rights and auto sign-in (Microsoft's Autologon tool) so the screen recovers after a power cut by itself.
 4. Touch in the wrong place: search 'Calibrate the screen for pen or touch input' > Setup (pick which screen is the touch one) > Calibrate. Reinstall the touch driver from Device Manager > Human Interface Devices.
-5. No signal after a Windows update: the graphics driver may have changed. Boot to Safe mode, roll back the display driver (Device Manager > Display adapters > Properties > Driver > Roll Back).
+5. No signal after a Windows update: start in Safe mode and undo the display driver (Device Manager > Display adapters > Properties > Driver > Roll Back).
 6. Set the PC's BIOS to 'Power on after power loss' (often under Power or ACPI settings) so it starts by itself after an outage.
 
 ## Unbrick tool
@@ -36,4 +36,3 @@ tool: kioskguard, display, drivers
 ## When to stop and get a pro
 - The screen itself shows lines, dark patches or flickers with every source: the panel or its power board is failing.
 - The PC won't power on, or beeps: a hardware fault.
-- Always back up important files before bigger fixes.

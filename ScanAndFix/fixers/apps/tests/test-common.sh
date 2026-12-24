@@ -21,8 +21,9 @@ printf 'PATH=/usr/bin\nhttp_proxy="http://127.0.0.1:3999/"\n' >"$T/home/environm
 echo keep >"$T/home/we ird (1) [x].txt"
 if [ $OS = mac ]; then t "the sample plist really is damaged" '! plutil -lint "$T/home/Library/Preferences/com.apple.dock.plist" >/dev/null 2>&1'; fi
 
+case "$HOME" in /home/*|/Users/*)
 t "tok turns the home folder into ~uid=N" '[ "$(tok "$HOME/Library/x y")" = "~uid=$(id -u)/Library/x y" ]'
-t "untok turns it back" '[ "$(untok "~uid=$(id -u)/Library/x y")" = "$HOME/Library/x y" ]'
+t "untok turns it back" '[ "$(untok "~uid=$(id -u)/Library/x y")" = "$HOME/Library/x y" ]' ;; esac
 t "system paths are left as they are" '[ "$(tok /etc/hosts)" = /etc/hosts ]'
 
 ensure_run
@@ -59,7 +60,7 @@ t "second run in the same second gets its own folder" '[ "$RUN_ID" != "$R1" ] &&
 # read-only stick: no change, plain message
 RUN_DIR=""; chmod 500 "$STICK/Quarantine/apps"; STAMP=19990101-000000
 out=$(need_run demo)
-t "read-only stick refuses with a plain line" 'echo "$out" | grep -q "stick can.t be written to"'
+[ "$(id -u)" = 0 ] || t "read-only stick refuses with a plain line" 'echo "$out" | grep -q "stick can.t be written to"'
 chmod 700 "$STICK/Quarantine/apps"
 # tmo stops a hung command
 tmo 2 sleep 10; rc=$?
@@ -89,7 +90,7 @@ t "folder back with the permissions it had inside" '[ "$(file_mode "$T/home/prof
 # the restore log can't be written (stick full): no change is made without it
 STAMP=20000101-000002; RUN_DIR=""; NO_WRITE=""; ensure_run; chmod 444 "$RUN_DIR/restore.log"
 mkdir -p "$T/home/idx"; out=$(qrename "$T/home/idx"; echo "rc=$?")
-t "no change without an undo record" '[ -d "$T/home/idx" ] && echo "$out" | grep -q "rc=1" && echo "$out" | grep -q "stick filled up"'
+[ "$(id -u)" = 0 ] || t "no change without an undo record" '[ -d "$T/home/idx" ] && echo "$out" | grep -q "rc=1" && echo "$out" | grep -q "stick filled up"'
 chmod 644 "$RUN_DIR/restore.log"
 # report file that can't be created: no error text leaks
 out=$( { REPORT="$T/nope/x.txt"; _ln "  OK test: line"; } 2>&1 )

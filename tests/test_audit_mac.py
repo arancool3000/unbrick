@@ -55,12 +55,14 @@ class Scan(unittest.TestCase):
         self.clam('for i in $(seq 1000); do echo "/nowhere/f$i: Eicar FOUND"; done; exit 1'); o = self.scan()
         self.assertEqual(o.count("FOUND:"), 10); self.assertIn("and 990 more", o)
     def test_private_and_cloud_only_folders_are_left_out_and_said_so(self):
-        (self.home / "Documents").mkdir()
+        d = self.home / "Documents"; d.mkdir(); (d / "here.txt").write_text("x"); (d / "cloud.txt").write_text("x")
         self.stub("ls", 'case "$*" in *Downloads*) echo "Operation not permitted" >&2; exit 1;; esac; exec /bin/ls "$@"')
-        self.stub("find", 'case "$*" in *Documents*dataless*) echo x; exit;; esac; exec /usr/bin/find "$@"')
-        for mode in ("scan", "auto"):
-            o = self.scan(mode); self.assertIn("NOT scanned: ~/Downloads", o); self.assertIn("NOT scanned: ~/Documents", o); self.assertNotIn("NOT scanned: ~/Desktop", o)
-            c = [l for l in self.calls.read_text().splitlines() if l.startswith("clamscan --database")][-1]; self.assertIn("/Documents(/|$)", c); self.assertIn("/Downloads(/|$)", c)
+        # -flags is not in Linux's find: "cloud.txt" is the file that is only in iCloud
+        self.stub("find", f'case "$*" in *Documents*dataless*-quit*) echo "{d}/cloud.txt"; exit;; *Documents*dataless*) echo "{d}/here.txt"; exit;; *dataless*) exit 1;; esac; exec /usr/bin/find "$@"')
+        self.clam('for a in "$@"; do case "$a" in --file-list=*) cat "${a#*=}" >&2; cp "${a#*=}" "' + str(self.t) + '/list";; esac; done; exit 0')
+        o = self.scan("auto"); self.assertIn("NOT scanned: ~/Downloads", o); self.assertIn("Not checked: Downloads for viruses", o); self.assertIn("~/Documents: files that are only in the cloud are left out", o)
+        got = (self.t / "list").read_text().splitlines(); self.assertIn(f"{d}/here.txt", got); self.assertIn(f"{self.home}/Desktop", got); self.assertIn(f"{self.home}/Library", got)
+        for no in (str(d), f"{d}/cloud.txt", f"{self.home}/Downloads", str(self.home)): self.assertNotIn(no, got)
     def test_plenty_of_space_on_a_big_disk_is_not_low(self):
         self.stub("df", 'echo H; echo "/dev/x 2000000000 1 150000000 93% /"'); self.assertNotIn("WARNING: free space", self.scan())
         self.stub("df", 'echo H; echo "/dev/x 2000000000 1 12000000 99% /"'); self.assertIn("WARNING: free space", self.scan())
@@ -106,7 +108,7 @@ class Scan(unittest.TestCase):
     def test_no_python_means_no_installer_pop_up(self):
         real = self.b / "real"; real.mkdir(); (self.b / "python3").rename(real / "python3")
         s = self.stick / "ScanAndFix/scan.sh"; s.write_text(s.read_text().replace('[ "$p" = /usr/bin/python3 ]', "true")); self.stub("xcode-select", "exit 2"); self.stub("python3")
-        o = self.scan(); self.assertNotIn("python3 ", self.calls.read_text()); self.assertIn("needs Python 3", o.split("[Scam check]")[1])
+        o = self.scan(); self.assertNotIn("python3 ", self.calls.read_text()); self.assertIn("needs Python 3", o.split("[12/12]")[1])
     def test_a_home_folder_with_a_space_is_found(self):
         h = self.t / "My Disk"; (h / "Downloads").mkdir(parents=True); self.stub("dscl", f'printf "NFSHomeDirectory:\\n {h}\\n"'); self.scan(); self.assertIn(f"{h}/Downloads", self.calls.read_text())
     def test_a_locked_stick_never_puts_quarantine_in_a_folder_macos_empties(self):

@@ -24,4 +24,3 @@ tool: diskspace
 
 ## When to stop and get a pro
 - Space vanishes again quickly: check for runaway logs or malware.
-- Always back up important files before bigger fixes.
