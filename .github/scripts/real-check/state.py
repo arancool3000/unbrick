@@ -20,7 +20,7 @@ IGNORE = re.compile("|".join((
     r"ConsentStore\\[^\\]+\\[^\\]+_[0-9a-z]{13}\\",      # a Store app that Windows updated in the background; the switches for the PC, the person and desktop programs still count
     r"\\ntuser\.(dat|ini|pol)", r"PushNotifications\\Backup\\",      # Windows' own notes about each app's messages
     r"Notifications\\Settings\\Windows\.SystemToast\.StartupApp",      # written the first time Windows says "a program was added to start-up"
-    r"Spynet\\LastMAPS\w+Time$",      # when Defender last reached (or didn't reach) Microsoft
+    r"Spynet\\LastMAPS\w+Time(String)?$",      # when Defender last reached (or didn't reach) Microsoft
     r"Printing\\PrintJobCleanupTask$",      # flips by itself, in look-only runs too; no Unbrick tool touches it
     r"Control\\Lsa\\IsPplAutoEnabled$",      # Windows switching on its own protection for passwords in memory
     r"QuietHoursTelemetryLastRun$",      # Windows' own note of when it last counted "do not disturb"
