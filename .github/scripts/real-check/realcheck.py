@@ -239,13 +239,21 @@ def snapshot():
                 except OSError: pass
     return s
 
+DEFENDER = re.compile(r"(Windows Defender.Platform.)[\d.\-]+", re.I)
+def by_windows(k, x, y):
+    """Defender replaces itself with a newer version whenever it likes: the same line with another version number, and its own two firewall
+    rules under new names. Also Windows writing down that a protection is off, which it was without the note. By value, so a real change still counts."""
+    if x and y and DEFENDER.search(x) and DEFENDER.sub(r"\1", x) == DEFENDER.sub(r"\1", y): return True
+    if "RestrictedServices" in k and DEFENDER.search(x or y or ""): return True
+    return k.endswith("\\Lsa\\RunAsPPL") and x is None and str(y) == "0"
+
 def changes(a, b):
     """What differs between two recordings, in words. Command output is compared line by line."""
     out = []
     if not a or not b: return out
     for k in sorted(set(a) | set(b)):
         x, y = a.get(k), b.get(k)
-        if x == y or k in NOISE: continue
+        if x == y or k in NOISE or (WIN and by_windows(k, x, y)): continue
         if x is None: out.append((k, f"new {k}: {y[:120]}"))
         elif y is None: out.append((k, f"gone {k}"))
         elif "\n" in x + y or k.startswith("setting"):
