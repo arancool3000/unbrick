@@ -1,0 +1,20 @@
+name: Mac debug
+# a throwaway branch: why did a window fail on a real Mac? Nothing is released from here.
+on: { push: { branches: [claude/mac-debug] } }
+permissions: { contents: read }
+concurrency: { group: mac-debug, cancel-in-progress: true }
+jobs:
+  debug:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-15] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q pywebview==6.2.1
+      - run: python .github/scripts/mac-debug/debug.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "mac-debug-${{ matrix.os }}", path: /tmp/shots }
