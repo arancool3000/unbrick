@@ -3,6 +3,7 @@ R = os.getcwd(); SF = os.path.join(R, "ScanAndFix"); sys.path.insert(0, SF); os.
 def sh(c, t=60): return subprocess.run(c, shell=isinstance(c, str), capture_output=True, text=True, errors="replace", timeout=t)
 def shot(n): print("shot", n, sh(["screencapture", "-x", f"/tmp/shots/{n}.png"]).returncode, flush=True)
 print(sh("sw_vers").stdout)
+shot("0-before-anything")
 import settingsguide as g
 def guide(perm):
     print(f"\n=== guide {perm}", flush=True)
@@ -31,7 +32,6 @@ def look(label, cmd, secs):
     l = sh(f"log show --start '{t}' --style compact --predicate '(process == \"nehelper\" OR process == \"UserEventAgent\" OR process == \"symptomsd\" OR subsystem == \"com.apple.networkextension\" OR subsystem == \"com.apple.network\" OR subsystem == \"com.apple.mdns\") AND (eventMessage CONTAINS[c] \"local network\" OR eventMessage CONTAINS[c] \"localnetwork\" OR eventMessage CONTAINS[c] \"multicast\")' | tail -25", 90).stdout
     print(f"--- {label}: out={o[-300:]!r}\n{l[:3500]}", flush=True)
 py = sys.executable
-look("bind", [py, "-c", "import http.server;s=http.server.HTTPServer(('127.0.0.1',0),http.server.BaseHTTPRequestHandler);print(s.server_name);import time;time.sleep(3)"], 5)
-look("update", [py, os.path.join(SF, "selfcheck.py"), "update", "--check", "--stick", R], 10)
-look("webview", [py, "-c", "import webview;webview.create_window('x','https://example.com/');webview.start()"], 10)
-look("gui", [py, os.path.join(SF, "gui.py")], 22)
+p = subprocess.Popen([py, os.path.join(SF, "gui.py")]); time.sleep(16); shot("app"); p.terminate()
+print("\n=== the real command", flush=True)
+p = subprocess.Popen([py, os.path.join(SF, "settingsguide.py"), "open", "notifications", "--seconds", "14"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True); time.sleep(11); shot("real-command"); print(p.communicate(timeout=40)[0], flush=True)
