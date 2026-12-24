@@ -19,7 +19,7 @@ tool: formatter
 1. RAW / needs formatting: run Deep Recovery, or Disk surgeon (Mac and Linux), first; only format once the files are safe.
 2. Write-protected: Format & fix drives > "unlock" clears the software read-only flag. If it stays locked, the stick is worn out: copy files off and replace it.
 3. Wrong size: "fixsize" makes the full size usable again. It erases everything on the stick.
-4. Fake stick: "fakecheck" tests the real capacity without touching your files.
+4. Fake stick: copy your files off it first, because a fake can overwrite them. "fakecheck" then tests the real capacity.
 5. Format: exFAT for sharing between Windows and Mac, FAT32 ("camera" preset) for cameras, consoles and car stereos, NTFS for Windows only, APFS for Macs only, ext4 for Linux/Raspberry Pi.
 
 ## Unbrick tool

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Unbrick: undo the last change on a Mac (bash 3.2, no extra tools).
-#   sudo bash undo-mac.sh                 automatic (MODE=auto|ask): list what changed, find when problems began,
-#                                         move aside the start-up items that came with the change that started them
-#   MODE=scan bash undo-mac.sh            list only, change nothing (same as "list")
+#   bash undo-mac.sh                      list what changed and when problems began, change nothing (same as "list")
+#   sudo bash undo-mac.sh auto            move aside the start-up items that came with the change that started the
+#                                         trouble (sudo MODE=ask bash ... asks first)
 #   sudo bash undo-mac.sh move-aside N    move item N from the list aside (app, start-up item or kernel extension)
 #   sudo bash undo-mac.sh undo            put back whatever this tool moved last
 #   bash undo-mac.sh history | snapshots
@@ -24,7 +24,8 @@ while [ $# -gt 0 ]; do
 done
 case "$DAYS" in ''|*[!0-9]*) echo "  --days needs a number of days."; exit 2 ;; esac
 [ "$DAYS" -ge 1 ] && [ "$DAYS" -le 365 ] || { echo "  --days needs a number between 1 and 365."; exit 2; }
-if [ -z "$CMD" ]; then case "${MODE:-auto}" in scan) CMD=list ;; *) CMD=auto ;; esac; fi
+# sudo drops a MODE written in front of it, so without a word and without MODE=auto or ask this only looks
+if [ -z "$CMD" ]; then case "${MODE:-}" in auto|ask) CMD=auto ;; *) CMD=list ;; esac; fi
 case "$CMD" in auto|list|move-aside|undo|history|snapshots) ;; *) echo "  Unknown command '$CMD'. Try: auto, list, move-aside N, undo, history, snapshots."; exit 2 ;; esac
 if [ "$(uname -s)" != Darwin ] && [ -z "$R" ]; then echo "  This part is for Macs. On Linux use undo-linux.sh; on Windows undo.ps1."; exit 2; fi
 if [ -z "$R" ] && [ "$(id -u)" != 0 ] && { [ "$CMD" = auto ] || [ "$CMD" = move-aside ] || [ "$CMD" = undo ]; }; then
@@ -55,11 +56,15 @@ LOGDIR="$STICK/Undo/last-change/$ID"; LOG="$LOGDIR/log.tsv"
 QBASE="$R/Library/Application Support/Unbrick/Quarantine"
 MIRROR="$R/Library/Application Support/Unbrick/undo-log.tsv"
 
+# in the app there are buttons; otherwise somebody is typing commands
+press() { if [ -n "$UNBRICK_STICK" ]; then printf 'press %s' "$1"; else printf "type \"sudo bash '%s'%s\"" "$HERE/undo-mac.sh" "${2:+ $2}"; fi; }
+
 # "Yesterday at 18:02" style
+TODAY=$(date -r "$NOW" +%Y%m%d); TODAY0=$(date -j -f "%Y%m%d%H%M%S" "${TODAY}000000" +%s 2>/dev/null)
 when_txt() {
-  local t="$1" d0 d1 days
+  local t="$1" d0 d1="$TODAY0" days
+  [ "$(date -r "$t" +%Y%m%d)" = "$TODAY" ] && { printf 'Today at %s' "$(date -r "$t" +%H:%M)"; return; }
   d0=$(date -j -f "%Y%m%d%H%M%S" "$(date -r "$t" +%Y%m%d)000000" +%s 2>/dev/null)
-  d1=$(date -j -f "%Y%m%d%H%M%S" "$(date -r "$NOW" +%Y%m%d)000000" +%s 2>/dev/null)
   days=$(( (d1 - d0 + 43200) / 86400 ))
   if [ "$days" -le 0 ]; then printf 'Today at %s' "$(date -r "$t" +%H:%M)"
   elif [ "$days" -eq 1 ]; then printf 'Yesterday at %s' "$(date -r "$t" +%H:%M)"
@@ -76,7 +81,8 @@ gap_txt() {
 }
 ago_txt() {
   local s=$1
-  if [ "$s" -lt 5400 ]; then printf '%d minutes ago' $(( s / 60 > 0 ? s / 60 : 1 ))
+  if [ "$s" -lt 120 ]; then printf '1 minute ago'
+  elif [ "$s" -lt 5400 ]; then printf '%d minutes ago' $(( s / 60 ))
   elif [ "$s" -lt 129600 ]; then printf '%d hours ago' $(( (s + 1800) / 3600 ))
   else printf '%d days ago' $(( (s + 43200) / 86400 )); fi
 }
@@ -94,41 +100,49 @@ collect_changes() {
   sinced=$(date -u -r "$SINCE" +%Y-%m-%dT%H:%M:%SZ)
   if [ -r "$f" ]; then
     plutil -convert xml1 -o - "$f" 2>/dev/null | awk -v since="$sinced" '
-      /<dict>/ {d=""; n=""; v=""; p=""; k=""}
+      /<dict>/ {d=""; n=""; v=""; p=""; k=""; quiet=0}
       /<key>/ {gsub(/.*<key>|<\/key>.*/, ""); k=$0; next}
+      /<string>/ && k=="contentType" {quiet=($0 ~ /config-data/)}
       /<date>/ && k=="date" {gsub(/.*<date>|<\/date>.*/, ""); d=$0}
       /<string>/ && k=="displayName" {gsub(/.*<string>|<\/string>.*/, ""); n=$0}
       /<string>/ && k=="displayVersion" {gsub(/.*<string>|<\/string>.*/, ""); v=$0}
       /<string>/ && k=="processName" {gsub(/.*<string>|<\/string>.*/, ""); p=$0}
-      /<\/dict>/ && d >= since && n != "" && n !~ /MASReceipt$/ {print d "\t" n "\t" v "\t" p}' |
+      # not the lists of known viruses and the like, which macOS renews by itself every few days: they are never "the change"
+      /<\/dict>/ && d >= since && n != "" && !quiet && n !~ /MASReceipt$|^XProtect|^MRTConfig|^Gatekeeper|ConfigData$|Configuration Data$/ {
+        gsub(/&amp;/, "\\&", n); if (v !~ /[^ ]/) v="-"; if (p !~ /[^ ]/) p="-"; print d "\t" n "\t" v "\t" p}' |
     while IFS="$(printf '\t')" read -r d name ver proc; do
       t=$(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$d" +%s 2>/dev/null) || continue
+      [ "$ver" = "-" ] && ver=""; [ -n "$ver" ] && ver=" $ver"
       case "$proc" in
         softwareupdated|"macOS Installer"*|SoftwareUpdate*) add "$t" C update "macOS installed the update $name" "" ;;
-        appstore*|storedownloadd|"App Store") add "$t" C install "the App Store installed $name $ver" "" ;;
-        *) add "$t" C install "the installer added $name $ver" "" ;;
+        appstore*|storedownloadd|"App Store") add "$t" C install "the App Store installed $name$ver" "" ;;
+        *) add "$t" C install "the installer added $name$ver" "" ;;
       esac
     done
   fi
   # 2. apps copied into Applications (when they were added, not when they were made)
-  for f in "$R"/Applications/*.app "$R"/Applications/*/*.app "$R"/Users/*/Applications/*.app; do
-    [ -d "$f" ] || continue
-    t=""
-    if [ -z "$R" ]; then
-      d=$(mdls -raw -name kMDItemDateAdded "$f" 2>/dev/null)
-      case "$d" in 20*) t=$(date -j -u -f "%Y-%m-%d %H:%M:%S +0000" "$d" +%s 2>/dev/null) ;; esac
+  local apps i sinceu
+  apps=()
+  for f in "$R"/Applications/*.app "$R"/Applications/*/*.app "$R"/Users/*/Applications/*.app; do [ -d "$f" ] && apps+=("$f"); done
+  if [ ${#apps[@]} -gt 0 ]; then
+    # one question for all the apps (one each takes many seconds); one by one only if an answer is missing
+    mdls -name kMDItemDateAdded "${apps[@]}" 2>/dev/null | sed -n 's/^kMDItemDateAdded *= *//p' > "$TMP/added.txt"
+    if [ "$(grep -c '' "$TMP/added.txt")" -ne ${#apps[@]} ]; then
+      for f in "${apps[@]}"; do d=$(mdls -raw -name kMDItemDateAdded "$f" 2>/dev/null); printf '%s\n' "${d:-?}"; done > "$TMP/added.txt"
     fi
-    [ -z "$t" ] && t=$(stat -f %c "$f" 2>/dev/null)
-    num "$t" && [ "$t" -ge "$SINCE" ] && add "$t" C app "the app $(basename "$f" .app) was added or updated" "$f"
-  done
-  # 3. things that start by themselves
-  for f in "$R"/Library/LaunchAgents/*.plist "$R"/Library/LaunchDaemons/*.plist "$R"/Users/*/Library/LaunchAgents/*.plist; do
-    [ -f "$f" ] || continue
-    case "$(basename "$f")" in com.apple.*) continue ;; esac
-    t=$(born "$f"); num "$t" || continue
-    m=$(stat -f %m "$f" 2>/dev/null); num "$m" && [ "$m" -gt "$t" ] && t=$m
-    [ "$t" -ge "$SINCE" ] && add "$t" C launch "a start-up item was added ($(basename "$f" .plist))" "$f"
-  done
+    sinceu=$(date -u -r "$SINCE" "+%Y-%m-%d %H:%M:%S"); i=0
+    while IFS= read -r d <&4; do
+      f="${apps[$i]}"; i=$((i + 1)); t=""
+      case "$d" in 20*) [[ "$d" < "$sinceu" ]] && continue; t=$(date -j -u -f "%Y-%m-%d %H:%M:%S +0000" "$d" +%s 2>/dev/null) ;; esac
+      [ -z "$t" ] && t=$(stat -f %c "$f" 2>/dev/null)
+      num "$t" && [ "$t" -ge "$SINCE" ] && add "$t" C app "the app $(basename "$f" .app) was added or updated" "$f"
+    done 4< "$TMP/added.txt"
+  fi
+  # 3. things that start by themselves (made or changed since; Unbrick's own are not "the change")
+  printf '%s\0' "$R"/Library/LaunchAgents/*.plist "$R"/Library/LaunchDaemons/*.plist "$R"/Users/*/Library/LaunchAgents/*.plist |
+    xargs -0 stat -f '%B%t%m%t%N' 2>/dev/null | awk -F'\t' -v s="$SINCE" '
+      { t=$1+0; if ($2+0 > t) t=$2+0; n=$3; sub(/.*\//, "", n); if (t < s || n ~ /^com\.(apple|unbrick)\./) next
+        x=n; sub(/\.plist$/, "", x); printf "%d\tC\tlaunch\ta start-up item was added (%s)\t%s\n", t, substr(x, 1, 90), $3 }' >> "$EV"
   # 4. kernel and system extensions
   for f in "$R"/Library/Extensions/*.kext "$R"/Library/SystemExtensions/*/*.systemextension; do
     [ -d "$f" ] || continue
@@ -153,20 +167,17 @@ collect_changes() {
 
 # ------------------------------------------------------------ when problems began
 collect_problems() {
-  local f n t app
-  for f in "$R"/Library/Logs/DiagnosticReports/* "$R"/Library/Logs/DiagnosticReports/Retired/* "$R"/Users/*/Library/Logs/DiagnosticReports/*; do
-    [ -f "$f" ] || continue
-    n=$(basename "$f")
-    t=$(stat -f %m "$f" 2>/dev/null); num "$t" && [ "$t" -ge "$BASE" ] || continue
-    case "$n" in
-      *.panic|panic-full-*|Kernel-*|*Kernel_*) add "$t" P kernel "the Mac started restarting because of a serious error (kernel panic)" "" ;;
-      JetsamEvent-*) add "$t" P memory "the Mac started running out of memory" "" ;;
-      Analytics*|ExcUserFault_*|*.diag|*_resource*|*.spin|*.wakeups*|*.cpu_resource*|*.diskwrites*|*.shutdownStall|*.gpuRestart) ;;
-      *.hang) app=$(printf '%s' "$n" | sed -E 's/[-_][0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.*//'); add "$t" P "hang:$app" "the app $app started freezing (not responding)" "" ;;
-      *.ips|*.crash) app=$(printf '%s' "$n" | sed -E 's/[-_][0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.*//; s/\.(ips|crash)$//')
-                     add "$t" P "crash:$app" "the app $app started crashing" "" ;;
-    esac
-  done
+  # one "stat" and one "awk" for all the reports: a Mac can have thousands
+  printf '%s\0' "$R"/Library/Logs/DiagnosticReports/* "$R"/Library/Logs/DiagnosticReports/Retired/* "$R"/Users/*/Library/Logs/DiagnosticReports/* |
+    xargs -0 stat -f '%m%t%N' 2>/dev/null | awk -F'\t' -v base="$BASE" '
+      function ev(sig, text) { printf "%d\tP\t%s\t%s\t-\n", $1, sig, substr(text, 1, 120) }
+      $1+0 < base { next }
+      { n=$2; sub(/.*\//, "", n); app=n; sub(/[-_][0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].*/, "", app); sub(/\.(ips|crash)$/, "", app) }
+      n ~ /\.panic$|^panic-full-|^Kernel-|Kernel_/ { ev("kernel", "the Mac started restarting because of a serious error (kernel panic)"); next }
+      n ~ /^JetsamEvent-/ { ev("memory", "the Mac started running out of memory"); next }
+      n ~ /^Analytics|^ExcUserFault_|\.diag$|_resource|\.spin$|\.wakeups|\.diskwrites|\.shutdownStall$|\.gpuRestart$/ { next }
+      n ~ /\.hang$/ { ev("hang:" app, "the app " app " started freezing (not responding)"); next }
+      n ~ /\.(ips|crash)$/ { ev("crash:" app, "the app " app " started crashing") }' >> "$EV"
   # A Mac that froze or lost power leaves no reliable trace that can be read quickly, so only the reports above are used.
 }
 
@@ -189,6 +200,7 @@ correlate() {
 
 summary() {
   local b ct ck cx cp f l c tx prev="" line="" still=0 lastseen=0 n=0
+  : > "$TMP/summary.txt"
   while IFS="$(printf '\t')" read -r b ct ck cx cp f l c tx sig; do
     if [ "$b" != "$prev" ]; then
       [ -n "$line" ] && finish_line "$line" "$still" "$lastseen"
@@ -200,6 +212,8 @@ summary() {
     [ $((NOW - l)) -lt 86400 ] && still=1
   done < "$TMP/blamed.tsv"
   [ -n "$line" ] && finish_line "$line" "$still" "$lastseen"
+  sort -t "$(printf '\t')" -k1,1rn -k2,2rn "$TMP/summary.txt" | head -3 | cut -f3-
+  n=$(grep -c '' "$TMP/summary.txt"); [ "$n" -gt 3 ] && say "  ($((n - 3)) older changes were also followed by problems)"
   if [ ! -s "$TMP/blamed.tsv" ]; then
     local fp lc
     fp=$(awk -F'\t' -v s="$SINCE" '$2=="P" && $1>=s' "$EV" | sort -n | head -1)
@@ -213,9 +227,10 @@ summary() {
     fi
   fi
 }
-finish_line() {
-  if [ "$2" = 1 ]; then say "  SUMMARY: $1. Still happening (last $(ago_txt $((NOW - $3))))."
-  else say "  SUMMARY: $1. It has not happened again since $(lower1 "$(when_txt "$3")")."; fi
+finish_line() {   # -> summary.txt: still happening (1/0), last seen, the sentence
+  if [ "$2" = 1 ]; then set -- "$1. Still happening (last $(ago_txt $((NOW - $3))))." 1 "$3"
+  else set -- "$1. It has not happened again since $(lower1 "$(when_txt "$3")")." 0 "$3"; fi
+  printf '%s\t%s\t  SUMMARY: %s\n' "$2" "$3" "$1" >> "$TMP/summary.txt"
 }
 
 list_all() {
@@ -231,8 +246,51 @@ list_all() {
   [ $i -le 20 ] || say "  and $((i - 20)) more"
   local probs
   probs=$(awk -F'\t' -v s="$SINCE" '$2=="P" && $1>=s {if (!($3 in f)) {f[$3]=$1; t[$3]=$4; o[++n]=$3} c[$3]++}
-    END {for (i=1;i<=n && i<=6;i++) {x=t[o[i]]; sub(/ started /, " kept ", x); printf "%s%s (%d times)", (i>1?"; ":""), x, c[o[i]]}}' "$EV")
+    END {for (i=1;i<=n && i<=6;i++) {x=t[o[i]]; m=c[o[i]]; if (m > 1) sub(/ started /, " kept ", x); printf "%s%s (%s)", (i>1?"; ":""), x, (m > 1 ? m " times" : "once")}; if (n > 6) printf "; and %d more", n - 6}' "$EV")
   say "  Problems in the same period: ${probs:-none found}"
+  probs=$(awk -F'\t' -v s="$SINCE" '$2=="1" && $1>=s' "$TMP/others.tsv" | head -5 | while IFS= read -r t; do printf '%s; ' "$(named "$t")"; done)
+  [ -z "$probs" ] || say "  Changed by Unbrick's other tools: ${probs%; }"
+}
+
+# ------------------------------------------------------------ what other Unbrick tools changed here
+outstanding() {   # is there anything in this record that hasn't been put back yet?
+  local d; d=$(dirname "$1")
+  case "$(basename "$d")" in undone-*) return 1 ;; esac
+  [ -e "$d/undone" ] || [ -e "$d/UNDONE" ] && return 1
+  [ -d "$1" ] && return 0
+  [ -n "$(head -c 1000000 "$1" 2>/dev/null | grep -v '^NOTE' | tr '\n' ' ' | sed -E 's/"[^"]*"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]//g' | tr -d '][{}, \t\r')" ]
+}
+others() {   # time, 1 = surely this Mac (c = only made copies), name, how to undo it; newest first (records.tsv says where each tool keeps its list)
+  local tab name sys how where spot sure b rest f t pc
+  tab=$(printf '\t'); pc=${ID#mac-}; pc=${pc:0:8}
+  tr -d '\r' < "$HERE/records.tsv" 2>/dev/null | while IFS="$tab" read -r name sys how where; do
+    case "$name" in '#'*|'') continue ;; esac
+    case "$sys" in *M*) ;; *) continue ;; esac
+    [ "$how" = "-" ] && how="open More tools, \"$name\", and press Undo"
+    for spot in "$(printf '%s' "$where" | sed "s/{pc}/$pc/")" "$(printf '%s' "$where" | sed 's/-{pc}//')"; do   # older versions had no code
+      sure=0; rest=${spot#*\}/}
+      case "$spot" in *"-$pc-"*) sure=1 ;; esac
+      case "$spot" in
+        '{stick}'/*) set -- "$STICK" ;;
+        '{reports}'/*) set -- "$STICK/Reports" "${TMPDIR:-/tmp}/unbrick-reports" ;;
+        '{home}'/*) sure=1; if [ -n "$R" ]; then set -- "$R"/Users/*; else set -- "${UNBRICK_HOME:-$HOME}" "$HOME" "/Users/${SUDO_USER:-Shared}"; fi ;;
+        /*) sure=1; rest=${spot#/}; set -- "$R/" ;;
+        *) continue ;;
+      esac
+      case "$sys" in *c*) sure=c ;; esac
+      for b in "$@"; do
+        ( cd "$b" 2>/dev/null || exit 0; IFS=
+          for f in $rest; do
+            [ -e "$f" ] && outstanding "$f" || continue
+            t=$(stat -f %m "$f" 2>/dev/null); num "$t" && printf '%s\t%s\t%s\t%s\n' "$t" "$sure" "$name" "$how"
+          done )
+      done
+    done
+  done | sort -rn | awk -F'\t' '!seen[$3]++'
+}
+named() {   # "Louder speakers (today at 14:02)" from one line of others
+  printf '%s (%s%s)' "$(printf '%s' "$1" | cut -f3)" "$(lower1 "$(when_txt "$(printf '%s' "$1" | cut -f1)")")" \
+    "$(case "$(printf '%s' "$1" | cut -f2)" in 1) ;; c) echo ", only made copies" ;; *) echo ", from this stick, maybe on another computer" ;; esac)"
 }
 
 # ------------------------------------------------------------ the undo log
@@ -250,13 +308,13 @@ log_latest() {  # newest state of every entry, oldest first
     END { for (i=1;i<=n;i++) { w = (c[1,o[i]]+0 > c[0,o[i]]+0) ? 1 : 0; print s[w,o[i]] } }' | sort -t "$(printf '\t')" -k1,1
 }
 
-already_moved() { log_latest | awk -F'\t' -v p="$1" '$3=="done" && $6==p {f=1} END {exit !f}'; }
+already_moved() { [ ! -e "$1" ] && log_latest | awk -F'\t' -v p="$1" '$3=="done" && $6==p {f=1} END {exit !f}'; }
 
 move_aside() {   # path kind [change time] -> moved into Quarantine on the same disk, logged first
   local src="$1" kind="$2" ctime="${3:-}" id dst
   id="$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
   dst="$QBASE/$id/$(basename "$src")"
-  if already_moved "$src"; then say "  $(basename "$src") was already moved aside earlier (undo: undo-mac.sh undo)"; return 0; fi
+  if already_moved "$src"; then say "  $(basename "$src") was already moved aside earlier (Undo puts it back)"; return 0; fi
   mkdir -p "$QBASE/$id" 2>/dev/null || { warn "couldn't make the Quarantine folder, so nothing was moved."; return 1; }
   log_add "$id" "$(date +%s)" started "$kind" "move aside $(basename "$src")" "$src" "$dst" "$ctime" || { warn "can't write the undo log on the stick, so nothing was moved."; return 1; }
   if [ "$kind" = launch ] && [ -z "$R" ]; then
@@ -270,7 +328,7 @@ move_aside() {   # path kind [change time] -> moved into Quarantine on the same 
     printf '%s\n  was: %s\n  put it back: sudo mv "%s" "%s"\n' "$(basename "$src")" "$src" "$dst" "$src" >> "$QBASE/$id/RESTORE.txt"
     mkdir -p "$STICK/Quarantine/undo-$ID" 2>/dev/null && cat "$QBASE/$id/RESTORE.txt" >> "$STICK/Quarantine/undo-$ID/RESTORE.txt" 2>/dev/null
     log_add "$id" "$(date +%s)" done "$kind" "move aside $(basename "$src")" "$src" "$dst" "$ctime"
-    fixed "moved $(basename "$src") aside (it is kept, not deleted; undo: undo-mac.sh undo)"
+    fixed "moved $(basename "$src") aside (it is kept, not deleted; Undo puts it back)"
     return 0
   fi
   log_add "$id" "$(date +%s)" failed "$kind" "move aside $(basename "$src")" "$src" "$dst" "$ctime"
@@ -285,10 +343,26 @@ cmd_undo() {   # everything the last run moved (the run's number is the third pa
     st=$(printf '%s' "$row" | cut -f3)
     if [ "$st" = done ] || { [ "$st" = started ] && [ -e "$(printf '%s' "$row" | cut -f7)" ]; }; then printf '%s\n' "$row"; fi
   done)
-  [ -n "$rows" ] || { say "  Nothing to undo: Unbrick hasn't moved anything on this Mac."; return 0; }
+  others > "$TMP/others.tsv"
+  if [ -z "$rows" ]; then
+    if [ ! -s "$TMP/others.tsv" ]; then say "  Nothing to undo: Unbrick has no change on record here that can be put back."; return 0; fi
+    say "  This tool has nothing to undo itself. Changes made by other Unbrick tools:"
+    head -10 "$TMP/others.tsv" | while IFS= read -r row; do say "    $(named "$row")"; done
+    row=$( { grep "$(printf '^[0-9]*\t1\t')" "$TMP/others.tsv"; grep "$(printf '^[0-9]*\t0\t')" "$TMP/others.tsv"; cat "$TMP/others.tsv"; } | head -1)
+    if [ "$(printf '%s' "$row" | cut -f2)" = c ]; then say "  Next: nothing needs undoing. To take those copies away, $(printf '%s' "$row" | cut -f4)."
+    elif [ "$(printf '%s' "$row" | cut -f2)" = 1 ]; then say "  Next: to undo $(printf '%s' "$row" | cut -f3), $(printf '%s' "$row" | cut -f4)."
+    else say "  Next: if $(printf '%s' "$row" | cut -f3) was used on this Mac, $(printf '%s' "$row" | cut -f4)."; fi
+    return 0
+  fi
   last=$(printf '%s\n' "$rows" | tail -1 | cut -f1 | cut -d- -f3)
   printf '%s\n' "$rows" | awk -F'\t' -v p="$last" '{split($1, a, "-"); if (a[3]==p) r[++n]=$0; else n=0} END {for (i=n;i>0;i--) print r[i]}' > "$TMP/undo.tsv"
   while IFS= read -r row <&3; do undo_one "$row" || rc=1; done 3< "$TMP/undo.tsv"
+  last=$(( $(printf '%s\n' "$rows" | grep -c '') - $(grep -c '' "$TMP/undo.tsv") ))
+  [ $last -gt 0 ] && say "  Still in place: $last earlier change$([ $last -gt 1 ] && echo s) by this tool. Undo again to put back the next one."
+  row=$(awk -F'\t' '$2=="1" {printf "%s%s", (n++ ? ", " : ""), $3}' "$TMP/others.tsv")
+  [ -z "$row" ] || say "  Still in place, from other tools: $row. Undo each from its own card."
+  if [ $rc = 0 ] && grep -qv "$(printf '\tapp\tmove aside ')" "$TMP/undo.tsv"; then say "  Next: restart the Mac to finish."
+  elif [ $rc = 0 ]; then say "  Next: nothing more to do. It is back as it was."; fi
   return $rc
 }
 
@@ -298,7 +372,9 @@ undo_one() {
 $1
 EOF
   say "  Undoing: $what ($(lower1 "$(when_txt "$t")"))"
-  if [ -e "$from" ]; then warn "something new is already at $from, so the old one was left in $to."; return 1; fi
+  # trying these again can't help, so the next undo moves on to the change before
+  if [ -e "$from" ]; then log_add "$id" "$(date +%s)" undone "$kind" "$what" "$from" "$to" "$ctime"; warn "something new is already at $from, so the old one was left in $to."; return 1; fi
+  if [ ! -e "$to" ]; then log_add "$id" "$(date +%s)" undone "$kind" "$what" "$from" "$to" "$ctime"; warn "$(basename "$from") can't be put back: it is no longer in the Quarantine folder."; return 1; fi
   mkdir -p "$(dirname "$from")" 2>/dev/null
   if mv "$to" "$from" 2>/dev/null; then
     if [ "$kind" = launch ] && [ -z "$R" ]; then
@@ -313,17 +389,21 @@ EOF
 }
 
 cmd_history() {
-  local rows
-  rows=$(log_latest)
-  [ -n "$rows" ] || { say "  Unbrick hasn't changed anything on this Mac."; return 0; }
-  printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r id t st kind what from to ctime; do
+  local rows t
+  rows=$(log_latest); others > "$TMP/others.tsv"
+  [ -n "$rows" ] || [ -s "$TMP/others.tsv" ] || say "  Unbrick has no change on record here that can be put back."
+  [ -z "$rows" ] || printf '%s\n' "$rows" | while IFS="$(printf '\t')" read -r id t st kind what from to ctime; do
     say "  $(when_txt "$t"): $what [$st]"
   done
+  if [ -s "$TMP/others.tsv" ]; then
+    say "  Changes made by other Unbrick tools:"
+    while IFS= read -r t; do say "    $(named "$t"). To undo it, $(printf '%s' "$t" | cut -f4)."; done < "$TMP/others.tsv"
+  fi
+  say "  Changes to phones, cards and consoles are undone from that tool's own card."
 }
 
 cmd_snapshots() {
-  local before snaps s d t best="" first_prob
-  first_prob=$(awk -F'\t' 'NR==1{print $6}' "$TMP/blamed.tsv" 2>/dev/null)
+  local before snaps s d t best=""
   before=$(awk -F'\t' 'NR==1{print $2}' "$TMP/blamed.tsv" 2>/dev/null)
   [ -z "$R" ] || return 0
   snaps=$(tmutil listlocalsnapshots / 2>/dev/null | grep -o 'com.apple.TimeMachine.[0-9-]*' )
@@ -343,18 +423,19 @@ cmd_snapshots() {
   else
     say "  Time Machine: the snapshots on this Mac are all newer than the change, so they can't take it back."
   fi
-  : "$first_prob"
 }
 
 # ------------------------------------------------------------ main
 if [ "$CMD" = undo ]; then cmd_undo; exit $?; fi
 if [ "$CMD" = history ]; then cmd_history; exit 0; fi
 
+[ "$CMD" = snapshots ] || say "Looking at what changed in the last $DAYS days and when problems began. This can take a minute."
 collect_changes
 collect_problems
 correlate
 
 if [ "$CMD" = snapshots ]; then cmd_snapshots; exit 0; fi
+others > "$TMP/others.tsv"
 list_all
 summary
 
@@ -369,47 +450,65 @@ if [ "$CMD" = move-aside ]; then
   exit $rc
 fi
 
-if [ "$CMD" = auto ]; then
-  bad=0; acted=0
-  # Act only on a strong link, still happening in the last day: a system-wide problem (kernel panic; not low
-  # memory, which any big app causes) that began after the change, or the crashing app is the thing that changed. Other links are only reported.
-  awk -F'\t' -v now="$NOW" 'now - $7 < 86400 {
-      sig=$10; name=sig; sub(/^(crash|hang):/, "", name)
-      strong = (sig=="kernel")
-      if (!strong && name != sig && length(name) >= 3) { a=tolower($4); n=tolower(name); strong = index(a, n) > 0 }
-      if (strong) print $1; else weak[$1]=1 }
-    END { for (w in weak) print "weak\t" w }' "$TMP/blamed.tsv" > "$TMP/links.txt"
-  grep -v '^weak' "$TMP/links.txt" | sort -u > "$TMP/live.txt"
-  if grep -q '^weak' "$TMP/links.txt" && [ ! -s "$TMP/live.txt" ]; then
-    say "  The timing above may be a coincidence (an app crashing that has nothing to do with what changed), so nothing was moved."
-    say "  To move an item aside anyway, use its number from the list: sudo bash undo-mac.sh move-aside N"
-  fi
-  while read -r b; do
-    [ -n "$b" ] || continue
-    ct=$(awk -F'\t' -v b="$b" '$1==b {print $2; exit}' "$TMP/blamed.tsv")
-    # every start-up item and extension added within 30 minutes of that change came with it
-    awk -F'\t' -v t="$ct" '$2=="C" && ($3=="launch") && $1 >= t - 600 && $1 <= t + 600 {print $1 "\t" $5}' "$EV" | sort -u > "$TMP/items.txt"
-    if [ -s "$TMP/items.txt" ]; then
-      while IFS="$(printf '\t')" read -r it p; do
-        if already_moved "$p"; then say "  $(basename "$p") was already moved aside earlier (undo: undo-mac.sh undo)"; continue; fi
-        [ -e "$p" ] || continue
-        if [ "${MODE:-auto}" = ask ] && { : </dev/tty; } 2>/dev/null; then
-          printf '  Move %s aside? [y/N] ' "$(basename "$p")" >/dev/tty; a=""; read -r a </dev/tty
-          case "$a" in [yY]*) ;; *) say "  Move $(basename "$p") aside? -> no"; continue ;; esac
-        fi
-        if move_aside "$p" launch "$it"; then acted=1; else bad=1; fi
-      done < "$TMP/items.txt"
+# Act only on a strong link, still happening in the last day: a system-wide problem (kernel panic; not low
+# memory, which any big app causes) that began after the change, or the crashing app is the thing that changed. Other links are only reported.
+awk -F'\t' -v now="$NOW" 'now - $7 < 86400 {
+    sig=$10; name=sig; sub(/^(crash|hang):/, "", name)
+    strong = (sig=="kernel")
+    if (!strong && name != sig && length(name) >= 3) { a=tolower($4); n=tolower(name); strong = index(a, n) > 0 }
+    if (strong) print $1; else weak[$1]=1 }
+  END { for (w in weak) print "weak\t" w }' "$TMP/blamed.tsv" > "$TMP/links.txt"
+grep -v '^weak' "$TMP/links.txt" | sort -un > "$TMP/live.txt"
+
+bad=0; acted=0; asked=0; could=0; by_hand=""; hand_kind=""; apple=0; earlier=0; again=0
+while read -r b; do
+  [ -n "$b" ] || continue
+  ct=$(awk -F'\t' -v b="$b" '$1==b {print $2; exit}' "$TMP/blamed.tsv")
+  # every start-up item and extension added within 10 minutes of that change came with it
+  awk -F'\t' -v t="$ct" '$2=="C" && ($3=="launch") && $1 >= t - 600 && $1 <= t + 600 {print $1 "\t" $5}' "$EV" | sort -u > "$TMP/items.txt"
+  while IFS="$(printf '\t')" read -r it p; do
+    if already_moved "$p"; then earlier=1; t=$(log_latest | awk -F'\t' -v p="$p" '$3=="done" && $6==p {t=$2} END {print t}')
+      awk -F'\t' -v b="$b" -v t="$t" '$1==b && $7 > t {f=1} END {exit !f}' "$TMP/blamed.tsv" && again=1
+      [ "$CMD" = list ] || say "  $(basename "$p") was already moved aside earlier (Undo puts it back)"; continue; fi
+    [ -e "$p" ] || continue
+    could=1
+    [ "$CMD" = auto ] || continue
+    if [ "${MODE:-auto}" = ask ] && { : </dev/tty; } 2>/dev/null; then
+      printf '  Move %s aside? [y/N] ' "$(basename "$p")" >/dev/tty; a=""; read -r a </dev/tty
+      case "$a" in [yY]*) ;; *) say "  Move $(basename "$p") aside? -> no"; asked=1; continue ;; esac
     fi
-    awk -F'\t' -v t="$ct" '$2=="C" && ($3=="kext" || $3=="app") && $1 >= t - 600 && $1 <= t + 600 {print $3 "\t" $4}' "$EV" | sort -u |
-    while IFS="$(printf '\t')" read -r k x; do
-      n=$(awk -F'\t' -v x="$x" '$4==x {print NR; exit}' "$TMP/changes.tsv")
-      say "  It came with: $x. To move it aside too: sudo bash undo-mac.sh move-aside $n"
-    done
-    ck=$(awk -F'\t' -v b="$b" '$1==b {print $3; exit}' "$TMP/blamed.tsv")
-    case "$ck" in update) say "  macOS updates can't be taken back one by one; see the Time Machine line below, or wait for Apple's fix."; bad=1 ;; esac
-  done < "$TMP/live.txt"
-  cmd_snapshots
-  [ $acted = 1 ] && say "  If anything looks worse, one command puts it all back: sudo bash undo-mac.sh undo"
-  exit $bad
+    if move_aside "$p" launch "$it"; then acted=1; else bad=1; fi
+  done < "$TMP/items.txt"
+  awk -F'\t' -v t="$ct" '$2=="C" && ($3=="kext" || $3=="app") && $1 >= t - 600 && $1 <= t + 600 {print $3 "\t" $4}' "$EV" | sort -u > "$TMP/items.txt"
+  while IFS="$(printf '\t')" read -r k x; do
+    n=$(awk -F'\t' -v x="$x" '$4==x {print NR; exit}' "$TMP/changes.tsv")
+    by_hand="$n"; hand_kind="$k"
+    [ "$x" = "$(awk -F'\t' -v b="$b" '$1==b {print $4; exit}' "$TMP/blamed.tsv")" ] || say "  It came with: $x."
+  done < "$TMP/items.txt"
+  ck=$(awk -F'\t' -v b="$b" '$1==b {print $3; exit}' "$TMP/blamed.tsv")
+  [ "$ck" = update ] && { apple=1; bad=1; }
+done < "$TMP/live.txt"
+[ -s "$TMP/live.txt" ] && cmd_snapshots
+hand="type: sudo bash '$HERE/undo-mac.sh' move-aside $by_hand (Undo puts it back)."
+
+if [ $acted = 1 ]; then say "  Next: restart the Mac and see if the trouble has gone. If anything looks worse, $(press Undo undo) to put it all back."
+elif [ $bad = 1 ] && [ $could = 1 ] && [ "$CMD" = auto ]; then say "  Next: nothing was changed; the line above says why."
+elif [ $asked = 1 ]; then say "  Next: nothing was changed."
+elif [ $could = 1 ]; then say "  Next: $(press Fix auto) to move the start-up items that came with that change aside. They are kept, and Undo puts them back."
+elif [ "$hand_kind" = app ]; then say "  Next: look for a newer version of that app. To take it away until there is one, $hand"
+elif [ -n "$by_hand" ]; then say "  Next: to move that extension aside, $hand"
+elif [ $apple = 1 ]; then say "  Next: a macOS update can't be taken back on its own. Install Apple's next update when it comes, or go back to an older backup."
+elif [ $earlier = 1 ] && [ $again = 0 ]; then say "  Next: that change was already moved aside, and there has been no trouble since. Use the Mac as normal."
+elif [ $earlier = 1 ]; then say "  Next: that change was already moved aside and the trouble goes on, so the cause is something else. Try Unbrick's Repair."
+elif grep -q '^weak' "$TMP/links.txt"; then
+  say "  Next: nothing was moved, because the timing may be a coincidence (what fails has no clear link to what changed). To move an item aside anyway, use its number from the list: sudo bash '$HERE/undo-mac.sh' move-aside N"
+else
+  fp=$(awk -F'\t' -v s="$SINCE" '$2=="P" && $1>=s {print $1}' "$EV" | sort -n | head -1)
+  near=$(awk -F'\t' -v f="${fp:-0}" -v w="$WINDOW" '$2=="1" && f >= $1 && f - $1 <= w' "$TMP/others.tsv" | head -1)
+  if [ -n "$near" ]; then say "  Next: $(printf '%s' "$near" | cut -f3) changed something just before the first problem. To undo that, $(printf '%s' "$near" | cut -f4)."
+  elif [ -s "$TMP/blamed.tsv" ]; then say "  Next: nothing to undo. The trouble has not come back by itself since."
+  elif [ -n "$fp" ]; then say "  Next: undoing a change is unlikely to help here. Try Unbrick's Repair instead."
+  else say "  Next: nothing to do. No change here needs undoing."; fi
 fi
+[ "$CMD" = auto ] && exit $bad
 exit 0

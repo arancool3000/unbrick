@@ -181,7 +181,7 @@ EOF
   3) cat <<'EOF'
     a. Connect both Macs to power.
     b. Hold the power (Touch ID) button up to 10 seconds until the broken Mac turns off.
-    c. Press and hold all four together for about 3 seconds:
+    c. Press and release the power button, then IMMEDIATELY press and hold all four together for about 3 seconds:
          Left Control + Left Option + Right Shift + power button
        then let go.
 EOF

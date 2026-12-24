@@ -21,4 +21,3 @@ tool: backups
 
 ## When to stop and get a pro
 - Backup disk makes noises: replace it.
-- Always back up important files before bigger fixes.

@@ -8,7 +8,7 @@ FILES = ["windows-scan-fix.ps1", "behaviour-windows.ps1", "guardian.ps1", "defen
 PWSH = os.environ.get("UNBRICK_PWSH") or shutil.which("pwsh")
 need = unittest.skipUnless(PWSH, "PowerShell is not installed")
 def src(n):
-    with open(os.path.join(SAF, n), encoding="utf-8", newline="") as f: return f.read()
+    with open(os.path.join(SAF, n), encoding="utf-8") as f: return f.read()
 def noise(seed, n): return random.Random(seed).randbytes(n)
 
 class Static(unittest.TestCase):
@@ -36,7 +36,7 @@ class Run(unittest.TestCase):
         f = self.put("run.ps1", text)
         env = dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1", POWERSHELL_TELEMETRY_OPTOUT="1", HOME=self.p("tmp"), TEMP=self.p("tmp"),
                    SystemDrive=self.d, SystemRoot=self.p("Windows"), ProgramData=self.p("pd"), ProgramFiles=self.p("pf"), COMPUTERNAME="PC", USERPROFILE=self.p("Users", "Jo"))
-        r = subprocess.run([PWSH, "-NoProfile", "-File", f], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run([PWSH, "-NoProfile", "-File", f], env=env, capture_output=True, text=True, errors="replace", timeout=60, stdin=subprocess.DEVNULL)
         return r.stdout + r.stderr
     def script(self, n):      # a copy that thinks it is an administrator, with paths this system understands
         t = src(n).replace("if (-not $isAdmin)", "if ($false)").replace("(IsAdmin)", "($true)").replace("$env:SystemDrive\\Users", "$env:SystemDrive/Users")
@@ -77,7 +77,7 @@ class Run(unittest.TestCase):
     def test_quarantine_twice(self):
         f = self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertFalse(os.path.exists(f))
         self.assertIn("already quarantined", self.quar(f + ".unbrick-quarantined"))
-        self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertEqual(len(os.listdir(self.p("Users", "Jo"))), 2)
+        self.put("Users/Jo/a.exe", "MZ"); self.assertIn("FIXED", self.quar(f)); self.assertEqual(len([n for n in os.listdir(self.p("Users", "Jo")) if n.startswith("a.exe.")]), 2)
     def test_quarantine_garbled_accents(self):
         f = self.put("Users/José/a.exe", "MZ")
         o = self.quar(f.encode().decode("latin-1"), extra="[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591)")
@@ -85,18 +85,19 @@ class Run(unittest.TestCase):
 
     # ---- the main scan's ClamAV step
     def clam(self, lines, code):
+        if os.name == "nt": self.skipTest("the stand-in scanner is a shell script")      # real Windows runs the real check instead
         self.put("clam.sh", "#!/bin/sh\necho \"$@\" >'%s'\ncat <<'E'\n%s\nE\nexit %d\n" % (self.p("args"), lines, code)); os.chmod(self.p("clam.sh"), 0o755)
         self.put("db/x.cvd", "x"); t = self.part("windows-scan-fix.ps1", "    $hits = 0; $broken", "\n  }\n\n  $mp = $null")
         fn = self.part("windows-scan-fix.ps1", "function Has-OnlineOnly", "function GB")
-        return self.ps(f"function Say($t) {{ $t }}\nfunction Profiles {{}}\nfunction Note-Failure {{}}\n{fn}\n$Mode = 'scan'; $clam = '{self.p('clam.sh')}'; $db = '{self.p('db')}'\n{t}")
+        return self.ps(f"function Say($t) {{ $t }}\nfunction Warn($t) {{ \"WARNING $t\" }}\nfunction Alert($t) {{ \"ALERT $t\" }}\nfunction Profiles {{}}\nfunction Note-Failure {{}}\nfunction Next-Step {{}}\n{fn}\n$limit = 9; $Mode = 'scan'; $clam = '{self.p('clam.sh')}'; $db = '{self.p('db')}'\n{t}")
     def test_locked_files_are_not_a_broken_database(self):
         o = self.clam("WARNING: Can't open file C:\\Users\\Jo\\NTUSER.DAT: Permission denied\nC:\\x: Access denied ERROR", 2)
-        self.assertIn("nothing found (2 files", o); self.assertNotIn("WARNING", o)
+        self.assertIn("nothing found (0 files checked, 2 in use", o); self.assertNotIn("WARNING", o)
     def test_broken_database_is_reported(self):
         self.assertIn("could not run properly", self.clam("LibClamAV Error: cli_loaddbdir: No supported database files found in x", 2))
-        self.assertIn("could not run properly", self.clam("", 134)); self.assertIn("ClamAV: nothing found\n", self.clam("", 0))
+        self.assertIn("could not run properly", self.clam("", 134)); self.assertIn("ClamAV: nothing found (1 files checked)\n", self.clam("C:\\a: OK", 0)); self.assertIn("could not run properly", self.clam("", 0))
     def test_many_hits_are_capped(self):
-        o = self.clam("\n".join(f"C:\\f{i}: Bad.X FOUND" for i in range(500)), 1); self.assertLess(o.count("FOUND: Bad.X"), 11); self.assertIn("500 files in total", o)
+        o = self.clam("\n".join(f"C:\\f{i}: Bad.X FOUND" for i in range(500)), 1); self.assertLess(o.count("Bad.X"), 11); self.assertIn("500 suspicious files in total", o)
 
     # ---- self-repair
     def test_unclear_sfc_answer_repairs_nothing(self):
@@ -122,7 +123,10 @@ $av = $true
     def test_shield_install_twice_then_undo(self):
         s = self.script("defender-shield.ps1")
         o = self.ps(self.SHIELD + f"& '{s}' install; & '{s}' install; & '{s}' uninstall; \"END $($pref.ids.Count) $($pref.acts -join ',') $($pref.pua) $($pref.net)\"")
-        self.assertIn("END 1 2 2 0", o); self.assertIn("8 of 8", o)
+        self.assertIn("END 1 2 2 0", o); self.assertIn("8 of 8", o); self.assertFalse(os.path.exists(self.p("pd", "UnbrickShield")), "its folder stays behind")
+    def test_self_repair_leaves_nothing_behind(self):
+        s = self.script("selfheal-windows.ps1"); self.put("pd/UnbrickSelfHeal/selfheal.log", "x installed")
+        o = self.ps(self.SHIELD + f"function Get-ScheduledTask {{}}; & '{s}' uninstall"); self.assertIn("FIXED Self-repair schedule removed", o); self.assertFalse(os.path.exists(self.p("pd", "UnbrickSelfHeal")))
     def test_shield_honest_when_it_cannot(self):
         s = self.script("defender-shield.ps1")
         self.assertNotIn("FIXED", self.ps(self.SHIELD + f"$av = $false; & '{s}' install")); self.assertNotIn("FIXED", self.ps(self.SHIELD + f"$deny = $true; & '{s}' install"))

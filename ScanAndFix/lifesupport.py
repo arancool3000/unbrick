@@ -7,13 +7,13 @@ the measures that buy time. Every measure is recorded and `lifesupport.py undo` 
   failing SSD or HDD       copy your files off first, then cut the writes that wear it out (hibernation file,
                            logs and temp files to memory on Linux/Pi) so it lasts as long as possible
   failing memory (RAM)     shows how to fence off the bad part once a memory test has found it
-  "please replace me"      Windows 10/11: stays on its current version (still getting security fixes) instead
-  upgrade pop-ups          of pushing an upgrade the machine can't handle; turns off the upgrade nags
+  "please replace me"      Windows 10/11: stays on its current version instead of pushing an upgrade the machine
+  upgrade pop-ups          can't handle; turns off the upgrade nags
   one program hogging it   lowers that program's priority so the rest of the computer stays usable
   junk and fake software   hands over to the scam check and everyday fixes
 MODE=scan only explains; MODE=auto applies the measures.   python3 lifesupport.py [undo]
 """
-import json, os, platform, re, subprocess, sys, time
+import json, os, platform, re, subprocess, sys, threading, time
 
 OS = platform.system(); MODE = (os.environ.get("MODE") or "scan").lower()
 HERE = os.path.dirname(os.path.abspath(__file__)); STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
@@ -33,12 +33,19 @@ def save(a):
     os.makedirs(STATE, exist_ok=True)
     with open(LOG + ".tmp", "w") as f: json.dump(a, f, indent=1)
     os.replace(LOG + ".tmp", LOG)
+def this_pc():   # undo belongs to one computer, and the stick moves between them ("" = can't tell)
+    try: sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import slowpc; return slowpc.this_pc()
+    except Exception: return ""
 def remember(kind, data):
     a = saved() if os.path.isfile(LOG) else []
-    a.append({"kind": kind, "data": data, "at": time.strftime("%F %T")}); save(a)
+    a.append({"kind": kind, "data": data, "at": time.strftime("%F %T"), "pc": this_pc()}); save(a)
 def can_undo():
     """No note of the old setting, no change: a full or read-only stick must not leave something that can't be put back."""
-    try: save(saved() if os.path.isfile(LOG) else []); return True
+    try:
+        if os.path.isfile(LOG): saved()                   # must still be readable, or adding to it would lose what's there
+        os.makedirs(STATE, exist_ok=True); t = os.path.join(STATE, ".test")
+        with open(t, "w") as f: f.write("x" * 4096)
+        os.remove(t); return True
     except (OSError, ValueError): warn("the undo notes can't be saved on the stick (is it full or write-protected?), so nothing was changed."); return False
 def pm_custom(key):
     """Mac power setting per source: {"-c": plugged in, "-b": on battery}."""
@@ -49,51 +56,70 @@ def pm_custom(key):
         m = re.match(rf"\s+{key}\s+(\d+)", l)
         if m: out[flag] = m.group(1)
     return out
-def tool(name, *args):
-    p = os.path.join(HERE, name)
-    if not os.path.isfile(p): return ""
-    r = run([sys.executable, p, *args], 600)
-    return (r.stdout or "") + (r.stderr or "")
 
 # ---------------- what's wrong ----------------
+# heat that is hurting it now. "Slowed itself down 200 times" is normal for a thin laptop under load, so that is only mentioned
+HOT = re.compile(r"PROBLEM: .*(?:\bhot\b|temperature|\bfan\b|overheat)|WORTH KNOWING: .*(?:slowing its processor to \d+% right now|hot enough to slow itself down|thermal pressure '(?:Heavy|Trapping|Sleeping)')", re.I)
+RAM = re.compile(r"PROBLEM: .*memory", re.I)
+
+def told(out):
+    """What a doctor reported: [(its line, its advice)] for problems and for things worth knowing."""
+    L = [l.strip() for l in out.splitlines()]
+    return [(l, L[i + 1] if L[i + 1:] and L[i + 1].startswith("What to do:") else "") for i, l in enumerate(L) if l.startswith(("PROBLEM:", "WORTH KNOWING:"))]
+
 def assess():
-    say("[1/2] Finding what's wearing this computer out")
+    say("[1/3] Looking at the temperature, memory and disk")
     say("  (How it works: Unbrick's hardware, disk and slow-computer doctors read the computer's own sensors and logs.)")
-    def rc_out(name, *args):
+    def rc_out(name, *args, **env):
         q = os.path.join(HERE, name)
         if not os.path.isfile(q): return -1, ""
-        try: r = subprocess.run([sys.executable, q, *args], capture_output=True, text=True, timeout=600, errors="replace", env=dict(os.environ, MODE="scan"))
+        try: r = subprocess.run([sys.executable, q, *args], capture_output=True, text=True, timeout=600, errors="replace", env=dict(os.environ, MODE="scan", **env))
         except Exception: return -1, ""
         return r.returncode, (r.stdout or "")
-    problems = lambda out: [l.strip() for l in out.splitlines() if l.strip().startswith("PROBLEM")]
-    hrc, heat = rc_out("hwdetective.py", "heat"); mrc, mem = rc_out("hwdetective.py", "memory")
-    drc, dout = rc_out("diskguard.py", "check", "--json"); _, slow = rc_out("slowpc.py")
-    hog = re.findall(r"SLOWING IT DOWN: '(.+)' is using (\d+)% of a processor core", slow)
+    got = {}
+    jobs = [threading.Thread(target=lambda k=k, c=c: got.update({k: rc_out(*c)})) for k, c in
+            (("heat", ("hwdetective.py", "heat")), ("ram", ("hwdetective.py", "memory")), ("disk", ("diskguard.py", "check", "--json")))]
+    for j in jobs: j.start()                              # each one mostly waits for the computer to answer, so they wait together
+    for j in jobs: j.join()
+    (hrc, heat), (mrc, mem), (drc, dout) = got["heat"], got["ram"], got["disk"]
     st = {}
     for l in dout.splitlines():
         if l.startswith("{"):
             try: st = json.loads(l)
             except ValueError: pass
-    grades = [d.get("grade") for d in st.get("disks") or []]
-    f = {"heat": bool(problems(heat)) or hrc == 3, "disk": drc == 3 and "failing" in grades, "ram": bool(problems(mem)) or mrc == 3,
-         "hog": [h for h in hog if int(h[1]) >= 50]}
-    read_ok = lambda rc, out: rc in (0, 1) and any(l.strip().startswith("ok:") for l in out.splitlines())
+    disks = st.get("disks") or []; grades = [d.get("grade") for d in disks]
+    dying = [d for d in disks if d.get("grade") == "failing"] if drc == 3 else []
+    hot, ram = [x for x in told(heat) if HOT.search(x[0])], [x for x in told(mem) if RAM.search(x[0])]
+    # the measures below only help a disk this computer runs from
+    f = {"heat": bool(hot), "disk": any(d.get("system", True) for d in dying), "ram": bool(ram)}
+    f["other"] = [x for x in told(heat) + told(mem) if x not in hot + ram and x[0].startswith("PROBLEM")]
+    read_ok = lambda rc, out: rc in (0, 1, 3) and any(l.strip().startswith(("ok:", "PROBLEM:", "WORTH KNOWING:")) for l in out.splitlines())
     f["unchecked"] = [n for n, k, done in (("temperature", "heat", read_ok(hrc, heat)), ("disk", "disk", bool(grades) and "unknown" not in grades),
                                            ("memory", "ram", read_ok(mrc, mem))) if not f[k] and not done]
-    for k, n, bad, good in (("heat", "temperature", "it's overheating (a fan may be failing)", "temperatures are fine"),
-                            ("disk", "disk", "its disk is failing", "the disk is healthy"),
-                            ("ram", "memory", "its memory is reporting errors", "no memory errors on record")):
-        if f[k]: say(f"  PROBLEM: {bad}")
+    for k, n, out, bad, good in (("disk", "disk", "", "its disk is failing", "the disk is healthy"),
+                                 ("heat", "temperature", heat, "it's overheating (a fan may be failing)", "temperatures are fine"),
+                                 ("ram", "memory", mem, "its memory is reporting errors", "no memory errors on record")):
+        notes = [x for x in told(out) if x[0].startswith("WORTH") and x not in hot]
+        if f[k]: say(f"  PROBLEM: {bad}" + (f": {(hot if k == 'heat' else ram)[0][0].split(': ', 1)[1]}" if k != "disk" else ""))
         elif n in f["unchecked"]: say(f"  not checked: this computer didn't say how its {n} is, so Unbrick can't tell")
-        elif k == "disk" and drc == 3: say("  PROBLEM: a disk's cable or connection is dropping out. Reseat or replace its cable.")
+        elif k == "disk" and dying: f["other"].append((f"PROBLEM: {dying[0].get('name')}, a second disk, is failing.", "What to do: press 'Copy my files off' now, then replace it."))
+        elif k == "disk" and drc == 3: f["other"].append(("PROBLEM: a disk's cable or connection is dropping out.", "What to do: reseat or replace its cable."))
         elif k == "disk" and "worn" in grades: say("  WORTH KNOWING: a disk is wearing out but still works. Back up your files soon.")
-        else: say(f"  ok: {good}")
+        elif not notes and not any(x in f["other"] for x in told(out)): say(f"  ok: {good}")
+        for x in notes[:3]: say("  " + x[0])
+    for what, todo in f["other"]: say("  " + what); todo and say("     " + todo)
+    say("[2/3] Looking for a program that hogs it (about half a minute)")
+    _, slow = rc_out("slowpc.py", UNBRICK_DISK_RECENT="1")          # it asks about the disk too: the answer from a moment ago will do
+    f["hog"] = [h for h in re.findall(r"SLOWING IT DOWN: '(.+)' is using (\d+)% of a processor core", slow) if int(h[1]) >= 50]
     if f["hog"]: say(f"  PROBLEM: {f['hog'][0][0]} is taking {f['hog'][0][1]}% of a processor core")
+    elif slow: say("  ok: no single program is hogging it")
     return f
 
 # ---------------- measures ----------------
+def does(doing, do): return doing if MODE == "auto" else "Fix would " + do
+
 def cap_cpu(pct=70):
-    say(f"  Overheating: capping the processor at {pct}% of its top speed (less heat, slightly slower, far longer life).")
+    say(f"  Overheating: {does('capping', 'cap')} the processor at {pct}% of its top speed (less heat, a little slower).")
     if MODE != "auto" or not can_undo(): return
     if OS == "Linux":
         old = {}
@@ -129,19 +155,19 @@ def cap_cpu(pct=70):
         else: warn("the processor speed couldn't be capped (it needs admin rights).")
 
 def save_disk():
-    say("  Failing disk: first copy your files off (More tools > Copy my files off), then cut the writes that wear it out.")
+    say(f"  Failing disk: {does('cutting', 'cut')} the writes that wear it out. This buys time, it doesn't repair the disk.")
     if MODE != "auto" or not can_undo(): return
     if OS == "Windows":
         hib = lambda: ps("(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power').HibernateEnabled").strip()
         if hib() != "1": say("  Hibernation is already off."); return
         remember("win-hibernate", "on"); run(["powercfg", "/h", "off"])
-        if hib() == "0": fixed("hibernation file switched off (it rewrote GBs every time)")
+        if hib() == "0": fixed("hibernation file switched off (it rewrote GBs every time). Save your work before sleep: a flat battery now loses it")
         else: warn("hibernation couldn't be switched off (it needs admin rights).")
     elif OS == "Darwin":
         old = pm_custom("hibernatemode")
         if not old or all(v == "0" for v in old.values()): say("  Sleep image writing is already off."); return
         remember("mac-hibernate", old); run(["pmset", "-a", "hibernatemode", "0"])
-        if all(v == "0" for v in pm_custom("hibernatemode").values()): fixed("sleep image writing switched off")
+        if all(v == "0" for v in pm_custom("hibernatemode").values()): fixed("sleep image writing switched off. Save your work before sleep: a flat battery now loses it")
         else: warn("sleep image writing couldn't be switched off (it needs admin rights).")
     elif OS == "Linux":
         ar = os.path.join(HERE, "activerepair.sh")
@@ -153,8 +179,8 @@ def save_disk():
             else: warn("ActiveRepair couldn't be switched on fully. Undo puts back what changed.")
 
 def ram_help():
-    say("  Memory errors: run 'Test this computer's memory' from the start menu; it lists the bad addresses.")
-    if OS == "Linux": say("  Then Unbrick can fence them off: fixers/gadgets/hwfix.sh ram-fence 0x… (the kernel never uses them again).")
+    say("  Memory errors: start this computer from the Unbrick stick and choose 'Test this computer's memory'; it lists the bad addresses.")
+    if OS == "Linux": say("  Then Unbrick can fence them off: fixers/gadgets/hwfix.sh ram-fence <address> (the kernel never uses them again).")
     elif OS == "Windows": say("  Windows can skip bad memory too: bcdedit /set {badmemory} badmemorylist <pages from the test>.")
     else: say("  On a Mac the memory is usually soldered: Apple Diagnostics (hold D at start-up) confirms it.")
 
@@ -162,8 +188,12 @@ def quiet_nags():
     if OS != "Windows": return
     ver = ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').DisplayVersion").strip()
     prod = "Windows 11" if "Windows 11" in ps("(Get-CimInstance Win32_OperatingSystem).Caption") else "Windows 10"
-    say(f"  Upgrade pop-ups: keep {prod} {ver} instead of pushing an upgrade this machine can't handle. Security fixes keep coming only while Microsoft supports {ver}.")
+    say(f"  Upgrade pop-ups: {does('keeping', 'keep')} {prod} {ver} instead of pushing an upgrade this machine can't handle. "
+        + ("Microsoft ended normal support for Windows 10 in October 2025, so take extra care online." if prod == "Windows 10" else f"Security fixes keep coming only while Microsoft supports {ver}."))
     if MODE != "auto" or not ver: return
+    try: ours = any(a["kind"] == "win-nags" for a in saved())
+    except (OSError, ValueError): ours = False
+    if ours: say("  Already done earlier by Unbrick."); return
     k = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"
     old = ps(f"if(Test-Path '{k}'){{ (Get-Item '{k}').Property -join ',' }}").strip()
     if old: say("  Someone (perhaps your work or school) already set update rules on this PC, so they were left alone."); return
@@ -179,9 +209,11 @@ CORE = {"kernel_task", "launchd", "windowserver", "coreaudiod", "loginwindow", "
         "kwin_wayland", "pipewire", "wireplumber", "pulseaudio", "sshd", "system", "registry", "idle", "csrss", "wininit", "winlogon", "services", "lsass", "smss", "svchost",
         "dwm", "audiodg", "memory compression", "secure system", "explorer", "finder", "dock"}
 
+def is_core(name): return name.lower() in CORE or name.startswith("kworker")
+
 def calm_hog(name):
-    if name.lower() in CORE or name.startswith("kworker"): say(f"  {name} is part of the system itself, so its priority is left alone. Restart the computer if it stays this busy."); return
-    say(f"  {name} is hogging the processor: lowering its priority so everything else stays responsive.")
+    if is_core(name): say(f"  {name} is part of the system itself, so its priority is left alone. Restart the computer if it stays this busy."); return
+    say(f"  {name} is hogging the processor: {does('lowering', 'lower')} its priority so everything else stays responsive.")
     if MODE != "auto": return
     if OS == "Windows":
         q = name.replace("'", "''")
@@ -194,16 +226,22 @@ def calm_hog(name):
     fixed(f"{name} now runs at low priority (until it's restarted)")
 
 # ---------------- undo ----------------
+NAMES = {"cpu-linux": "the processor's full speed", "cpu-mac": "Low Power Mode as it was", "cpu-win": "the processor's full speed", "win-hibernate": "hibernation",
+         "mac-hibernate": "the sleep image", "linux-activerepair": "the settings ActiveRepair changed", "win-nags": "upgrade offers"}
 def undo():
     if not os.path.isfile(LOG): say("Nothing to undo."); return 0
+    mine = lambda a: not a.get("pc") or not this_pc() or a["pc"] == this_pc()
+    others = [a for a in saved() if not mine(a)]
+    if others and len(others) == len(saved()): say("Nothing to undo here: the saved changes were made on another computer. Run Undo there."); return 0
     left = []
     def do(*cmd, t=120):
         if run(list(cmd), t).returncode != 0: raise OSError("refused")
-    for a in reversed(saved()):
+    for a in reversed([a for a in saved() if mine(a)]):
         k, d = a["kind"], a["data"]
         try:
             if k == "cpu-linux":
-                for p, v in d.items(): open(p + "/scaling_max_freq", "w").write(v)
+                for p, v in d.items():
+                    if os.path.isdir(p): open(p + "/scaling_max_freq", "w").write(v)      # gone: a different kernel, which starts at full speed
             elif k in ("cpu-mac", "mac-hibernate"):
                 for flag, v in (d if isinstance(d, dict) else {"-a": d}).items(): do("pmset", flag, "lowpowermode" if k == "cpu-mac" else "hibernatemode", v)
             elif k == "cpu-win":
@@ -213,23 +251,34 @@ def undo():
             elif k == "linux-activerepair": do("bash", os.path.join(HERE, "activerepair.sh"), "off", t=300)
             elif k == "win-nags": ps("Remove-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name TargetReleaseVersion,ProductVersion,TargetReleaseVersionInfo -ErrorAction SilentlyContinue")
             if k == "win-nags" and ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -ErrorAction SilentlyContinue).TargetReleaseVersionInfo").strip(): raise OSError("refused")
-            fixed(f"put back: {k}")
-        except Exception: left.insert(0, a); warn(f"couldn't put back {k}. Run Undo again as administrator.")
-    if left: save(left); return 1
-    os.rename(LOG, LOG + time.strftime(".undone-%Y%m%d-%H%M%S")); return 0
+            fixed(f"put back {NAMES.get(k, k)}")
+        except Exception: left.insert(0, a); warn(f"couldn't put back {NAMES.get(k, k)}. Run Undo again as administrator.")
+    if left: save(others + left); return 1
+    if others: save(others); say("Everything Life support changed here is back as it was. Changes made on another computer are kept for Undo there."); return 0
+    os.rename(LOG, LOG + time.strftime(".undone-%Y%m%d-%H%M%S")); say("Everything Life support changed is back as it was."); return 0
 
 def main(a):
     if a and a[0] == "undo": return undo()
     say("Life support: finding what's wearing this computer out, then buying it time.")
     f = assess()
-    say("[2/2] Measures" + ("" if MODE == "auto" else " (Check only: nothing is changed; Fix applies them)"))
-    if f["heat"]: cap_cpu()
+    wrong = [w for k, w in (("disk", "its disk is failing"), ("heat", "it's overheating"), ("ram", "its memory is faulty")) if f[k]]
+    say("[3/3] Measures" + ("" if MODE == "auto" else " (check only: nothing is changed)"))
     if f["disk"]: save_disk()
+    if f["heat"]: cap_cpu()
     if f["ram"]: ram_help()
-    if f["heat"] or f["disk"] or f["ram"]: quiet_nags()
-    if f["hog"]: calm_hog(f["hog"][0][0])
-    if not (f["heat"] or f["disk"] or f["ram"] or f["hog"]): say("  No life-threatening problems found" + (f", but not everything could be checked ({', '.join(f['unchecked'])})" if f["unchecked"] else "") + ". Everyday tune-ups: More tools > Slow computer doctor / Everyday fixes.")
-    say("  Junk and fake 'cleaner' software: run More tools > Scam and spying check and Everyday fixes.")
+    if wrong: quiet_nags()
+    if f["hog"]: calm_hog(f["hog"][0][0]); wrong.append(f"{f['hog'][0][0]} is hogging the processor")
+    if not wrong: say("  None needed.")
+    say("")
+    miss = f" (not checked: {', '.join(f['unchecked'])})" if f["unchecked"] else ""
+    if not wrong and not f["other"]:
+        say(f"Result: no life-threatening problems found{miss}. Still slow? Try the Slow computer doctor, and the Scam and spying check for fake 'cleaner' programs.")
+    else:
+        nxt = ("press 'Copy my files off' now, " + ("then press Fix here" if MODE != "auto" else "then plan to replace the disk") if f["disk"] else
+               "restart the computer" if f["hog"] and is_core(f["hog"][0][0]) and not (f["heat"] or f["ram"]) else
+               "press Fix here to ease it" if wrong and MODE != "auto" else "follow 'What to do' above" if f["other"] else
+               "clean the vents and fan" if f["heat"] else "test the memory as described above" if f["ram"] else "use the computer as normal and see if it feels better")
+        say(f"Result: {', '.join(wrong) or 'something needs a repair by hand'}{miss}. Next: {nxt}.")
     return 0
 
 if __name__ == "__main__":

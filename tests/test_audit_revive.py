@@ -48,8 +48,10 @@ class Slow(Base):
     def test_disk_health_verdicts(self):
         self.assertTrue(self.disk(1, "Something unexpected went wrong. Nothing on the failing drive was changed.")[0]); self.assertEqual(S.CAUSES, []); self.assertTrue(S.SKIPPED)   # a crash was reported as a failing disk
         self.assertNotIn("ok:", self.disk(0, "  Couldn't tell how healthy the drives are.")[1])
-        self.assertIn("ok:", self.disk(0, "  The drives are healthy. Repairs can go ahead.")[1])
-        self.assertFalse(self.disk(3, "10:00:00 ALERT sda is failing. Repairs")[0]); self.assertIn("sda is failing", S.CAUSES[0][1])
+        drives = lambda *g: "text\n" + json.dumps({"disks": [{"name": f"sd{c}", "desc": "1 TB", "system": False, "grade": x, "reasons": ["it lost data"], "cable": x == "cable"} for c, x in zip("ab", g)]}) + "\n"
+        self.assertIn("ok:", self.disk(0, drives("healthy", "healthy"))[1]); self.assertNotIn("ok:", self.disk(0, drives("healthy", "unknown"))[1])
+        self.assertFalse(self.disk(3, drives("failing", "healthy"))[0]); self.assertIn("sda (1 TB) is failing: it lost data", S.CAUSES[0][1])
+        self.assertFalse(self.disk(3, drives("cable"))[0]); self.assertIn("cable", S.CAUSES[0][1]); self.assertFalse(self.disk(3, "no list")[0]); self.assertEqual(len(S.CAUSES), 1)
     def test_a_failing_disk_is_not_written_to(self):
         with mock.patch.object(S, "disk_health", lambda: False), mock.patch.object(S.os, "urandom", side_effect=AssertionError("wrote")): self.assertIn("skipped", out(S.step_speed)[1])
     def test_background_jobs_are_not_blamed_for_the_start(self):
@@ -101,7 +103,7 @@ class Slow(Base):
         for ok in (True, False):
             with mock.patch.object(S, "OS", "Windows"), mock.patch.object(S, "did", lambda c, t=0: ok): self.assertEqual("FIXED" in out(S.fix_indexer, [])[1], ok)
     def test_finding_something_is_not_a_crash(self):
-        with mock.patch.object(S, "MODE", "scan"), mock.patch.object(sys, "argv", ["slowpc.py"]), mock.patch.multiple(S, **{n: (lambda: None) for n in ("step_memory", "step_space", "step_speed", "step_heat", "step_startup", "step_browsers", "step_updates", "step_indexing", "step_av")}), \
+        with mock.patch.object(S, "MODE", "scan"), mock.patch.object(sys, "argv", ["slowpc.py"]), mock.patch.multiple(S, **{n: (lambda: None) for n in ("ask_ahead", "step_memory", "step_space", "step_speed", "step_heat", "step_startup", "step_browsers", "step_updates", "step_indexing", "step_av")}), \
              mock.patch.object(S, "step_cpu", lambda: S.cause(50, "x", "y")): self.assertEqual(out(S.main)[0], 0)
 
 class Startup(Base):
@@ -174,7 +176,7 @@ class Doctors(Base):
     def test_nothing_read_is_not_all_clear(self):
         for m, f in ((A, A.mac), (A, A.lin), (A, A.win), (D, D.mac), (D, D.win), (BT, BT.win), (BD, BD.lin)):
             m.UNCHECKED.clear(); m.PROBLEMS.clear()
-            with mock.patch.object(m, "run", lambda c, t=0: "1" if c[0] == "pgrep" else ""), mock.patch.object(m, "ps_json", lambda s, t=0: []): out(f); text = out(m.finish)[1]
+            with mock.patch.object(m, "run", lambda c, t=0: "1" if c[0] == "pgrep" else ""), mock.patch.object(m, "ps_json", lambda s, t=0: []), mock.patch.object(BD, "POWER", "/nowhere"): out(f); text = out(m.finish)[1]
             self.assertNotIn("no problems found", text, f"{m.__name__}.{f.__name__}"); self.assertIn("isn't an all-clear", text, f"{m.__name__}.{f.__name__}")
     def test_a_refused_restart_is_not_fixed(self):
         for m in (A, BT):
@@ -187,12 +189,14 @@ class Doctors(Base):
         def run(c, t=0): f.write_text("<td>DESIGN CAPACITY</td><td>50\u00a0000 mWh</td><td>FULL CHARGE CAPACITY</td><td>30\u00a0000 mWh</td>", encoding="utf-8"); return ""
         with mock.patch.object(BD, "run", run), mock.patch.object(BD, "ps_json", lambda s, t=0: []), mock.patch.object(BD, "ps", lambda s, t=0: ""): self.assertIn("Health: 60%", out(BD.win)[1])
     def test_macbook_air_charger_is_fine(self):
-        io_ = '"DesignCapacity" = 5000\n"AppleRawMaxCapacity" = 4900\n'
-        with mock.patch.object(BD, "run", lambda c, t=0: io_ if c[0] == "ioreg" else "Condition: Normal\nWattage (W): 29\n" if c[0] == "system_profiler" else ""): out(BD.mac)
-        self.assertEqual(BD.PROBLEMS, [])
+        for watts, bad in ((29, 0), (12, 1)):
+            BD.PROBLEMS.clear(); io_ = f'"DesignCapacity" = 5000\n"AppleRawMaxCapacity" = 4900\n"AdapterDetails" = {{"Watts"={watts},"Current"=1}}\n'
+            with mock.patch.object(BD, "run", lambda c, t=0: io_ if c[0] == "ioreg" else ""), mock.patch.object(BD, "mac_page", lambda k: [{"sppower_battery_health_info": {"sppower_battery_health": "Good"}}]): out(BD.mac)
+            self.assertEqual(len(BD.PROBLEMS), bad)
     def test_sharp_screens_are_not_called_blurry(self):
-        sp = "Graphics/Displays:\n\n    Apple M1:\n\n      Displays:\n        LG 1080:\n          Resolution: 1920 x 1080 (1080p FHD)\n        Dell 4K:\n          Resolution: 3840 x 2160 (2160p)\n          UI Looks like: 1920 x 1080 @ 60.00Hz\n        Skärm:\n          Resolution: 3024 x 1964\n          Connection Type: Internal\n"
-        with mock.patch.object(D, "run", lambda c, t=0: sp if c[0] == "system_profiler" else ""): text = out(D.mac)[1]
+        scr = lambda n, real, ui, **k: {"_name": n, "_spdisplays_pixels": real, "_spdisplays_resolution": ui + " @ 60.00Hz", **k}
+        page = [{"spdisplays_ndrvs": [scr("LG 1080", "1920 x 1080", "1920 x 1080"), scr("Dell 4K", "3840 x 2160", "1920 x 1080"), scr("Skärm", "3024 x 1964", "1800 x 1169", spdisplays_connection_type="spdisplays_internal", spdisplays_pixelresolution="spdisplays_3024x1964Retina")]}]
+        with mock.patch.object(D, "run", lambda c, t=0: ""), mock.patch.object(D, "mac_page", lambda k: page): text = out(D.mac)[1]
         self.assertEqual(D.PROBLEMS, []); self.assertIn("LG 1080, Dell 4K\n", text)
 
 class Periph(Base):

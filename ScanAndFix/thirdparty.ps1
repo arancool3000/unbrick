@@ -3,6 +3,7 @@
 # site when it isn't on the stick yet, and starts it.  Usage: thirdparty.ps1 [-Fetch all]
 param([string]$Fetch = '')
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'   # in Windows PowerShell the moving bar makes a download many times slower
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $cat = (Get-Content -Raw "$here\thirdparty.json" | ConvertFrom-Json).tools
@@ -33,7 +34,7 @@ function Get-Tool($t) {
     $url = $a.browser_download_url }
   $name = if ($t.save) { $t.save } else { [IO.Path]::GetFileName(([uri]$url).AbsolutePath) }
   $f = Join-Path $to $name
-  Say "Downloading $($t.name) from $(([uri]$url).Host) ..."
+  Say "Downloading $($t.name) from $(([uri]$url).Host) ... a big one can take a few minutes."
   $ErrorActionPreference = 'Stop'
   $ua = if ($url -match 'sourceforge\.net/') { 'Unbrick/1.0' } else { 'Mozilla/5.0 Unbrick' }   # SourceForge gives browsers a web page, not the file
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$f.part" -Headers @{ 'User-Agent' = $ua }
@@ -42,7 +43,9 @@ function Get-Tool($t) {
   if ($t.sha256 -and (Get-FileHash -Algorithm SHA256 -LiteralPath "$f.part").Hash -ne $t.sha256) { Remove-Item -LiteralPath "$f.part"; throw "the download isn't the file Unbrick expects, so it wasn't kept" }
   Move-Item -Force -LiteralPath "$f.part" $f   # half a download must never count as [on stick]
   if ($f -match '\.zip$') { Expand-Archive -Force $f $to; Remove-Item $f }
-  $h = (Get-FileHash -Algorithm SHA256 (Get-ChildItem -Recurse -File $to | Where-Object Name -eq (Split-Path -Leaf $t.run) | Select-Object -First 1).FullName).Hash
+  $exe = Find-Exe $t
+  if (-not $exe) { throw "its download has changed and no longer holds $(Split-Path -Leaf $t.run)" }
+  $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
   Add-Content "$dir\fetched.txt" "$(Get-Date -Format s)  $($t.id)  $url  sha256=$h"
   Say "Got it." 'Green' }
 

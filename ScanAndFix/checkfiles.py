@@ -160,6 +160,9 @@ TABLE = {
 NEVER_SETUID = {"bash", "dash", "sh", "zsh", "ksh", "fish", "busybox", "python3", "perl", "ruby", "lua", "php", "node",
                 "find", "vim", "vi", "nano", "less", "more", "cp", "mv", "chmod", "chown", "env", "awk", "gawk", "mawk",
                 "tar", "dd", "tee", "nice", "xargs", "nmap", "socat", "nc", "netcat", "openssl", "gdb", "strace"}
+# programs that rightly get their admin bit from a set-up script, so the package archive doesn't show it
+OFTEN_SETUID = {"fusermount", "fusermount3", "mount.cifs", "mount.nfs", "mount.ecryptfs_private", "ntfs-3g", "snap-confine", "chrome-sandbox", "bwrap",
+                "Xorg.wrap", "ssh-keysign", "ssh-agent", "polkit-agent-helper-1", "dbus-daemon-launch-helper", "pppd", "vmware-user-suid-wrapper", "at", "dumpcap"}
 RESTRICTED_DIRS = {"/etc/sudoers.d", "/etc/ssl/private", "/root", "/etc/polkit-1/rules.d",
                    "/usr/share/polkit-1/rules.d", "/etc/cups/ssl", "/etc/ppp/peers", "/etc/chatscripts"}
 
@@ -312,9 +315,14 @@ def find_problems(stick, download):
             rmode, runame, rgname, _ = ref
             ru = uid_of(runame); rg = gid_of(rgname)
             # the package's own setting; special bits a setup script added later (setgid groups etc.) are kept
-            if "S" in susp or "s" in susp: want = rmode
-            elif set(susp) - {"u", "gid"}: want = (rmode & 0o777) | ((cur | rmode) & 0o7000)
-            else: want = cur | (rmode & 0o7000)
+            if "S" in susp: want = rmode
+            elif set(susp) - {"u", "gid", "s"}: want = (rmode & 0o777) | ((cur | rmode) & 0o7000)
+            else: want = cur | (rmode & 0o7000 if set(susp) - {"s"} else 0)
+            # outside the program folders a tighter setting is somebody's choice (/etc/credstore holds secrets): never open it up
+            if "d" not in susp and not path.startswith(("/usr/", "/bin/", "/sbin/", "/lib")): want &= cur | 0o7700
+            if susp == ["s"] and not rmode & 0o4000:
+                if os.path.basename(path) in OFTEN_SETUID: continue
+                sure = False; why.append("has a special admin bit its package doesn't list (a set-up script or somebody may have added it)")
             if want & 0o4000 == 0 and cur & 0o4000: why.append("has a special admin bit the package doesn't give it")
             if want != cur: why.append(f"package sets {rmode:04o}")
             if ru is not None and ru != st.st_uid and ("u" in susp): want_uid = ru; why.append("wrong owner")

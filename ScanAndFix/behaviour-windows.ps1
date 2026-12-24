@@ -46,8 +46,10 @@ $MASS_SLOW = 30       # ...or 30 files within 10 minutes (ransomware that goes s
 $StateDir = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Unbrick\behaviour'
 $QDir = Join-Path $Stick 'Quarantine\behaviour-windows'
 $ME = $PID
+$script:Warned = 0
 
-function Say([string]$t) { [Console]::Out.WriteLine((Get-Date -Format 'HH:mm:ss') + ' ' + $t) }
+function Say([string]$t) { if ($t -match '^(WARNING|ALERT) ') { $script:Warned++ }; [Console]::Out.WriteLine((Get-Date -Format 'HH:mm:ss') + ' ' + $t) }
+function Get-HowTo { "powershell -ExecutionPolicy Bypass -File `"$PSCommandPath`"" }      # ready to paste
 function Clean([string]$t) { if (-not $t) { return '?' }; $c = $t -replace '[^\w .+@-]', '_'; if ($c.Length -gt 60) { $c = $c.Substring(0, 60) }; $c }
 function Tidy([string]$p) { if (-not $p) { return '' }; $p -replace '^[A-Za-z]:\\Users\\[^\\]+', '~' }
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
@@ -123,8 +125,12 @@ public static class UnbrickNative {
     };
     // a name a person or a normal program would give a file (photo.jpeg -> photo.jpg is a tidy-up; x.docx -> x.docx.locked is not)
     public static bool Known(string ext) { return Magic.ContainsKey(ext) || Text.Contains(ext) || Natural.Contains(ext) || Other.Contains(ext); }
+    // kept only online (OneDrive and others): reading it would download it, and anything that scrambles it brings it back first
+    public static bool OnlineOnly(int attributes) { return (attributes & 0x400000) != 0; }
+    static bool Away(string path) { try { return OnlineOnly((int)File.GetAttributes(path)); } catch { return false; } }
     // a zip whose entries are password-protected (Qlocker-style: files moved into a password zip)
     public static bool EncryptedZip(string path) {
+        if (Away(path)) return false;
         byte[] b = new byte[8]; int n;
         try { using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { n = f.Read(b, 0, 8); } }
         catch { return false; }
@@ -184,6 +190,7 @@ public static class UnbrickNative {
     }
     // 1 = scrambled, 0 = looks normal, -1 = couldn't read it
     public static int Scrambled(string path) {
+        if (Away(path)) return 0;
         byte[] b = new byte[65536]; int n;
         try { using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { n = f.Read(b, 0, b.Length); } }
         catch { return -1; }
@@ -306,15 +313,22 @@ $SAFE_NAMES = '^(System|Idle|Registry|Memory Compression|smss|csrss|wininit|winl
 $TEMPISH = '\\(Downloads|AppData\\Local\\Temp|Windows\\Temp|AppData\\Local\\Microsoft\\Windows\\INetCache|Temporary Internet Files)\\'
 $BACKUP_DELETE = 'vssadmin(\.exe)?["\s]+(delete\s+shadows|resize\s+shadowstorage)|wmic(\.exe)?["\s]+shadowcopy\s+delete|wbadmin(\.exe)?["\s]+delete\s+(catalog|systemstatebackup|backup)|bcdedit(\.exe)?["\s]+/set\s+\S*\s*(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)|Win32_ShadowCopy.*(Delete|Remove)|Remove-CimInstance.*ShadowCopy|diskshadow'
 
+function Get-FileName([string]$path) { ($path -split '[\\/]')[-1] }
 function Get-Identity([string]$exe, [string]$cmd) {
   # for script engines: the script it runs, so allowing PowerShell doesn't allow every script
-  $name = ($exe -split '[\\/]')[-1]
+  $name = Get-FileName $exe
   if ($name -match $INTERP) {
     $m = [regex]::Match([string]$cmd, '([A-Za-z]:\\[^"]+?\.(ps1|psm1|vbs|vbe|js|jse|wsf|hta|py|bat|cmd|jar))', 'IgnoreCase')
     if ($m.Success) { return "$exe $($m.Groups[1].Value)" }
     if ($cmd -match '(?i)\s-(e|enc|encodedcommand|c|command)\b|\s/c\s') { return "$exe (inline)" }
   }
   $exe
+}
+function Get-AllowId([string]$ident, [string]$cmd) {
+  # commands typed straight into a script engine: only this very command, so allowing one doesn't allow them all
+  if ($ident -notlike '* (inline)') { return $ident }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  "$ident " + ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($cmd))) -replace '-', '').Substring(0, 32)
 }
 
 $SignCache = @{}
@@ -414,7 +428,7 @@ function Test-Skip($p) {
   # very script is skipped, not any program that merely mentions its name
   $script:Parents.ContainsKey($p.pid) -or $p.pid -le 4 -or
   ($p.name -match $SAFE_NAMES -and ($p.exe -notmatch '\\' -or (Test-WinOwn $p.exe) -or $p.exe -like "$env:ProgramData\Microsoft\Windows Defender\*" -or $p.exe -like "$env:ProgramFiles\Windows Defender\*")) -or
-  ($script:State.allow -contains $p.ident) -or ($script:State.allow -contains $p.exe) -or ($PSCommandPath -and $p.ident -eq "$($p.exe) $PSCommandPath")
+  ($script:State.allow -contains (Get-AllowId $p.ident $p.cmd)) -or ($script:State.allow -contains $p.exe) -or ($PSCommandPath -and $p.ident -eq "$($p.exe) $PSCommandPath")
 }
 function Test-New($p) { -not ($script:State.known -contains $p.ident) -and -not (Test-WinOwn $p.exe) }
 function Test-Has($p, [string]$kind) { foreach ($e in $p.events) { if ($e[2] -eq $kind) { return $true } }; $false }
@@ -460,10 +474,12 @@ function On-NewProcess($p, [double]$now) {
   if ($p.exe -match $TEMPISH -and (Get-SignClass $p.exe) -in 'unsigned', 'invalid') {
     Add-Points $p 'unsigned' $POINTS.unsigned 'is an unsigned program running from Downloads or a Temp folder' $now
   }
-  if ($p.name -match $INTERP -and $p.cmd -notmatch 'chrome-extension://|moz-extension://|--parent-window') {   # browsers' extension helpers are normal
+  # (the program's own file name: the label in $p.name also carries the script it runs)
+  if ((Get-FileName $p.exe) -match $INTERP -and $p.cmd -notmatch 'chrome-extension://|moz-extension://|--parent-window' -and   # browsers' extension helpers are normal
+      -not ($p.ident -ne $p.exe -and $p.ident -notlike '* (inline)' -and $script:State.known -contains $p.ident)) {   # and so is a script that was here from the start
     foreach ($a in (Get-Ancestors $p 3)) {      # an ordinary program in between (an installer opened from the browser) breaks the chain
       if ($a.name -match $PARENT_APPS) { Add-Points $p 'script' $POINTS.script "is a script engine started by $($a.name)" $now; break }
-      if ($a.name -notmatch $INTERP -and $a.exe -notmatch "[\\/]($($INTERP.Trim('^$')))$") { break }
+      if ((Get-FileName $a.exe) -notmatch $INTERP) { break }
     }
   }
 }
@@ -479,7 +495,7 @@ function Update-Processes([double]$now) {
     if (-not $p -or $p.start -ne $start) {
       $exe = [string]$r.ExecutablePath; if (-not $exe) { $exe = [string]$r.Name }
       $ident = Get-Identity $exe ([string]$r.CommandLine)
-      $label = [IO.Path]::GetFileName($exe); if ($ident -ne $exe) { $label += ' ' + [IO.Path]::GetFileName($ident.Substring($exe.Length + 1)) }
+      $label = Get-FileName $exe; if ($ident -ne $exe) { $label += ' ' + (Get-FileName $ident.Substring($exe.Length + 1)) }
       $p = @{ pid = $id; ppid = [int]$r.ParentProcessId; name = (Clean $label); exe = $exe; cmd = [string]$r.CommandLine; ident = $ident
               start = $start; seen = $now; events = (New-Object System.Collections.ArrayList); level = 0; floor = 0
               writes = (New-Object System.Collections.ArrayList); cpuPrev = $null; cpu = 0.0; hotSince = $null }
@@ -497,11 +513,10 @@ function Update-Processes([double]$now) {
     $script:FirstRun = $false; Save-State $script:State
   }
   foreach ($p in $script:Procs.Values) {
+    if ($p.cpu -lt 80) { $p.hotSince = $null; continue }      # nearly all of them: the slower questions only for the busy few
     if ((Test-Skip $p) -or -not (Test-New $p)) { continue }
-    if ($p.cpu -ge 80) {
-      if (-not $p.hotSince) { $p.hotSince = $now }
-      if ($now - $p.hotSince -ge 60) { Add-Points $p 'cpu' $POINTS.cpu 'is a new program using the processor flat out for over a minute' $now }
-    } else { $p.hotSince = $null }
+    if (-not $p.hotSince) { $p.hotSince = $now }
+    if ($now - $p.hotSince -ge 60) { Add-Points $p 'cpu' $POINTS.cpu 'is a new program using the processor flat out for over a minute' $now }
   }
 }
 
@@ -513,11 +528,28 @@ function Test-Network([double]$now) {
   }
 }
 
+$PEOPLE = '^S-1-(5-21|12-1)-[\d-]+$'      # signed-in people's settings (12-1: a work or school account)
+$script:TaskList = @{}; $script:TaskMark = ''; $script:TaskAge = 0
+function Get-Tasks {
+  # Listing every task takes Windows seconds, and freezing a program must not wait for that: ask again only when a file
+  # in the tasks folder is new or changed, or after 5 minutes
+  $mark = ''
+  try {
+    $newest = [DateTime]::MinValue; $n = 0
+    foreach ($f in (New-Object IO.DirectoryInfo (Join-Path $env:SystemRoot 'System32\Tasks')).GetFiles('*', 'AllDirectories')) { $n++; if ($f.LastWriteTimeUtc -gt $newest) { $newest = $f.LastWriteTimeUtc } }
+    if ($n) { $mark = "$n $($newest.Ticks)" }
+  } catch { }
+  if ($mark -and $mark -eq $script:TaskMark -and (Now) - $script:TaskAge -lt 300) { return $script:TaskList }
+  $list = @{}
+  foreach ($t in (Get-ScheduledTask)) { $a = @($t.Actions)[0]; $list["task|$($t.TaskPath)$($t.TaskName)|$($a.Execute)"] = "$($a.Execute) $($a.Arguments)" }
+  if ($list.Count) { $script:TaskList = $list; $script:TaskMark = $mark; $script:TaskAge = Now }
+  $list
+}
 function Get-StartupEntries {
   $out = @{}
   $keys = @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
             'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce')
-  foreach ($sid in (Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })) {
+  foreach ($sid in (Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match $PEOPLE })) {
     $out["hive|$($sid.PSChildName)"] = ''
     $keys += "Registry::HKEY_USERS\$($sid.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Run"
     $keys += "Registry::HKEY_USERS\$($sid.PSChildName)\Software\Microsoft\Windows\CurrentVersion\RunOnce"
@@ -529,7 +561,7 @@ function Get-StartupEntries {
   $folders = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup") +
              @(Get-ChildItem "$env:SystemDrive\Users" -Directory | ForEach-Object { Join-Path $_.FullName 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' })
   foreach ($f in $folders) { Get-ChildItem -LiteralPath $f -File | ForEach-Object { $out["startup|$($_.Name)|$($_.Length)"] = $_.FullName } }
-  foreach ($t in (Get-ScheduledTask)) { $a = @($t.Actions)[0]; $out["task|$($t.TaskPath)$($t.TaskName)|$($a.Execute)"] = "$($a.Execute) $($a.Arguments)" }
+  $tasks = Get-Tasks; foreach ($k in $tasks.Keys) { $out[$k] = $tasks[$k] }
   foreach ($s in (Get-CimInstance Win32_Service -Property Name, PathName)) { $out["service|$($s.Name)|$($s.PathName)"] = [string]$s.PathName }
   foreach ($c in (Get-CimInstance -Namespace root\subscription -ClassName __EventConsumer)) { $out["wmi|$($c.Name)"] = [string]("$($c.CommandLineTemplate) $($c.ScriptText)") }
   $out
@@ -546,7 +578,7 @@ function Test-Persistence([double]$now) {
       $kind, $name = $k.Split('|')[0, 1]; $cmd = $cur[$k]
       $m = [regex]::Match($cmd, '([A-Za-z]:\\[^"]+?\.(exe|ps1|vbs|js|bat|cmd|dll|hta|scr|lnk))', 'IgnoreCase')
       $prog = if ($m.Success) { $m.Groups[1].Value } else { '' }
-      if ($kind -eq 'service' -and $prog -like '*\svchost.exe' -and (Test-WinOwn $prog)) { continue }      # Windows makes a set of these at every sign-in
+      if ($kind -eq 'service' -and $name -match '_[0-9a-f]{4,16}$' -and $prog -like '*\svchost.exe' -and (Test-WinOwn $prog)) { continue }      # Windows makes a set of these at every sign-in (CDPUserSvc_4a1b2)
       $what = @{ run = 'Run key'; startup = 'Startup folder'; task = 'scheduled task'; service = 'service'; wmi = 'WMI subscription' }[$kind]
       $shown++; if ($shown -le 10) { Say "WARNING new start-up entry ($what '$(Clean ([IO.Path]::GetFileName($name)))', runs $(if ($prog) { Clean ([IO.Path]::GetFileName($prog)) } else { 'a command' }))" }
       $hit = $false
@@ -720,7 +752,8 @@ function Invoke-Freeze($p, [double]$now) {
   }
   $script:State.frozen["$($p.pid)"] = @{ name = $p.name; ident = (Tidy $p.ident); exe = $p.exe; start = $p.start; since = $now; rules = $rules }
   Save-State $script:State
-  Say "FIXED froze '$($p.name)' (process $($p.pid)): it can't do anything more. Nothing was deleted. Allow it: behaviour-windows.ps1 allow $($p.pid)"
+  Say "FIXED froze '$($p.name)' (process $($p.pid)): it can't do anything more. Nothing was deleted. If you don't know it, run a repair now"
+  Say "if you trust it: open PowerShell as administrator and run  $(Get-HowTo) allow $($p.pid)"
   if ($rules.Count) { Say "FIXED its internet is blocked (firewall rule for that program)" }
   elseif (Test-WinOwn $p.exe) { Say "its program is part of Windows, so its internet can't be blocked on its own: all network goes off if it scores higher" }
   Enable-Shield
@@ -754,7 +787,7 @@ function Invoke-Lockdown([string]$why) {
     if ((Get-NetAdapter -Name $a.Name).Status -ne 'Up') { $off += $a.Name }
   }
   $script:State.network_off = @(@($script:State.network_off) + $off | Sort-Object -Unique); Save-State $script:State
-  if ($off.Count) { Say "FIXED network off ($($off.Count) adapter(s)). Turn it back on: behaviour-windows.ps1 network-on" }
+  if ($off.Count) { Say "FIXED network off ($($off.Count) adapter(s)). Once the PC is clean, turn it back on: open PowerShell as administrator and run  $(Get-HowTo) network-on" }
   else { Say 'WARNING could not switch the network off: unplug the cable and turn Wi-Fi off by hand now' }
   Show-Warning 'Unbrick cut the network: something is behaving like ransomware or spyware. Do not restart until you have run Repair.'
 }
@@ -762,7 +795,11 @@ function Invoke-Lockdown([string]$why) {
 function Show-Warning([string]$msg) {
   if ($DryRun) { return }
   $exe = Join-Path $env:SystemRoot 'System32\msg.exe'
-  if (Test-Path -LiteralPath $exe) { & $exe '*' '/TIME:0' "UNBRICK: $msg" 2>&1 | Out-Null }       # not on Home editions: the app shows the line too
+  if (Test-Path -LiteralPath $exe) { & $exe '*' '/TIME:86400' "UNBRICK: $msg" 2>&1 | Out-Null; return }
+  # Home editions have no msg.exe: a box in front of everything, opened by a helper so the watch doesn't wait for it
+  $box = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -PassThru -ArgumentList (
+    "-NoProfile -Command `"[void](New-Object -ComObject WScript.Shell).Popup('" + ($msg -replace "'", "''" -replace '"', '') + "', 0, 'Unbrick', 4144)`"")
+  if ($box) { $script:Parents[[int]$box.Id] = 1 }
 }
 
 function Invoke-Escalate([double]$now) {
@@ -775,7 +812,8 @@ function Invoke-Escalate([double]$now) {
     $s = Get-Score $p $now
     if ($s -lt $LEVEL.protect) { continue }
     if (-not ((Test-Has $p 'mass') -or (Test-Has $p 'backup') -or (Test-Has $p 'script'))) {      # new, unsigned, online, self-starting: many good programs are all four
-      if ($s -ge $LEVEL.freeze -and $p.level -lt 1) { $p.level = 1; Invoke-Protect "'$($p.name)' (process $($p.pid)) is new and shows several small warning signs (it may be fine, so it keeps running)" $now }
+      if ($s -ge $LEVEL.freeze -and $p.level -lt 1) { $p.level = 1; Say "ALERT '$($p.name)' (process $($p.pid)) is new and shows several small warning signs. It may be fine, so it keeps running. If you don't know it, run a repair now"
+        Invoke-Protect "there is a new program to be careful with" $now }
       continue
     }
     if ($p.level -lt 1) { $p.level = 1; Invoke-Protect "'$($p.name)' (process $($p.pid)) is behaving like malware" $now }
@@ -805,12 +843,22 @@ function Get-WatchRoots {
     foreach ($f in 'Documents', 'Desktop', 'Pictures', 'Downloads', 'Videos', 'Music') { $p = Join-Path $u.FullName $f; if (Test-Path -LiteralPath $p) { $roots += $p } }
     $roots += @(Get-ChildItem -LiteralPath $u.FullName -Directory -Filter 'OneDrive*' | ForEach-Object FullName)
   }
+  # Documents, Pictures and so on that were moved elsewhere, like D:\Documents (never a whole drive or a network folder)
+  foreach ($h in (Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match $PEOPLE })) {
+    $key = Get-Item -LiteralPath "Registry::HKEY_USERS\$($h.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    foreach ($v in 'Personal', 'Desktop', 'My Pictures', 'My Video', 'My Music', '{374DE290-123F-4565-9164-39C4925E467B}') {
+      $p = [string]$(if ($key) { $key.GetValue($v, '', 'DoNotExpandEnvironmentNames') })
+      if ($p -notmatch '^[A-Za-z]:\\[^%]+$' -or -not (Test-Path -LiteralPath $p)) { continue }
+      if (-not @($roots | Where-Object { "$p\".StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count) { $roots += $p }
+    }
+  }
   $roots
 }
 
 function Start-Watch {
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
   if (-not $isAdmin -and -not $DryRun) { Say 'WARNING Live protection needs administrator rights to snapshot, freeze and cut the network: start it from the Unbrick app'; return 1 }
+  Say 'getting ready to watch this PC (a few seconds)'
   if (-not (Load-Native)) { Say 'WARNING Windows could not prepare the behaviour watch (.NET is missing or blocked): run Windows Update, then start Live protection again'; return 1 }
   Confirm-StateDir
   $script:State = Load-State; $script:FirstRun = -not @($script:State.known).Count; $script:Parents = Get-MyAncestors
@@ -852,7 +900,7 @@ function Start-Watch {
       $rest = 1.0 - ((Now) - $now); if ($rest -gt 0) { Start-Sleep -Milliseconds ([int]($rest * 1000)) }
     }
   } finally { $w.Stop(); Unregister-Event -SourceIdentifier UnbrickNewProc }
-  Say 'behaviour watch stopped'; 0
+  Say "behaviour watch stopped: $(if ($script:Warned) { "$($script:Warned) warning(s), listed above. Run a repair to check this PC" } else { 'nothing suspicious was seen' })"; 0
 }
 
 # ------------------------------------------------------------------ commands
@@ -896,7 +944,7 @@ function Invoke-Action {
       return 0
     }
   }
-  if (-not $Target) { Say "WARNING say which program: behaviour-windows.ps1 $Action <process number>"; return 1 }
+  if (-not $Target) { Say "WARNING say which program: $(Get-HowTo) $Action <process number>"; return 1 }
   if ($Action -eq 'allow' -and $Target -notmatch '^\d+$') {
     $s.allow = @(@($s.allow) + $Target | Sort-Object -Unique); Save-State $s
     $u = Remove-Blocks $Target; Restore-Shield $s; Save-State $s
@@ -908,7 +956,7 @@ function Invoke-Action {
     $r = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -Property ExecutablePath, CommandLine, Name
     if (-not $r -and -not $f) { Say "WARNING no program with number $id is running: check the number with 'status'"; return 1 }
     $exe = if ($r -and $r.ExecutablePath) { [string]$r.ExecutablePath } else { $f.exe }
-    $s.allow = @(@($s.allow) + (Get-Identity $exe ([string]$r.CommandLine)) | Sort-Object -Unique)
+    $s.allow = @(@($s.allow) + (Get-AllowId (Get-Identity $exe ([string]$r.CommandLine)) ([string]$r.CommandLine)) | Sort-Object -Unique)
     $u = Remove-Blocks $exe
     Save-State $s
     Say "FIXED '$(Clean ([IO.Path]::GetFileName($exe)))' allowed: Live protection won't score it again$(if ($u) { ', and its internet is unblocked' })"

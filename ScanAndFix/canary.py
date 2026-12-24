@@ -102,7 +102,10 @@ def main(stick):
                 if r: kept += 1
                 elif r is False: print(f"WARNING a reference file was changed: {p}  (something edited it; worth a virus scan)")
                 continue
-            if any(os.path.exists(p + e) for e in (".locked", ".encrypted", ".enc")): continue   # locked: leave it for unlock.py
+            try: locked = [f for f in os.listdir(d) if f.startswith(name + ".")]       # whatever ending it was given
+            except OSError: locked = []
+            if locked:                               # nothing but ransomware does this. Left as it is, for unlock.py
+                print(f"WARNING a reference file has been locked: {os.path.join(d, locked[0])}  This is what ransomware does. Disconnect from the internet, then use Unlock files in Unbrick"); continue
             if write(p, data):
                 made += 1
                 try: os.chown(p, st.st_uid, st.st_gid)

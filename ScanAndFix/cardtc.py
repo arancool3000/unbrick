@@ -13,6 +13,12 @@ DRIVE_TEXT = {YES: "Usually safe to keep driving; get it looked at when convenie
               SOON: "Drive gently and get it checked within days; it can get worse or cause damage.",
               NO: "Don't keep driving if you can avoid it: risk of engine/catalyst damage or a safety problem."}
 DRIVE_UNKNOWN = "Unbrick can't tell from this code. If a red warning light is on, or the car drives, brakes, sounds or smells wrong, don't drive it."
+_OIL = "Don't run the engine until you have checked the oil level. If the level is right, have a garage test the oil pressure."
+_TIMING = "Don't run the engine: if the timing belt or chain slips further it can wreck it. Have the car taken to a garage."
+STOP = {"P0093": "Don't start the engine: fuel may be leaking. Keep flames and cigarettes away and have the car taken to a garage.",       # sharper than "if you can avoid it"
+        "P0217": "Stop the engine and let it cool for an hour. Never open the coolant cap while it's hot.",
+        "P2111": "Don't drive it: the engine may race by itself. Have the car taken to a garage.",
+        "P0520": _OIL, "P0521": _OIL, "P0522": _OIL, "P0524": _OIL, "P0016": _TIMING, "P0017": _TIMING, "P0018": _TIMING}
 DRIVE_BRAKES = " C codes can mean brakes or steering: have it checked before you rely on them."
 
 T = {}
@@ -308,7 +314,7 @@ def explain(code):
     generic = len(code) == 5 and code[1] in "02" or code[:2] == "P3" and code[2] in "4-9ABCDEF"
     if code in T:
         m, c, d = T[code]
-        return dict(code=code, family=fam, meaning=m, check=c, drive=d, drive_text=DRIVE_TEXT[d], generic=True)
+        return dict(code=code, family=fam, meaning=m, check=c, drive=d, drive_text=STOP.get(code) or DRIVE_TEXT[d], generic=True)
     if code[1:2] in ("1", "3") and code[:1] == "P" or code[:1] in "BCU" and code[1:2] in ("1", "2"):
         m = "Manufacturer-specific code: its meaning depends on the make. Search the code together with your car's make and model"
     elif fam == "Unknown": m = "Not a code Unbrick knows"

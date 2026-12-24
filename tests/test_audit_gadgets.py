@@ -28,7 +28,7 @@ class Base(unittest.TestCase):
         return p
     def stub(self, name, body):
         p = self.put("bin/" + name, ("#!/bin/bash\n" + body + "\n").encode()); os.chmod(p, 0o755)
-    def env(self, **k): return {**os.environ, "PATH": self.path("bin") + os.pathsep + os.environ["PATH"], "HOME": self.d, "RAN": self.path("ran"), **k}
+    def env(self, **k): return {**os.environ, "PATH": self.path("bin") + os.pathsep + os.environ["PATH"], "HOME": self.d, "RAN": self.path("ran"), "UNBRICK_IOS_ROOM": "1", **k}
     def ran(self): return open(self.path("ran")).read() if os.path.exists(self.path("ran")) else ""
 
 
@@ -112,7 +112,7 @@ class TV(Base):
 class Phones(Base):
     def phones_sh(self, *keys):
         import pty, select, time
-        self.stub("uname", "echo Linux"); self.stub("idevicerestore", 'echo "$*" >> "$RAN"')
+        self.stub("uname", "echo Linux"); self.stub("lsusb", "echo ID 05ac:1281 Apple"); self.stub("idevicerestore", 'echo "$*" >> "$RAN"')
         pid, fd = pty.fork()
         if pid == 0: os.execvpe("bash", ["bash", os.path.join(SF, "phones.sh")], self.env())
         for k in keys: time.sleep(0.4); os.write(fd, (k + "\n").encode())
@@ -125,14 +125,14 @@ class Phones(Base):
         os.waitpid(pid, 0); os.close(fd)
 
     def test_saying_no_to_erase_does_nothing(self):
-        self.phones_sh("1", "1", "no", "q"); self.assertEqual(self.ran(), "")
+        self.phones_sh("1", "2", "no", "q"); self.assertEqual(self.ran(), "")
 
     def test_erase_only_after_typing_it(self):
-        self.phones_sh("1", "1", "ERASE", "q"); self.assertEqual(self.ran().split("\n")[0], "-l -e"); self.assertEqual(self.ran().count("\n"), 1)
+        self.phones_sh("1", "2", "ERASE", "q"); self.assertIn("--erase", self.ran()); self.assertEqual(self.ran().count("\n"), 1)
 
     def test_without_a_terminal_it_stops_instead_of_flooding(self):
         r = subprocess.run(["bash", os.path.join(SF, "phones.sh")], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, start_new_session=True)
-        self.assertLess(len(r.stdout), 600); self.assertIn("Terminal", r.stdout)
+        self.assertLess(len(r.stdout), 1500); self.assertIn("Next step:", r.stdout.splitlines()[-1])
 
     def ios(self, *a, usb="Bus 1 Device 2: ID 05ac:1281 Apple", mode="auto"):
         self.stub("lsusb", f'printf "{usb}\\n"'); self.stub("idevicerestore", 'echo "$*" >> "$RAN"')
@@ -169,7 +169,7 @@ class Phones(Base):
     def test_update_is_matched_to_the_model(self):
         ph = lambda d: [{"serial": "S", "mode": "sideload", "info": {"device": d}}]
         sent = []
-        with mock.patch.object(phonereviver, "adb", side_effect=lambda *a, **k: sent.append(a) or (0, "")):
+        with mock.patch.object(phonereviver, "run_long", side_effect=lambda *a, **k: sent.append(a) or (0, "")):
             with mock.patch.object(phonereviver, "find_phones", return_value=ph("oriole")):
                 out_of(phonereviver.sideload, self.ota("oriole|raven"), "SIDELOAD"); self.assertEqual(len(sent), 1)
                 with self.assertRaisesRegex(phonereviver.Nope, "phone is a oriole"): out_of(phonereviver.sideload, self.ota("cheetah"), "SIDELOAD")
@@ -271,7 +271,7 @@ class Screens(Base):
         _, o = self.go(projector, projector.mac, lambda c: d if "SPDisplaysDataType" in c else "", fix=False); self.assertNotIn("PROBLEM", o)
 
     def test_linux_without_xrandr_claims_nothing(self):
-        ran, o = self.go(projector, projector.linux, lambda c: ""); self.assertNotIn("FIXED", o); self.assertIn("could not be checked", o)
+        ran, o = self.go(projector, projector.linux, lambda c: ""); self.assertNotIn("FIXED", o); self.assertIn("Couldn't check", o)
 
     def test_stopped_manual_service_and_touchpad(self):
         def psj(q, *a):

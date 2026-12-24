@@ -39,70 +39,58 @@ RECOVERY = {
                 "At 'No command': hold Power and tap Volume Up.",
 }
 DOWNLOAD = {
-    "samsung": "Download mode (for Samsung's Smart Switch emergency recovery): turn off, hold Volume Up + Volume Down "
-               "and plug in the USB cable (older models: Volume Down + Home + Power). Press Volume Up to continue.",
-    "google": "Fastboot/bootloader: turn off, hold Volume Down + Power.",
-    "oneplus": "Fastboot: turn off, hold Volume Up + Power (on newer models choose it from the recovery menu).",
-    "xiaomi": "Fastboot: turn off, hold Volume Down + Power until the Fastboot bunny.",
-    "motorola": "Fastboot/bootloader: turn off, hold Volume Down + Power.",
+    "samsung": "turn off, hold Volume Up + Volume Down and plug in the USB cable (older models: Volume Down + Home + Power). Press Volume Up to continue.",
 }
 
-def brand_name(b): return {"google": "Pixel"}.get(b, b.title())
+def brand_name(b): return {"google": "Pixel", "oneplus": "OnePlus"}.get(b, b.title())
 
 def steps(brands, phone=None):
-    one = lambda d: [say(f"     {brand_name(b)}: {d.get(b, d.get('_', ''))}") for b in brands if d.get(b, d.get("_"))]
-    say("\nThe rescue, in order: stop at the first step that works. Steps 1-4 never erase anything.")
-    say("  1) Restart it properly (a forced restart clears a stuck start-up).")
-    one(FORCE)
-    say("     Also: unplug any SD card, case-battery or charger accessory, and let a hot phone cool for 10 minutes.")
-    say("  2) Safe mode: starts without downloaded apps. If it stays on, an app is the cause:")
-    one(SAFE)
-    say("     In safe mode: Settings > Apps, remove the newest app(s), restart. Copy your photos off while it's up.")
-    say("  3) Wipe cache partition (only temporary files; your photos, apps and accounts stay). In recovery mode:")
-    one(RECOVERY)
-    say("     Pick 'Wipe cache partition' > Yes > 'Reboot system now'. Pixels, and many phones from 2020 on, no longer")
-    say("     have it; skip to step 4.")
-    say("  4) Back up what can still be reached. If the phone appears to adb (normal Android or safe mode, even briefly,")
-    say("     with USB debugging allowed): bootloop.py backup  copies DCIM, Pictures, Download, Documents, Movies, Recordings.")
-    say("     (Old 'adb backup' of app data no longer works on modern Android; Google/Samsung cloud backup holds the rest.)")
-    if phone and phone["mode"] == "device":
-        say("     >> This phone is reachable right now: run the backup FIRST.")
-    say("  5) Reinstall Android with the maker's official software:")
-    if "google" in brands:
-        say("     Pixel, keeps data: in recovery choose 'Apply update from ADB', then send Google's FULL OTA for your exact")
-        say("       model (developers.google.com/android/ota):  phonereviver.py sideload <ota.zip> --confirm SIDELOAD")
-        say("       (= 'adb sideload'; the phone checks Google's signature and keeps your data).")
-        say("     Pixel, full reinstall: Android Flash Tool in Chrome (flash.android.com), or the factory image from")
-        say("       developers.google.com/android/images with flash-all. WARNING: flash-all ERASES the phone (it has -w);")
-        say("       removing -w from flash-all keeps data but may not start if the problem is in your data.")
-        say("       Factory images need an unlocked bootloader (unlocking erases the phone; the Flash Tool asks you")
-        say("       first). The full-OTA sideload above needs no unlock. Unbrick itself never unlocks a bootloader.")
+    def each(d):   # makers with the same buttons share a line
+        same = {}
+        for b in brands: same.setdefault(d.get(b, d.get("_", "")), []).append(brand_name(b))
+        for t, names in same.items():
+            if t: say(f"     {', '.join(names)}: {t}")
+    reach = bool(phone and phone["mode"] == "device")
+    say("\nThe steps, gentlest first. Stop at the first one that works. Steps 1 to 4 never erase anything.")
+    say("  1) Force a restart. It clears a stuck start-up.")
+    each(FORCE)
+    say("     Also take out any SD card, unplug anything attached, and let a hot phone cool for 10 minutes. If it may be flat, charge it for an hour first.")
+    say("  2) Safe mode: starts without your apps. If the phone stays on, an app is the cause. Copy your photos off, then")
+    say("     remove the newest apps in Settings > Apps and restart.")
+    each(SAFE)
+    say("  3) Clear the cache (temporary files only; photos, apps and accounts stay). Open recovery mode, then choose")
+    say("     Wipe cache partition > Yes > Reboot system now. Pixels and many phones from 2020 on don't have it: skip to 4.")
+    each(RECOVERY)
+    say("  4) Copy your files off. If the phone stays on even briefly, plug it in and press Back up here. It needs USB debugging,")
+    say("     which must have been allowed earlier. It copies photos, videos, downloads, documents and recordings.")
+    say("  5) Reinstall Android with the maker's own software:")
     if "samsung" in brands:
-        say("     Samsung: Smart Switch on a PC/Mac > More > 'Emergency software recovery' (put the phone in Download")
-        say("       mode as above). Or a Samsung service centre. Repair shops use a tool called Odin; it isn't Samsung's")
-        say("       consumer tool and Unbrick doesn't use it.")
+        say("     Samsung: Smart Switch on a PC or Mac > More > Emergency software recovery, with the phone in Download mode:")
+        say(f"       {DOWNLOAD['samsung']}")
+    if "google" in brands:
+        say("     Pixel, keeps your files: in recovery choose Apply update from ADB, then send Google's full OTA file for your exact model")
+        say("       (developers.google.com/android/ota). On this stick: phonereviver.py sideload <ota.zip> --confirm SIDELOAD")
+        say("     Pixel, ERASES the phone: flash.android.com in Chrome. It asks you to unlock the phone's bootloader; Unbrick never does that.")
     if "motorola" in brands: say("     Motorola: the Software Fix in Motorola's Rescue and Smart Assistant (RSA) app on Windows.")
     if "oneplus" in brands or "xiaomi" in brands:
-        say("     OnePlus / Xiaomi: the full official update package from the maker's support site, installed from recovery")
-        say("       where offered, or the maker's service centre.")
-    say("  6) LAST resort: factory reset ERASES everything on the phone. In recovery: 'Wipe data/factory reset'.")
-    say("     Afterwards the phone asks for the Google account that was on it (Factory Reset Protection; Samsung may also")
-    say("     ask for the Samsung account). Have the password ready: Unbrick cannot and will not skip it. Forgot it?")
-    say("     Recover it first at accounts.google.com/signin/recovery.")
-    say("\n  Known mass boot loops (one bad update hit many phones): run outbreak.py scan, or see the 'Outbreak fixes' card.")
+        say(f"     {' or '.join(brand_name(b) for b in brands if b in ('oneplus', 'xiaomi'))}: the full update file from the maker's support site, installed from recovery where offered, or a service centre.")
+    say("  6) Last resort: Wipe data/factory reset in recovery mode. It ERASES everything on the phone. Afterwards the phone asks for")
+    say("     the Google (or Samsung) account that was on it, and nobody can skip that. Forgot the password? Recover it first:")
+    say("     accounts.google.com/signin/recovery")
+    say("\n  Did it start right after an update? Open Outbreak fixes: some bad updates have a known cure.")
+    say("Next step: " + ("the phone answers right now, so press Back up first. Then do step 1." if reach else "do step 1 now. If the phone starts, copy your photos off before anything else."))
 
 def doctor(brand=None):
     say("Phone boot-loop rescue")
     say("[1] Which mode is the phone in?")
     if not pr.ADB and not pr.FASTBOOT:
-        say("  adb and fastboot (Google's platform-tools) aren't on this stick or computer, so the phone can't be read.")
-        say("  The button steps below still work. Run finish-stick to add platform-tools.")
+        say("  Google's phone tools (adb and fastboot) aren't on this stick or computer, so the phone can't be read from here.")
+        say("  The button steps below work without them.")
     phones = pr.find_phones() if (pr.ADB or pr.FASTBOOT) else []
     factory = [pr.FACTORY[k] for k in pr.usb_ids() if k in pr.FACTORY]
     for f in factory: say(f"  !! A phone is in {f}, a factory flashing mode Unbrick doesn't use. Hold Power 30 s to leave it.")
-    if not phones:
+    if not phones and (pr.ADB or pr.FASTBOOT):
         say("  No phone answered over USB. That's normal while it's looping: use the buttons below.")
-        say("  (If you need it found: a cable that carries data, another port, and try recovery or fastboot mode.)")
     ph = phones[0] if phones else None
     for p in phones:
         say(f"  Found {p['serial']}: {pr.MODES.get(p['mode'], p['mode'])}.")
@@ -126,7 +114,10 @@ def main():
         if cmd == "doctor": return doctor(brand)
         if cmd == "backup":
             ph = [p for p in pr.find_phones() if p["mode"] == "device"] if pr.ADB else []
-            if not ph: say("  No phone reachable over adb (it must be running Android with USB debugging allowed)."); return 2
+            if not pr.ADB: say("  Google's phone tools (adb) aren't on this stick or computer, so nothing could be copied."); return 2
+            if not ph:
+                say("  No phone answered, so nothing was copied. It must be on, plugged in, and have USB debugging allowed.")
+                say("Next step: force a restart or use safe mode (press Check for the buttons), then press Back up while it's on."); return 2
             return 0 if pr.backup(ph[0]["serial"]) else 1
         say(__doc__); return 2
     except KeyboardInterrupt: say("  Stopped."); return 130

@@ -1,6 +1,6 @@
 # No Wi-Fi or internet on Mac
 
-keywords: no wifi wi-fi internet not working mac can't connect wireless dns websites won't load slow internet keeps dropping disconnecting phone hotspot
+keywords: no wifi wi-fi internet not working mac can't connect wireless dns websites pages won't load buffering slow internet keeps dropping disconnecting phone hotspot
 os: Mac
 tool: network
 
@@ -24,4 +24,3 @@ tool: network
 
 ## When to stop and get a pro
 - Wi-Fi shows 'No hardware installed'.
-- Always back up important files before bigger fixes.

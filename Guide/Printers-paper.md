@@ -30,8 +30,8 @@ To stop this happening again, open the router's settings page and reserve the pr
 - **Resumes a paused queue** (`cupsenable`/`cupsaccept`, or Resume on Windows).
 - **Clears jobs stuck for more than 10 minutes.** First it writes their names to `Reports/paperprinter/cleared-jobs.txt` on the stick, so you can print them again from the app.
 - **Restarts the print service** (CUPS, or the Windows Spooler, removing its leftover files).
-- **Sets a default printer** if there is none.
-- **Re-adds the printer driverless.** It does this only when the address changed or the maker's driver is what's failing. The old queue is saved first (address, driver, PPD file) in `Reports/paperprinter/`, and **Undo** puts it back.
+- **Sets a default printer** if there is none and you have only one printer.
+- **Re-adds the printer driverless.** It does this only when the address changed or the maker's driver is what's failing, and only when it is sure which printer is yours. The old queue is saved first (address, driver, PPD file) in `Reports/paperprinter/`, and **Undo** puts it back.
 
 ## What the printer's messages mean
 

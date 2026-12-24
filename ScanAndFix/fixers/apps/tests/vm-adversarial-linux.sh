@@ -89,7 +89,7 @@ mkstick 600; breakit; cancel -a advprn 2>/dev/null; head -c 3000000 /dev/urandom
 dd if=/dev/zero of=$ST/filler bs=1M count=$(( $(df -m --output=avail $ST | tail -1) - 1 )) 2>/dev/null; sync
 bash $APPS/apps-linux.sh auto --only printers --no-report >/root/o6b 2>/root/e6b; sed 's/^/    /' /root/o6b
 t "print job that couldn't be saved is left in the queue, not cancelled" '[ -n "$(lpstat -o advprn 2>/dev/null)" ]'
-t "says so in plain words, no stderr" 'grep -q "left in the queue" /root/o6b && [ ! -s /root/e6b ] && ! leak /root/o6b'
+t "says so in plain words, no stderr" 'grep -q "nothing was cleared" /root/o6b && [ ! -s /root/e6b ] && ! leak /root/o6b'
 rm -f $ST/filler; cleanup
 
 echo "== 4. stick fills up during the move of a big Extensions folder"

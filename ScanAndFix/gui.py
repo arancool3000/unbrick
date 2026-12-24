@@ -11,13 +11,60 @@ No raw errors: every input is checked before a job starts (a plain reason comes 
 job's output is cleaned on the way to the page: Python tracebacks and shell error lines become one
 plain-English line saying what went wrong and what to do next.
 """
-import http.server, urllib.request, atexit, filecmp, json, os, platform, queue, re, secrets, shutil, signal, socketserver, subprocess, sys, threading, time, urllib.parse, webbrowser
+import os, sys
+# Runs one of the stick's tools: this line, then the tool and its words. Windows' small Python (Tools/Windows/python) doesn't
+# look for a tool's helper files next to it, so say where they are.
+RUN = "import os, sys; sys.argv.pop(0); __file__ = os.path.abspath(sys.argv[0]); sys.path.insert(0, os.path.dirname(__file__)); exec(compile(open(__file__, 'rb').read(), __file__, 'exec'))"
+
+def as_python(a):
+    """The packaged app has a whole Python inside. "Unbrick tool.py ..." (also -c and -m) uses it as one, so the tools work on
+    a computer without Python: most Macs, and any PC with the phone edition of the stick."""
+    import traceback, types
+    for f in (sys.stdout, sys.stderr):
+        if f: f.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    while len(a) > 1 and a[0] in ("-I", "-S", "-E", "-B", "-u"): a = a[1:]
+    m = sys.modules["__main__"] = types.ModuleType("__main__"); rc = 0
+    try:
+        if a[0] == "-m":
+            import runpy; sys.argv = a[1:]; runpy.run_module(a[1], run_name="__main__", alter_sys=True)
+        elif a[0] == "-c": sys.argv = ["-c", *a[2:]]; exec(a[1], m.__dict__)
+        else: sys.argv = ["-c", *a]; exec(RUN, m.__dict__)
+    except SystemExit as ex:
+        rc = ex.code if isinstance(ex.code, int) else 1 if ex.code else 0
+        if isinstance(ex.code, str): print(ex.code, file=sys.stderr)
+    except KeyboardInterrupt: rc = 130
+    except BaseException: traceback.print_exc(); rc = 1
+    sys.exit(rc)
+
+def _for_the_tools():
+    """Never called: the packaged app carries only the parts of Python named somewhere in this file, so here are the ones the tools use."""
+    import argparse, array, base64, binascii, bisect, bz2, calendar, collections, configparser, contextlib, csv, ctypes, ctypes.util, datetime, difflib, email.utils
+    import errno, fcntl, fnmatch, functools, gc, getpass, glob, gzip, hashlib, html, http.client, importlib.util, io, ipaddress, lzma, math, mmap, msvcrt, pathlib, plistlib, pty
+    import pwd, random, runpy, select, shlex, socket, sqlite3, ssl, stat, statistics, string, struct, tarfile, tempfile, termios, traceback, tty, unicodedata
+    import urllib.error, uuid, winreg, xml.parsers.expat, zipfile, zlib
+    import AppKit, Foundation, Quartz, objc      # Stash on the Mac's desktop (pet/)
+
+if __name__ == "__main__" and len(sys.argv) > 1 and getattr(sys, "frozen", False) and (sys.argv[1].endswith(".py") or sys.argv[1] in ("-I", "-c", "-m", "-u", "-B")):
+    as_python(sys.argv[1:])
+
+import http.server, urllib.request, atexit, errno, filecmp, json, platform, queue, re, secrets, shutil, signal, socketserver, stat, subprocess, threading, time, urllib.parse, webbrowser
+
+def bundled(name):
+    """A file the packaged app carries inside itself, "" when there is none."""
+    f = os.path.join(getattr(sys, "_MEIPASS", ""), name)
+    return f if getattr(sys, "frozen", False) and os.path.isfile(f) else ""
+
+def as_module(path):
+    """A tool as a module, to use what it knows instead of keeping a second copy here."""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("unbrick_" + os.path.basename(path)[:-3], path); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
 
 def _find_stick():
     """The folder holding ScanAndFix/. In the packaged app that's wherever the app sits on the stick."""
     if os.environ.get("UNBRICK_STICK"): return os.environ["UNBRICK_STICK"]
-    p = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    p = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)); up = []
     for _ in range(8):
+        up.append(p)
         if os.path.isdir(os.path.join(p, "ScanAndFix")): return p
         if os.path.isdir(os.path.join(p, "System files", "ScanAndFix")): return os.path.join(p, "System files")
         p = os.path.dirname(p)
@@ -28,20 +75,58 @@ def _find_stick():
     for r in roots:
         for c in (os.path.join(r, "System files"), r):
             if os.path.isfile(os.path.join(c, "ScanAndFix", "gui.html")): return c
+    # none is whole: a stick whose update was cut short has lost some of these files, and has to be found to be mended
+    if bundled("selfcheck.py"):
+        at = as_module(bundled("selfcheck.py")).stick_at
+        for r in up + roots:
+            if at(r): return at(r)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STICK = _find_stick(); HERE = os.path.join(STICK, "ScanAndFix")
 TOKEN = os.environ.get("UNBRICK_TOKEN") or secrets.token_urlsafe(24); OS = platform.system()   # Windows / Darwin / Linux
 # Inside the stick's own rescue system (rescue/rootfs/usr/local/sbin/unbrick-start): already root, and the
 # computer's own systems are repaired from outside by offline-repair.sh. Wi-Fi and restart/switch off are offered too.
 RESCUE = OS == "Linux" and os.environ.get("UNBRICK_RESCUE") == "1"
-def _find_python():
-    """The Python that runs the stick's tools. The packaged app can't run them itself, and is opened with a bare PATH."""
-    if not getattr(sys, "frozen", False): return sys.executable
-    for c in ([os.path.join(STICK, "Tools", "Windows", "python", "python.exe")] if OS == "Windows" else
-              ["/Library/Frameworks/Python.framework/Versions/Current/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"] if OS == "Darwin" else []):
-        if os.path.isfile(c): return c
-    return "python3"
-PY = _find_python()
+PY = "" if getattr(sys, "frozen", False) else sys.executable or "python3"; PICKING = threading.Lock()   # packaged app: python() picks one at first use
+MACS = ("/Library/Developer/CommandLineTools/usr/bin/python3", "/Library/Frameworks/Python.framework/Versions/Current/bin/python3")   # Apple's, python.org's
+
+def only_admin_changes(path):
+    """True when nobody but an administrator can change this program: the file, each link to it and every folder above them.
+    Homebrew's belongs to the person, so any program they run could swap it and get admin rights the next time Unbrick opens."""
+    for _ in range(20):
+        p = path = os.path.abspath(path)
+        while True:
+            try: st = os.lstat(p)
+            except OSError: return False
+            if st.st_uid or not stat.S_ISLNK(st.st_mode) and (st.st_mode & 0o002 or st.st_mode & 0o020 and st.st_gid): return False
+            if os.path.dirname(p) == p: break
+            p = os.path.dirname(p)
+        if not os.path.islink(path): return path == os.path.realpath(path) or only_admin_changes(os.path.realpath(path))
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+    return False
+
+def answers(c):
+    try: return subprocess.run([c, "-c", "import sys, json, ssl; sys.exit(sys.version_info < (3, 8))"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError): return False
+
+def admin_python():
+    """The Python for a step with admin rights (Mac and Linux, started from the scripts instead of the app)."""
+    if getattr(sys, "frozen", False): return python()
+    for c in (sys.executable, *(MACS if OS == "Darwin" else ("/usr/bin/python3",))):
+        if c and only_admin_changes(c) and answers(c): return c
+    raise Nope("The Python on this computer can be changed by other programs, so Unbrick won't give it admin rights. " +
+               ("Open the Unbrick app on the stick instead: it brings its own." if OS == "Darwin" else "Install the system's own python3 and open Unbrick again."))
+
+def python():
+    """The Python that runs the stick's tools: on Windows the small one on the stick (it starts fastest), else the app's own
+    (see as_python). Each is tried before it is trusted. Never whatever "python3" happens to be: that can be a placeholder that
+    only opens the Microsoft Store or an install box, too old, or, for a helper with admin rights, swapped by another program."""
+    global PY
+    with PICKING:
+        if PY: return PY
+        for c in ([os.path.join(STICK, "Tools", "Windows", "python", "python.exe"), sys.executable] if OS == "Windows" else
+                  [sys.executable, *(c for c in (MACS if OS == "Darwin" else ("/usr/bin/python3",)) if os.geteuid() or only_admin_changes(c))]):
+            if answers(c): PY = c; return c
+    raise Nope("Unbrick couldn't start the part that runs this tool. Close Unbrick, open it again and try once more. Repair and Check only work without it.")
 STARTING = threading.Lock()
 JOBS = {}   # job id -> {"q": Queue, "proc": Popen, "done": bool, "rc": int}
 
@@ -75,31 +160,50 @@ def ps(script, *args):
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", need(script), *args], None, None
 
 def py(script, *args, env=None, stdin=None):
-    path = need(script)
-    if PY == "python3" and not python_works():
-        raise Nope("This tool needs Python, which isn't on this computer. Install it from python.org, then open Unbrick again. Repair and Check only work without it.")
-    return [PY, path, *args], env, stdin
-
-def python_works():
-    """Packaged app without a Python of its own: does this computer have a real one? "python3" can be a placeholder that
-    only opens the Microsoft Store (Windows) or an install box (a Mac without Apple's developer tools)."""
-    global PY
-    if OS == "Darwin" and shutil.which("python3") in (None, "/usr/bin/python3") and subprocess.run(["xcode-select", "-p"], capture_output=True).returncode: return False
-    for c in ("python3", "python"):
-        try:
-            if subprocess.run([c, "-c", "import sys; sys.exit(sys.version_info[0] != 3)"], capture_output=True, stdin=subprocess.DEVNULL, timeout=20).returncode == 0: PY = c; return True
-        except (OSError, subprocess.SubprocessError): pass
-    return False
+    path = need(script); return [python(), path, *args], env, stdin
 
 # ---- the stick mends its own damaged files when the app opens (in the background, once) ----
 STICK_FILES = threading.Lock()      # mending and updating must not write the stick's files at the same time
 HEAL = {"started": False, "done": False, "damaged": False}
+def check_cmd(*args):
+    """selfcheck.py mends and updates the stick's own files, itself included. The app brings a copy, used when the stick's is
+    missing, cut short, or too old to finish an update that was broken off."""
+    f, own = os.path.join(HERE, "selfcheck.py"), bundled("selfcheck.py"); good = False
+    try:
+        with open(f, encoding="utf-8") as h: t = h.read()
+        compile(t, f, "exec"); good = "def stick_at(" in t and "sys.exit(main(" in t[-200:]
+    except (OSError, ValueError, SyntaxError): pass
+    return [python(), own if own and not good else need("selfcheck.py"), *args, "--stick", STICK]
+
+def page_file():
+    """The page, "" when the stick has no whole one: an update cut short can leave it missing or half written."""
+    try:
+        with open(os.path.join(HERE, "gui.html"), encoding="utf-8") as f: t = f.read()
+    except (OSError, ValueError): return ""
+    return t if "</html>" in t[-200:] else ""
+
+LOOKS = ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Unbrick</title><style>:root{color-scheme:light dark}'
+         'body{font:16px/1.5 -apple-system,Segoe UI,sans-serif;max-width:34em;margin:12vh auto;padding:0 24px}button{font:inherit;padding:.6em 1.4em}pre{white-space:pre-wrap;font:14px/1.5 inherit}</style>')
+PLUGIN = LOOKS + "<h1>Plug in your Unbrick stick</h1><p>The app runs the tools on the stick. Plug it in, then close Unbrick and open it again.</p></html>"
+MEND = LOOKS + r"""<h1>This stick needs mending</h1>
+<p>Some of Unbrick's own files on it are missing or damaged, most likely because an update was cut short. Your computer and your files are not affected.</p>
+<p>Connect to the internet, leave the stick plugged in and press the button.</p><p><button id="mend" autofocus>Mend the stick</button></p><p id="s" role="status"></p><pre id="o"></pre>
+<script>const T='__TOKEN__',b=document.getElementById('mend'),s=document.getElementById('s'),o=document.getElementById('o');
+async function end(){ let t=''; try{ t=await (await fetch('/?t='+T)).text(); }catch(e){} b.disabled=false;
+  if(t&&!t.includes('id="mend"')){ s.textContent='Mended.'; b.textContent='Open Unbrick'; b.onclick=()=>location.reload(); } else { s.textContent='Not mended yet. The lines below say why.'; b.textContent='Try again'; } }
+b.onclick=async()=>{ b.disabled=true; o.textContent=''; s.textContent='Mending. This can take a few minutes. Leave the stick plugged in.'; let r;
+  try{ r=await (await fetch('/run?t='+T,{method:'POST',body:JSON.stringify({action:'selfcheck',what:'update'})})).json(); }catch(e){ r={error:'Unbrick stopped answering. Close it and open it again.'}; }
+  if(!r.job){ s.textContent=r.error; b.disabled=false; return; }
+  const es=new EventSource('/stream?t='+T+'&job='+r.job); es.onmessage=e=>{ const l=JSON.parse(e.data); if(!l.startsWith('[[')) o.textContent+=l+'\n'; }; es.addEventListener('done',()=>{ es.close(); end(); }); };</script></html>"""
+
 def heal_stick():
     with STICK_FILES:
         try:
-            r = subprocess.run(py("selfcheck.py", "heal", "--quiet", "--stick", STICK)[0], capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-                               env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=1800)
-            HEAL["damaged"] = r.returncode == 1 and "still damaged" in r.stdout
+            with subprocess.Popen(check_cmd("heal", "--quiet"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                  encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8")) as p:
+                HEAL["proc"] = p; out = p.communicate(timeout=1800)[0]
+            HEAL["damaged"] = p.returncode == 1 and "still damaged" in out
+        except subprocess.TimeoutExpired: p.terminate()
         except (Nope, OSError, subprocess.SubprocessError): pass      # couldn't look: Settings > Check the stick says why
         finally: HEAL["done"] = True
 
@@ -175,16 +279,47 @@ TOOL_NAMES.update({"diskguard.py": "Disk health", "encryption.py": "Encryption c
                    "fixers/gadgets/hwfix.sh": "Hardware workarounds", "fixers/gadgets/hwfix.ps1": "Hardware workarounds",
                    "fixers/gadgets/gadgets.py": "Gadget memory cards", "fixers/selfhosted/selfhosted.py": "Home server fixes",
                    "fixers/brokenfiles/fixfile.py": "Repair broken files", "deeprecover.py": "Deep Recovery", "devices/kindle.py": "Kindle and e-readers",
-                   "phones.sh": "Phones", "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
-TOOL_NAMES.update({"revive.py": "Back from the dead", "louder.py": "Louder speakers", "morememory.py": "Stretch the memory"})
+                   "explain.py": "Explain what went wrong", "report_html.py": "Report", "badusb_guard.py": "USB guard", "phonereviver.py": "Phone reviver"})
+TOOL_NAMES.update({"revive.py": "Back from the dead", "louder.py": "Louder speakers", "morememory.py": "Stretch the memory", "settingsguide.py": "The settings guide"})
 TOOL_NAMES["hwdetective.py"] = "Hardware detective"; TOOL_NAMES["paperprinter.py"] = "Printer doctor"; ADMIN_PY.add("hwdetective.py")
-ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py", "privacy.py", "revive.py", "morememory.py"}   # basenames
-TOOLS = ('revive', 'nopower', 'louder', 'morememory', 'reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'kioskguard', 'touchboard', 'formatter', 'projector', 'meetingroom', 'netdrivers', 'tvrescue', 'consolerescue', 'biosrescue', 'outbreak', 'bootloop')
+ADMIN_PY |= {"reinstall.py", "iosrestore.py", "secureboot2026.py", "lifesupport.py", "cardkeeper.py", "scamcheck.py", "behaviour-mac.py", "diskguard.py", "encryption.py", "gadgets.py", "selfhosted.py", "deeprecover.py", "kindle.py", "badusb_guard.py", "paperprinter.py", "privacy.py", "revive.py", "morememory.py", "netdoctor.py"}   # basenames
+TOOLS = ('settingsguide', 'revive', 'nopower', 'louder', 'morememory', 'reinstall', 'iosrestore', 'secureboot', 'chromebook', 'lifesupport', 'cardkeeper', 'passwords', 'network', 'shield', 'scamcheck', 'diskhealth', 'grab', 'encryption', 'undo', 'apps', 'hardware', 'gadgets', 'selfhosted', 'brokenfiles', 'deeprecover', 'kindle', 'phones', 'explain', 'report', 'usbguard', 'phonereviver', 'hwdetective', 'disksurgeon', 'disksurgeon.py', 'Disk surgeon', 'phones.sh', 'Phones', 'explain.py', 'Explain what went wrong', 'report_html.py', 'Report', 'badusb_guard.py', 'USB guard', 'phonereviver.py', 'Phone reviver', 'bootdoctor.py', 'Boot doctor', 'scamcheck.py', 'behaviour-mac.py', 'diskguard.py', 'encryption.py', 'gadgets.py', 'selfhosted.py', 'deeprecover.py', 'kindle.py', 'bootdoctor', 'tinyos', 'printer', 'car', 'paperprinter', 'bambu', 'hwdetective.py', 'Hardware detective', 'migrate', 'paperprinter.py', 'slowpc', 'diskspace', 'peripherals', 'drivers', 'backups', 'phonebackups', 'consoles', 'fileopen', 'mcureviver', 'audio', 'bluetooth', 'display', 'startup', 'browser', 'battery', 'fixhelper', 'toolshop', 'kioskguard', 'touchboard', 'formatter', 'projector', 'meetingroom', 'netdrivers', 'tvrescue', 'consolerescue', 'biosrescue', 'outbreak', 'bootloop')
+
+# {"action": "tool", "id": "settingsguide", "what": "open" or "status", "permission": one of these}. "open" is a normal job that runs until its
+# window closes (Stop closes it). A good moment to offer it: after the "Full Disk Access" line that plain() writes on a Mac.
+PERMISSIONS = ("full-disk", "accessibility", "notifications", "login-items")
+
+def unlock_cmd(p, env):
+    """Unlock one encrypted disk with the person's own recovery key or password. The key goes to encryption.py on standard input
+    and nowhere else: never on a command line (other programs can read those), in a variable, a log, a report or a message."""
+    key = str(p.pop("secret", None) or ""); dev = clean_text(p.get("name"), 120)
+    if re.fullmatch(r"(disk\d+(s\d+)*|sd[a-z]+\d*|nvme\d+n\d+(p\d+)?|mmcblk\d+(p\d+)?)", dev): dev = "/dev/" + dev
+    if not re.fullmatch(r"[A-Za-z]:" if OS == "Windows" else r"/dev/(mapper/)?[\w.+-]+", dev):
+        raise Nope("Type the disk as Check shows it, like " + {"Windows": "D:", "Darwin": "disk3s1"}.get(OS, "/dev/sda3") + ".")
+    if not key: raise Nope("Type the recovery key or password for that disk first.")
+    if len(key) > 512 or not key.isprintable(): raise Nope("That key has something in it that can't be typed. Type it by hand and try again.")
+    kind = "BitLocker" if OS == "Windows" else "" if OS == "Darwin" else \
+        subprocess.run(["lsblk", "-d", "-n", "-o", "FSTYPE", dev], capture_output=True, text=True, timeout=20).stdout.strip()
+    if OS == "Linux" and kind not in ("", "BitLocker", "crypto_LUKS"): raise Nope("That disk isn't locked, so it doesn't need a key.")
+    # Allowed for BitLocker too: with this switch encryption.py and encryption.ps1 keep the key off every command line. An older copy
+    # on the stick didn't (dislocker, manage-bde), so it still gets no key. ("": the system can't say what it is: maybe BitLocker.)
+    if OS == "Windows" or OS == "Linux" and kind != "crypto_LUKS":
+        for f in ("encryption.py", "encryption.ps1")[:2 if OS == "Windows" else 1]:
+            with open(need(f), encoding="utf-8", errors="replace") as h:
+                if "UNBRICK_KEY_STDIN_ONLY" not in h.read():
+                    raise Nope("This stick's older encryption tool can't take a BitLocker key safely. Update the stick (Settings > Check the stick), or type the key in Windows itself.")
+    return py("encryption.py", "gate", dev, "fs", "--mode", "ask", "--key-stdin", env={**env, "MODE": "ask", "UNBRICK_KEY_STDIN_ONLY": "1"}, stdin=[key + "\n"])
 
 def tool_cmd(t, what, p):
     mode = {"check": "scan", "fix": "auto"}.get(what, "scan")
     env = {"MODE": mode, "UNBRICK_STICK": STICK}
     per_os = lambda lin, mac, win: (win if OS == "Windows" else mac if OS == "Darwin" else lin)
+    if t == "settingsguide":
+        perm = choice(p, "permission", PERMISSIONS)
+        try: return py("settingsguide.py", what, perm, env=env)
+        except Nope:      # no Python to run it with: its own steps, in words
+            g = as_module(need("settingsguide.py")).guide(perm)
+            raise Nope(g["skip"] or f"Open System Settings yourself and go to {g['place']}. " + " ".join(g["steps"])) from None
     if t == "reinstall": return py("reinstall.py", "repair" if (OS == "Windows" and what == "fix") else "check", env=env)
     if t == "iosrestore": return py("iosrestore.py", *(["update"] if what == "fix" else []), env=env)
     if t == "secureboot": return py("secureboot2026.py", env=env)
@@ -203,7 +338,7 @@ def tool_cmd(t, what, p):
     if t == "slowpc": return py("slowpc.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "diskspace": return py("diskspace.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "peripherals": return py("peripherals.py", *(["undo"] if what == "undo" else []), env=env)
-    if t == "audio": return py("audiodoctor.py", env=env)
+    if t == "audio": return py("audiodoctor.py", *(["undo"] if what == "undo" else []), env=env)
     if t == "touchboard":   # Check / Fix the touch link; Android = the panel's built-in Android over adb (IP optional; typing "reboot" or "clear com.app" is the yes for that action)
         w = clean_text(p.get("name"), 120).split()
         if what == "undo": return py("touchboard.py", "android", *[x for x in w if re.fullmatch(r"[\w.:]+", x)], env={**env, "MODE": "auto" if ("reboot" in w or "clear" in w) else "scan"})
@@ -215,7 +350,7 @@ def tool_cmd(t, what, p):
             raise Nope("Type the disk and what to do, e.g.  disk4 exfat  or  disk4 camera MYCARD. Press Check for the list.")
         return py("formatter.py", "plan", w[0], w[1].lower(), *[x for x in w[2:3] if re.fullmatch(r"[A-Za-z0-9_-]{1,11}", x)], env=env)
     if t == "projector": return py("projector.py", env={**env, "MODE": "auto" if what == "fix" else "scan"})
-    if t == "meetingroom": return py("meetingroom.py", env={**env, "MODE": "auto" if what == "fix" else "scan"})
+    if t == "meetingroom": return py("meetingroom.py", *(["undo"] if what == "undo" else []), env={**env, "MODE": "auto" if what == "fix" else "scan"})
     if t == "bluetooth": return py("btdoctor.py", env=env)
     if t == "display": return py("displaydoctor.py", env={**env, "MODE": "scan"})
     if t == "browser": return py("browserreset.py", env={**env, "MODE": "scan"})
@@ -240,7 +375,7 @@ def tool_cmd(t, what, p):
     if t == "scamcheck": return py("scamcheck.py", *(["undo"] if what == "undo" else ["--remote-off"] if what == "fix" else []), "--stick", STICK, env=env)
     if t == "diskhealth": return py("diskguard.py", "check", env=env)
     if t == "grab": return py("diskguard.py", "grab", env=env)
-    if t == "encryption": return py("encryption.py", "status", env=env)
+    if t == "encryption": return unlock_cmd(p, env) if what == "unlock" else py("encryption.py", "status", env=env)
     if t == "undo":
         if OS == "Windows": return ps("fixers/undo/undo.ps1", "-Command", {"check": "list", "fix": "auto"}.get(what, "undo"))[0], env, None
         if OS == "Darwin": return sh("fixers/undo/undo-mac.sh", *(["undo"] if what == "undo" else []), env=env)
@@ -249,13 +384,15 @@ def tool_cmd(t, what, p):
         if OS == "Windows": return ps("fixers/apps/apps-windows.ps1", *(["-Undo", "last"] if what == "undo" else ["-Mode", mode]))
         return sh(per_os("fixers/apps/apps-linux.sh", "fixers/apps/apps-mac.sh", None), "undo" if what == "undo" else mode, env=env)
     if t == "hardware":
-        if OS == "Windows": return ps("fixers/gadgets/hwfix.ps1")[0], env, None
-        return sh("fixers/gadgets/hwfix.sh", "scan", env=env)
+        if what == "undo": env["MODE"] = "auto"
+        if OS == "Windows": return ps("fixers/gadgets/hwfix.ps1", *(["undo"] if what == "undo" else []))[0], env, None
+        return sh("fixers/gadgets/hwfix.sh", "undo" if what == "undo" else "scan", env=env)
     if t == "gadgets": return py("fixers/gadgets/gadgets.py", env=env)
     if t == "selfhosted":
         if OS != "Linux": raise Nope("Home server fixes are for Linux servers and Raspberry Pis. Run Unbrick on that computer.")
         return py("fixers/selfhosted/selfhosted.py", *(["undo"] if what == "undo" else ["--mode", mode, "--stick", STICK, "check"]), env=env)
     if t == "brokenfiles":
+        if what == "undo": return py("fixers/brokenfiles/fixfile.py", "--undo", env=env)      # whatever folder is chosen: takes away the copies the last run made
         f = str(p.get("folder") or "").strip()
         if f: return py("fixers/brokenfiles/fixfile.py", *(["--check"] if what == "check" else []), check_folder(f), env=env)
         return py("fixers/brokenfiles/fixfile.py", *(["--scan"] if what == "fix" else ["--check", user_home()]), env=env)
@@ -266,10 +403,9 @@ def tool_cmd(t, what, p):
             if v: a += ["--" + k, v]
         if len(a) == 2: raise Nope("Type at least part of the file's name, or pick a kind of file, so Deep Recovery knows what to look for.")
         return py("deeprecover.py", *a, env=env)
-    if t == "kindle": return py("devices/kindle.py", *({"check": ["detect"], "undo": ["onboard"]}.get(what, [])), env={**env, "MODE": "auto"} if what == "undo" else env)
+    if t == "kindle": return py("devices/kindle.py", *(["onboard"] if what == "undo" else []), env={**env, "MODE": "auto"} if what == "undo" else env)
     if t == "phones":
-        if OS == "Windows": raise Nope("Phone repair runs from a Mac or Linux computer for now.")
-        return sh("phones.sh", env=env)
+        return py("phonereviver.py", "doctor", env={**env, "MODE": "scan"})      # looks and says the next step; fixing is the Phone reviver card
     if t == "explain": return py("explain.py", "--stick", STICK, env=env)
     if t == "fixhelper":
         q = clean_text(p.get("name"), 300)
@@ -361,15 +497,28 @@ def build(action, p):
         return sh("live-migrate.sh", d["dev"], stdin="MIGRATE\nn\n")
     if action in ("guardian", "ransomware"):
         if OS != "Windows": raise Nope("That one is for Windows. On this computer use Guardian under Repair.")
-        return ps("guardian.ps1", "install") if action == "guardian" else ps("ransomware.ps1", "-Mode", "ask")
+        if action == "ransomware": return ps("ransomware.ps1", "-Mode", "ask")
+        # {"action": "guardian", "what": "install" (when left out), "uninstall", "reconnect", or, for what Live protection froze or cut off,
+        # "status", "network-on", "allow" with "name": the program's number as status shows it}
+        what = choice(p, "what", ("install", "uninstall", "reconnect", "status", "network-on", "allow"), "install")
+        if what == "allow":
+            n = str(p.get("name") or "").strip()
+            if not re.fullmatch("[0-9]{1,10}", n): raise Nope("Type the program's number, as Status shows it after the word process.")
+            return ps("behaviour-windows.ps1", "allow", n)
+        if what in ("status", "network-on"): return ps("behaviour-windows.ps1", what)
+        # Both ask one question: may a program that was frozen as ransomware run again? No, unless the page sends "answer": "yes" with
+        # reconnect. Offer that only after a reconnect without it has shown the program's name.
+        return ps("guardian.ps1", what)[0], None, None if what == "install" else "y\n" if what == "reconnect" and p.get("answer") == "yes" else "n\n"
     if action == "guardian-unix":
         if OS == "Windows": raise Nope("On Windows, use the Guardian button under Repair.")
         return sh("guardian-unix.sh", choice(p, "what", ("install", "uninstall", "status"), "status"))
     if action == "servermode":
         if OS == "Windows": raise Nope("Server mode is for Mac, Linux and Raspberry Pi.")
-        return sh("servermode.sh", choice(p, "what", ("on", "off", "status"), "status"))
+        what = choice(p, "what", ("on", "off", "status", "confirm"), "status")      # "on": the button press is the yes
+        return sh("servermode.sh", what, env={**os.environ, "MODE": "auto"} if what == "on" else None)
     if action == "selfcheck":
-        return py("selfcheck.py", choice(p, "what", ("verify", "update"), "verify"))
+        # pressing Update is the yes: without it the updater on the sticks already out there changes nothing and ends as if all were well
+        return check_cmd(*{"verify": ["verify"], "update": ["update", "--yes"]}[choice(p, "what", ("verify", "update"), "verify")]), None, None
     if action == "privacy":
         return py("privacy.py", "watch", env={"UNBRICK_STICK": STICK, "UNBRICK_APP_PID": str(os.getpid())})
     if action == "drivetools":
@@ -400,7 +549,9 @@ def build(action, p):
         if OS == "Windows": return ps("autostart-install.ps1", what, *(["-Yes"] if what != "status" else []))
         return sh("autostart-install.sh", what, *(["--yes"] if what != "status" else []))
     if action == "tool":
-        return tool_cmd(choice(p, "id", TOOLS), choice(p, "what", ("check", "fix", "undo", "update"), "check"), p)
+        t = choice(p, "id", TOOLS)
+        if t == "settingsguide": return tool_cmd(t, choice(p, "what", ("open", "status")), p)
+        return tool_cmd(t, choice(p, "what", ("check", "fix", "undo", "update") + (("unlock",) if t == "encryption" else ()), "check"), p)
     if action == "disks":
         if OS == "Windows": return ["powershell", "-NoProfile", "-Command", "Get-Disk | Format-Table -AutoSize; Get-Volume | Format-Table -AutoSize"], None, None
         return (["diskutil", "list"] if OS == "Darwin" else ["lsblk", "-o", "NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,MODEL"]), None, None
@@ -424,15 +575,16 @@ def plain(msg):
     m = msg.lower()
     if "password is required" in m or "terminal is required" in m or "no tty present" in m or "sudo" in m and "not allowed" in m:
         return "Unbrick needs admin rights for this. Close Unbrick, open it again and enter your password when asked."
-    if "command not found" in m or "modulenotfounderror" in m or "importerror" in m:
+    if "command not found" in m or "modulenotfounderror" in m or "importerror" in m or "is not recognized as" in m:
         return "A program this step needs isn't installed on this computer, so it couldn't run."
-    if "permission denied" in m or "not permitted" in m or "permissionerror" in m:
-        return ("The computer refused access to something this step needs. On a Mac, allow Unbrick under System Settings > "
-                "Privacy & Security > Full Disk Access; elsewhere, open Unbrick with admin rights. Then try again.")
+    if "permission denied" in m or "not permitted" in m or "permissionerror" in m or "is denied" in m:
+        return "The computer refused access to something this step needs. " + (
+            "Open System Settings > Privacy & Security > Full Disk Access, switch on Unbrick, then try again." if OS == "Darwin" else
+            "Close Unbrick, open it again as an administrator and try once more.")
     if "no space left" in m: return "A disk is full, so nothing more could be written. Free some space and try again."
     if "read-only file system" in m: return "The disk is read-only right now, so nothing could be written to it. Check its lock switch, or run Repair first."
     if "busy" in m: return "The drive is in use. Close any windows or programs using it, then try again."
-    if "no such file" in m or "filenotfounderror" in m or "not a directory" in m:
+    if "no such file" in m or "filenotfounderror" in m or "not a directory" in m or "cannot find path" in m or "does not exist" in m:
         return "Something this step needs wasn't found. Check the drive is still plugged in and try again."
     if "killed" in m or "memoryerror" in m: return "The computer ran low on memory and the step was stopped. Close other programs and try again."
     if "input/output error" in m or "i/o error" in m: return "The drive couldn't be read properly. It may be failing: copy off anything important first."
@@ -441,9 +593,19 @@ def plain(msg):
         return "This tool didn't understand the request; the stick's tools may be out of step with the app. Try Settings > Check the stick > Update."
     return GENERIC
 
+def from_program(s):
+    """Is "word: ..." really a program complaining ("rm: ...", "x.sh: line 3: ...")? A tool's own "ok: ..." or "note: ..." is not."""
+    w = s.split(":", 1)[0]
+    return w.startswith("/") or bool(re.match(r"[^:]+: line \d+: ", s)) or w.endswith((".py", ".sh")) or w == "error" or bool(shutil.which(w))
+
+# PowerShell's own errors: "Get-Item : Cannot find path ...", "At C:\x.ps1:12 char:5", "+ the code", "+ CategoryInfo ...", then a blank line
+PS_MSG = re.compile(r"^(?:(?:Get|Set|New|Remove|Start|Stop|Restart|Add|Copy|Move|Rename|Test|Import|Export|Invoke|Enable|Disable|Register|Unregister|Repair|Clear|Out|Write|"
+                    r"Update|Expand|Select|Checkpoint|Mount|Dismount|Resolve|Suspend|Resume|ConvertFrom|ConvertTo|Wait|Unblock)-\w+|[A-Za-z]:\\.*?\.ps1|powershell(?:\.exe)?) : ")
+PS_AT = re.compile(r"\.ps1:\d+ .*\d$|^At line:\d+ char:\d+$")
+
 class Cleaner:
     """Sits between a job's output and the page. Normal lines pass through untouched."""
-    def __init__(self, q): self.q, self.tb, self.gap, self.said, self.last = q, False, False, set(), ""
+    def __init__(self, q): self.q, self.tb, self.gap, self.said, self.last, self.ps, self.prev = q, False, False, set(), "", "", ""
     def say(self, text):
         if text and text not in self.said: self.said.add(text); self.q.put(text)
         if text: self.last = text
@@ -451,6 +613,12 @@ class Cleaner:
         s = line.strip()
         if self.gap and not s: return                                  # blank lines a traceback leaves behind
         self.gap = False
+        if OS == "Windows":
+            if self.ps and not s: self.ps = ""; return
+            if PS_MSG.match(s): self.ps = "said"; self.say(plain(s)); return
+            if PS_AT.search(s): self.ps = "at"; self.last = self.last or self.prev or GENERIC; return
+            if self.ps == "said" or self.ps and (s.startswith("+") or line[:1] == " "): return       # the rest of its message, then its details
+            self.ps = ""
         if s.startswith("Traceback (most recent call last)"): self.tb = True; return
         if s.startswith(("During handling of the above exception", "The above exception was the direct cause")): return
         if self.tb:
@@ -460,14 +628,13 @@ class Cleaner:
             self.say("This tool wasn't given what it needs. Go back a step, check your choices and try again."); return
         if s.startswith("sudo: unable to resolve host") or (TOOL_ERR.match(s) and ": warning: " in s.lower()): return   # harmless noise
         if CRASH.match(s): self.say(plain("killed") if s.startswith("Killed") else GENERIC); return
-        if TOOL_ERR.match(s) and ERR_WORDS.search(s): self.say(plain(s)); return
-        self.q.put(line)
+        if TOOL_ERR.match(s) and ERR_WORDS.search(s) and from_program(s): self.say(plain(s)); return
+        self.prev = s or self.prev; self.q.put(line)
 
 # ---- desktop scenes (Mac): the same moments the page animates, played on the real desktop by the 3D Stash ----
 # Purely visual (pet/scenes.py only draws click-through windows). Off with Settings > Desktop animations.
 SCENES = os.path.join(STICK, "pet", "scenes.py")
 _UNLOCKED = re.compile(r"^unlocked '(.+?)'"); _NOTE = re.compile(r"^ransom note '(.+?)' removed")
-_POPS = re.compile(r"(\d+) (?:website|site)\(s\).*notifications", re.I); _QUAR = re.compile(r"locked in quarantine|quarantined", re.I)
 _RECOVERED = re.compile(r"^\s*([\d.]+)%\s+(.+)$")
 # a break-in stopped: the behaviour guards froze a program or locked the computer down, netguard cut one off the network
 _INTRUDER = re.compile(r"^(?:FIXED froze '|ALERT LOCKDOWN:|ALERT tripwire fired|FIXED .+ is cut off the network|Cut off the network \(\d+\))")
@@ -478,7 +645,8 @@ def scenes_on():
 def play_scene(kind, *args):
     """Start one scene in the background as the person at the screen (the helper may be running as admin)."""
     if not scenes_on(): return
-    cmd = [PY, SCENES, kind] + [str(a) for a in args]
+    try: cmd = [python(), SCENES, kind] + [str(a) for a in args]
+    except Nope: return
     uid = os.environ.get("UNBRICK_UID")
     if os.geteuid() == 0 and uid: cmd = ["launchctl", "asuser", uid, "sudo", "-u", "#" + uid] + cmd
     try: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -501,19 +669,17 @@ def scene_tests():
     return {k: v for k, v in t.items() if have(v[1])}
 
 def scene_watch(job, line):
-    """Note the lines the page's animations react to; pop-ups play at once, the rest when the job ends."""
+    """Note the lines the page's animations react to; they play when the job ends. Fake pop-ups never play by themselves:
+    out of the blue they look like the scam they make fun of. Settings > Test the animations still has them."""
     if OS != "Darwin": return
     s = line.strip(); j = JOBS.get(job)
     if j is None: return
-    sc = j.setdefault("scenes", {"unlocked": [], "notes": [], "recovered": [], "pops": False})
+    sc = j.setdefault("scenes", {"unlocked": [], "notes": [], "recovered": []})
     if not sc.get("intruder") and _INTRUDER.match(s):        # plays at once, once per job
         sc["intruder"] = True; threading.Thread(target=play_scene, args=("intruder",), daemon=True).start(); return
     if (m := _UNLOCKED.match(s)): sc["unlocked"].append(m.group(1)); return
     if (m := _NOTE.match(s)): sc["notes"].append(m.group(1)); return
     if (m := _RECOVERED.match(s)): sc["recovered"].append(m.group(2).strip())
-    if not sc["pops"]:
-        m = _POPS.search(s)
-        if m or _QUAR.search(s): sc["pops"] = True; threading.Thread(target=play_scene, args=("popups", m.group(1) if m else 2), daemon=True).start()
 
 def scenes_after(job, action):
     sc = (JOBS.get(job) or {}).get("scenes")
@@ -525,14 +691,38 @@ def scenes_after(job, action):
         if action == "recover" and sc["recovered"]: play_scene("recover", *sc["recovered"][:8])
     threading.Thread(target=go, daemon=True).start()
 
+def family(pid):
+    """A program and everything started from it, however deep (Mac and Linux)."""
+    kids = {}
+    try: rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, timeout=10).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError): rows = []
+    for r in rows:
+        f = r.split()
+        if len(f) == 2 and f[0].isdigit() and f[1].isdigit(): kids.setdefault(int(f[1]), []).append(int(f[0]))
+    out = [pid]
+    for x in out: out += [k for k in kids.get(x, []) if k not in out]
+    return out
+
 def stop_job(j):
-    """Ask the running step AND the programs it started to stop. Ending only the script would leave them working unseen."""
+    """Ask the running step AND the programs it started to stop. Ending only the script would leave them working unseen, and its
+    process group isn't enough: a scan with a time limit (clamscan, photorec) runs in a group of its own, and the script waits for it."""
     j["stopped"] = True; p = j.get("proc")
     if not p or p.poll() is not None: return
     try:
-        if OS == "Windows": p.terminate()
-        elif j.get("sudo"): subprocess.run(["sudo", "-n", "kill", "-TERM", "--", f"-{p.pid}"], capture_output=True, timeout=10)
-        else: os.killpg(p.pid, signal.SIGTERM)
+        if OS == "Windows":     # ending a program there leaves its children running: name the whole family
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=15)
+            if p.poll() is None: p.terminate()
+            return
+        for _ in range(3):      # again when a new step had just begun
+            who = [str(x) for x in family(p.pid)]
+            if j.get("sudo"): subprocess.run(["sudo", "-n", "kill", "-TERM", "--", f"-{p.pid}", *who[1:]], capture_output=True, timeout=10)
+            else:
+                for f, x in [(os.killpg, p.pid)] + [(os.kill, int(x)) for x in who[1:]]:
+                    try: f(x, signal.SIGTERM)
+                    except OSError: pass
+            for _ in range(10):
+                if p.poll() is not None: return
+                time.sleep(0.1)
     except (OSError, subprocess.SubprocessError): pass
 
 @atexit.register
@@ -540,30 +730,58 @@ def stop_all():
     """Unbrick is closing: nothing it started may go on unseen."""
     for j in list(JOBS.values()):
         if not j["done"]: stop_job(j)
+    p = HEAL.get("proc")        # reads the whole stick: it would keep the stick from being ejected (each file it mends is swapped in whole)
+    if p and p.poll() is None: p.terminate()
+
+def output(p):
+    """A job's lines until it ends. A program it opened for the person (Toolshop's Open) can hold the line open long after."""
+    got = queue.Queue(); quiet = 0
+    def pump():
+        try:
+            with p.stdout:
+                for line in p.stdout: got.put(line)        # keeps reading: that program would stop if nobody took its messages
+        except (OSError, ValueError): pass
+        got.put(None)
+    threading.Thread(target=pump, daemon=True).start()
+    while True:
+        try: line = got.get(timeout=0.5)
+        except queue.Empty:
+            quiet = 0 if p.poll() is None else quiet + 1
+            if quiet > 3: return
+            continue
+        if line is None: return
+        quiet = 0; yield line
 
 def run_once(job, cmd, env, stdin):
     """Run one command, streaming cleaned lines to the page. Returns (exit code, problems seen, last plain error)."""
     j = JOBS[job]; q = j["q"]; problems = 0; clean = Cleaner(q); j["lines"] = 0
     if j.get("stopped"): return 130, 0, ""
-    env = dict(env or {}, PYTHONUNBUFFERED="1")          # lines show as they are printed, and aren't lost on Stop
-    if cmd[0] == PY: env["PYTHONIOENCODING"] = "utf-8"    # Windows: a file name in another alphabet must not crash the tool
+    env = dict(env or {}, PYTHONUNBUFFERED="1", UNBRICK_HOME=user_home())     # lines show as they are printed, and aren't lost on Stop
+    if user_id(): env["UNBRICK_UID"] = user_id()
+    if cmd[0] == PY:
+        env["PYTHONIOENCODING"] = "utf-8:replace"          # a file name in another alphabet must not crash the tool
+        if OS == "Darwin" and os.path.isfile("/etc/ssl/cert.pem"): env["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"   # Python for Mac brings no certificates
     e = dict(os.environ, **env); enc = "oem" if OS == "Windows" and cmd[0] == "powershell" else "utf-8" if OS != "Windows" or cmd[0] == PY else None
     # dev mode on Mac/Linux: the launcher asked for the password once (sudo -v); keep_sudo keeps it fresh
     admin = cmd[0] == "bash" or (cmd[0] == PY and len(cmd) > 1 and os.path.basename(cmd[1]) in ADMIN_PY)
     if OS != "Windows" and os.geteuid() != 0 and admin and shutil.which("sudo"):
+        if cmd[0] == PY:
+            try: cmd = [admin_python(), *cmd[1:]]
+            except Nope as ex: clean.say(str(ex)); return 1, 0, clean.last
         cmd = ["sudo", "-n", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd; j["sudo"] = True
     else: j["sudo"] = False
     # its own process group, so Stop reaches everything it started (sudo keeps our session: its saved password belongs to it)
     grp = {} if OS == "Windows" else {"preexec_fn": os.setpgrp} if j["sudo"] else {"start_new_session": True}
+    if OS == "Windows" and cmd[0] == PY and not (getattr(sys, "frozen", False) and PY == sys.executable): cmd = [PY, "-c", RUN, *cmd[1:]]
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
-                             env=e, cwd=HERE, bufsize=1, encoding=enc, text=True, errors="replace", **grp)
+                             env=e, cwd=next((d for d in (HERE, STICK) if os.path.isdir(d)), None), bufsize=1, encoding=enc, text=True, errors="replace", **grp)
         j["proc"] = p
         if j.get("stopped"): stop_job(j)                  # Stop was pressed while it was starting
         if stdin:
-            try: p.stdin.write(stdin); p.stdin.close()
-            except OSError: pass                      # the tool didn't want any input
-        for line in p.stdout:
+            try: p.stdin.write(stdin.pop() if isinstance(stdin, list) else stdin); p.stdin.close()      # a key comes in a list: taken out here, used once, kept nowhere
+            except (OSError, UnicodeError): pass                      # the tool didn't want any input
+        for line in output(p):
             line = line.rstrip("\n")
             if line.strip(): j["lines"] += 1
             if PROBLEM.search(line): problems += 1
@@ -580,6 +798,9 @@ FAIL = "It stopped before finishing. The lines above show how far it got. Try ag
 LOOK = "It ended with something that needs you. Read the lines above to see what."
 NOCHECK = (("backups.py", 3), ("privacy.py", 2), ("diskguard.py", 4))     # these tools' own way of saying "I couldn't check"
 CANTCHECK = "Unbrick couldn't check this, so it can't say whether anything is wrong. The lines above say why."
+UNLOCKED = "Unlocked. You can check or repair it now. It locks again when the computer is switched off."
+NOTLOCKED = "The key wasn't used: that disk isn't locked, or isn't a kind Unbrick knows."
+LOCKED = "The disk is still locked and nothing on it was changed. The line above says why."
 DEFS = "The stick's own files are up to date. Only the virus definitions couldn't be refreshed: the line above says why. Try Update again later."
 NOVERIFY = "The repair ran, but the check afterwards didn't finish, so Unbrick can't say whether everything is fixed. Run Check only to find out."
 
@@ -593,7 +814,9 @@ def run(job, cmd, env, stdin, action=""):
         if action != "auto" or RESCUE:      # the offline repair does its own checking: one pass
             rc, _, last = run_once(job, cmd, env, stdin)
             if JOBS[job].get("stopped"): return
-            if (os.path.basename(cmd[1]), rc) in NOCHECK and not last: q.put(f"[[nocheck {CANTCHECK}]]")
+            if "--key-stdin" in cmd and rc in (0, 10, 11):      # encryption.py: 11 unlocked, 0 nothing to unlock, 10 still locked (its last line says why)
+                q.put({11: UNLOCKED, 0: NOTLOCKED}.get(rc) or f"[[look {LOCKED}]]"); rc = 10 if rc == 10 else 0
+            elif (os.path.basename(cmd[1]), rc) in NOCHECK and not last: q.put(f"[[nocheck {CANTCHECK}]]")
             elif mine and rc == 1 and cmd[2:3] == ["update"] and not last: q.put(f"[[look {DEFS}]]")
             elif rc in (1, 2, 3) and not last and JOBS[job]["lines"] and action not in ("auto", "scan", "live", "autostart"):
                 q.put(f"[[look {LOOK}]]")   # the tools end with 1 to 3 when they found something: that isn't "stopped before finishing"
@@ -613,7 +836,7 @@ def run(job, cmd, env, stdin, action=""):
             if JOBS[job].get("stopped"): break            # never start another repair after Stop
             if rc != 0: last = NOVERIFY; break
             q.put(f"[[verify-result {still}]]")
-            if still == 0: break
+            if still == 0 or still >= found: break       # all clear, or a round that put nothing right: another one won't either
         # healthy now? use the moment to store what a future disaster would need (Linux/Pi and Mac)
         prep = os.path.join(HERE, {"Linux": "prepare.sh", "Darwin": "prepare-mac.sh"}.get(OS, "-"))
         if rc == 0 and not JOBS[job].get("stopped") and (found == 0 or still == 0) and os.path.isfile(prep):
@@ -641,11 +864,6 @@ def _whole_disk_of(path):
             src = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "-T", path], capture_output=True, text=True, timeout=10).stdout.strip().split("[")[0]
             up = subprocess.run(["lsblk", "-n", "-s", "-r", "-p", "-o", "NAME,TYPE", src], capture_output=True, text=True, timeout=10).stdout.splitlines()
             return next((l.split()[0] for l in up if l.endswith(" disk")), src or None)
-        drive = os.path.splitdrive(os.path.abspath(path))[0].rstrip(":")
-        if len(drive) == 1:
-            n = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Partition -DriveLetter {drive}).DiskNumber"],
-                               capture_output=True, text=True, timeout=20).stdout.strip()
-            return f"\\\\.\\PhysicalDrive{n}" if n.isdigit() else None
     except Exception:
         return None
     return None
@@ -655,6 +873,10 @@ def _dt_name(dev):
     m = re.search(r"PhysicalDrive(\d+)$", dev or "", re.I)
     if m: return "disk" + m.group(1)
     return re.sub(r"^r(?=disk\d)", "", os.path.basename(dev or "")).lower()
+
+def _names(labels):
+    """The names people gave the parts of a drive, once each. The small EFI part nobody named only counts when there is nothing else."""
+    n = list(dict.fromkeys(x.strip() for x in labels if x and x.strip())); return ", ".join([x for x in n if x != "EFI"] or n)
 
 def _confirm_word(name, dev):
     """What the person types to confirm a risky drive job: the drive's first name, or its device name."""
@@ -674,55 +896,65 @@ def drives():
         b = float(b or 0); return f"{b/1e12:.1f} TB" if b >= 1e12 else (f"{b/1e9:.0f} GB" if b >= 1e9 else f"{b/1e6:.0f} MB")
     try:
         if OS == "Darwin":
-            import plistlib
-            pl = plistlib.loads(subprocess.run(["diskutil", "list", "-plist", "physical"], capture_output=True, timeout=30).stdout)
-            top = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", "/"], capture_output=True, timeout=30).stdout)
-            boot = {re.sub(r"(?<=\d)s\d+$", "", str(x)) for x in [top.get("ParentWholeDisk")] + [a.get("APFSPhysicalStore") for a in top.get("APFSPhysicalStores") or []] if x}
-            for d in pl.get("AllDisksAndPartitions", []):
-                dev = "/dev/" + d["DeviceIdentifier"]
-                info = plistlib.loads(subprocess.run(["diskutil", "info", "-plist", dev], capture_output=True, timeout=30).stdout)
-                names = [p.get("VolumeName") for p in d.get("Partitions", []) if p.get("VolumeName")]
-                ext = not info.get("Internal", True)
-                out.append({"dev": dev, "name": ", ".join(names) or info.get("MediaName", "Unnamed"),
-                            "kind": ("SD card" if "SD" in info.get("MediaName", "") else "USB drive") if ext else "This computer's own disk",
-                            "size": gb(d.get("Size")), "model": info.get("MediaName", ""), "external": ext,
-                            "system": d["DeviceIdentifier"] in boot or any(p.get("Content", "").startswith(("Apple_APFS", "Apple_CoreStorage")) and not ext for p in d.get("Partitions", []))})
+            dt = as_module(need("drivetools.py")); disks = dt.mac_disks()      # knows the volumes inside an APFS disk, and which disk this Mac runs from
+            if not disks: raise OSError("diskutil gave no answer")
+            for d in disks:
+                if d.bus == "virtual": continue
+                inside = d.extra["info"].get("Internal", True); ext = not inside or d.bus == "sd"     # a card in the Mac's own slot also calls itself internal
+                out.append({"dev": d.node, "name": _names([v.get("label") for v in dt.open_up(d.parts)] + [d.whole_label]) or d.model or "Unnamed",
+                            "kind": ("SD card" if d.bus == "sd" or re.search(r"\bSD", d.model) else "USB drive") if ext else "This computer's own disk",
+                            "size": gb(d.size), "model": d.model, "external": ext, "stick": d.stick,
+                            "system": d.system or inside and any(p.get("apfs") or str(p.get("fs")).startswith(("APFS", "Apple_")) for p in d.parts)})
         elif OS == "Linux":
             j = json.loads(subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,MODEL,TRAN,RM,TYPE,VENDOR,LABEL,MOUNTPOINT,FSTYPE"], capture_output=True, text=True, timeout=30).stdout)
             root = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/"], capture_output=True, text=True, timeout=10).stdout.strip()
             for d in j.get("blockdevices", []):
                 if d.get("type") != "disk" or d["name"].startswith("zram"): continue
                 dev = "/dev/" + d["name"]; ext = d.get("tran") == "usb" or str(d.get("rm")) in ("1", "True")
-                on = list(_under(d)); lab = list(dict.fromkeys(x["label"].strip() for x in on if (x.get("label") or "").strip()))
+                on = list(_under(d))
                 # in use by the running system, also through LVM, encryption or RAID (where "/" isn't on a name like sda2)
                 live = any(x.get("mountpoint") in ("/", "/boot", "/boot/efi", "/usr", "/var", "/home", "[SWAP]") for x in on) or \
-                    (not root.startswith("/") and any(x.get("fstype") == "zfs_member" for x in on))
-                out.append({"dev": dev, "name": ", ".join(lab) or (d.get("model") or "Unnamed").strip(),
+                    (not root.startswith("/") and any(x.get("fstype") == "zfs_member" for x in on)) or root.startswith(dev)
+                if d["name"].startswith("mmcblk") and not live:      # a card in a laptop's own slot isn't marked removable, built-in memory looks the same
+                    try:
+                        with open(f"/sys/block/{d['name']}/device/type") as f: ext = ext or f.read().strip() == "SD"
+                    except OSError: pass
+                out.append({"dev": dev, "name": _names([x.get("label") for x in on]) or (d.get("model") or "Unnamed").strip(),
                             "kind": ("SD card" if d["name"].startswith("mmcblk") else "USB drive") if ext else "This computer's own disk",
                             "size": gb(d.get("size")), "model": " ".join(filter(None, [(d.get("vendor") or "").strip(), (d.get("model") or "").strip()])),
-                            "external": ext, "system": live or root.startswith(dev)})
+                            "external": ext, "system": live})
         else:
-            ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Disk | ForEach-Object { $d=$_; [pscustomobject]@{n=$d.Number; size=$d.Size; model=$d.FriendlyName; bus=[string]$d.BusType; "
-                  "boot=($d.IsBoot -or $d.IsSystem); vols=((Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | "
+            letter = os.path.splitdrive(os.path.abspath(STICK))[0].rstrip(":")
+            mine = f"(Get-Partition -DriveLetter {letter} -ErrorAction SilentlyContinue).DiskNumber" if re.fullmatch("[A-Za-z]", letter) else "$null"
+            ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $mine=" + mine + "; Get-Disk | ForEach-Object { $d=$_; [pscustomobject]@{n=$d.Number; size=$d.Size; model=$d.FriendlyName; bus=[string]$d.BusType; "
+                  "boot=($d.IsBoot -or $d.IsSystem); mine=($null -ne $mine -and $d.Number -eq $mine); vols=((Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | "
                   "ForEach-Object { if($_.FileSystemLabel){$_.FileSystemLabel}else{$_.DriveLetter} }) -join ', ')} } | ConvertTo-Json")
-            j = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, encoding="utf-8", errors="replace", timeout=60).stdout or "[]")
+            j = json.loads(subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, encoding="utf-8-sig", errors="replace", timeout=60).stdout or "[]")
             for d in (j if isinstance(j, list) else [j]):
                 ext = d.get("bus") in ("USB", "SD", "MMC")
                 out.append({"dev": f"\\\\.\\PhysicalDrive{d['n']}", "name": d.get("vols") or d.get("model") or "Unnamed",
                             "kind": ("SD card" if d.get("bus") in ("SD", "MMC") else "USB drive") if ext else "This computer's own disk",
-                            "size": gb(d.get("size")), "model": d.get("model", ""), "external": ext, "system": bool(d.get("boot"))})
+                            "size": gb(d.get("size")), "model": d.get("model", ""), "external": ext, "system": bool(d.get("boot")), "stick": bool(d.get("mine"))})
     except Exception:
         return [{"error": "Couldn't list the drives on this computer just now. Unplug and replug the drive, then press Refresh."}]
-    mine = _whole_disk_of(STICK)
+    mine = None if OS == "Windows" else _whole_disk_of(STICK)     # Windows said so itself, above
     for d in out:
-        d["stick"] = bool(mine) and d["dev"] == mine
+        d["stick"] = d.get("stick") or bool(mine) and d["dev"] == mine
         if d["stick"]: d["kind"] = "The Unbrick stick"
         d["confirm"] = _confirm_word(d["name"], d["dev"])
     return sorted(out, key=lambda d: (not d.get("external", False), d.get("stick", False), d.get("dev", "")))
 
 # ---- folders for Protect & heal: common ones as cards, plus a simple browser so nobody types a path ----
 def user_home():
-    return os.environ.get("UNBRICK_USER_HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    """The home folder of the person at the screen, also when Unbrick itself runs as admin (whose "~" is somewhere else)."""
+    h = os.environ.get("UNBRICK_USER_HOME") or os.environ.get("USERPROFILE")
+    if not h and OS != "Windows" and os.geteuid() == 0 and os.environ.get("SUDO_USER"): h = os.path.expanduser("~" + os.environ["SUDO_USER"])
+    return h if h and not h.startswith("~") else os.path.expanduser("~")
+
+def user_id():
+    """That person's user number, for giving files back to them. None on Windows."""
+    if OS == "Windows": return None
+    return os.environ.get("UNBRICK_UID") or (os.environ.get("SUDO_UID") if os.geteuid() == 0 else None) or str(os.getuid())
 
 def folders():
     h = user_home(); out = []
@@ -781,7 +1013,7 @@ def capabilities():
     return {"os": OS, "live": has({"Darwin": "behaviour-mac.py", "Windows": "behaviour-windows.ps1"}.get(OS, "live.py")), "migrate": OS == "Linux", "recover": nix, "protect": nix,
             "drivetools": has("drivetools.py"), "guardian_unix": nix and has("guardian-unix.sh"),
             "selfcheck": has("selfcheck.py"), "privacy": has("privacy.py"), "servermode": nix and has("servermode.sh"),
-            "scenes": OS == "Darwin" and os.path.isfile(SCENES)}
+            "scenes": OS == "Darwin" and os.path.isfile(SCENES), "settingsguide": OS != "Linux" and has("settingsguide.py")}
 
 def facts():
     """Real numbers about this computer for the overview screen. Anything that can't be read is left out."""
@@ -829,7 +1061,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def ok(self, body, ctype="application/json"):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(b)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Cross-Origin-Resource-Policy", "same-origin")     # no website may load any of this
+        self.end_headers(); self.wfile.write(b)
     def js(self, obj): self.ok(json.dumps(obj))
     def oops(self):
         """Any unexpected failure while answering the page: a plain JSON line, never a Python error page."""
@@ -850,17 +1084,27 @@ class H(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError): pass
         except Nope as ex: self.js({"error": str(ex)})
         except Exception: self.oops()
+    def stash_file(self, name):
+        kind = {"js": "text/javascript; charset=utf-8", "json": "application/json", "jpg": "image/jpeg"}.get(name.rsplit(".", 1)[1], "image/" + name.rsplit(".", 1)[1])
+        try:
+            with open(os.path.join(HERE, *name.split("/")), "rb") as f: body = f.read()
+        except OSError: self.send_error(404); return
+        self.ok(body, kind)
     def _get(self):
         u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
+        m = re.fullmatch(r"/(stash\.js|stash/[\w-]+(?:\.[\w-]+)*\.(?:js|json|png|jpg|webp))", u.path)
+        if m: self.stash_file(m.group(1)); return      # Stash and his pictures: the same for everyone, so the page needs no key to load them
         if qs.get("t") != TOKEN: self.send_error(403); return
-        if u.path == "/" and not os.path.isfile(os.path.join(HERE, "gui.html")):
-            self.ok('<!doctype html><meta charset="utf-8"><body style="font:16px -apple-system,Segoe UI,sans-serif;display:grid;place-items:center;height:90vh;text-align:center">'
-                    '<div><h2>Plug in your Unbrick stick</h2><p>The app runs the tools on the stick. Plug it in, then close and reopen Unbrick.</p></div>', "text/html; charset=utf-8")
-        elif u.path == "/":
-            html = open(os.path.join(HERE, "gui.html"), encoding="utf-8").read().replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
+        if u.path == "/":
+            html = page_file()
+            if not html:
+                own = bundled("selfcheck.py"); there = os.path.isdir(HERE) or own and as_module(own).stick_at(STICK)
+                self.ok((MEND if there else PLUGIN).replace("__TOKEN__", TOKEN), "text/html; charset=utf-8"); return
+            html = html.replace("__TOKEN__", TOKEN).replace("__OS__", {"Darwin": "macOS"}.get(OS, OS))
             html = html.replace("__RESCUE__", "1" if RESCUE else "")
             self.ok(html, "text/html; charset=utf-8")
-            if not HEAL["started"]: HEAL["started"] = True; threading.Thread(target=heal_stick, daemon=True).start()
+            if not HEAL["started"]:      # it reads the whole stick, so let the page have the stick to itself for its first seconds
+                HEAL["started"] = True; t = threading.Timer(4, heal_stick); t.daemon = True; t.start()
             if os.environ.get("UNBRICK_SHOWN"):   # tells the rescue system's start-up that the screen is showing
                 try: open(os.environ["UNBRICK_SHOWN"], "w").close()
                 except OSError: pass
@@ -877,24 +1121,23 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/settings":
             self.js({"settings": load_settings(), "can": capabilities()})
         elif u.path == "/privacy":
-            # what Unbrick contacts, reads and keeps: read from the stick's own privacy.py, never a second copy here
-            import importlib.util
-            sp = importlib.util.spec_from_file_location("unbrick_privacy", need("privacy.py")); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-            self.js(m.facts())
+            self.js(as_module(need("privacy.py")).facts())       # what Unbrick contacts, reads and keeps
         elif u.path == "/info":
             self.js(facts())
+        elif u.path == "/busy":      # the window asks before it closes; watching and showing the way can end at any time
+            self.js({"busy": any(not j["done"] and j.get("name") not in ("live", "settingsguide") for j in list(JOBS.values()))})
         elif u.path == "/heal":
             self.js({"done": HEAL["done"], "damaged": HEAL["damaged"]})
         elif u.path == "/update-check":
             # the stick update service: is there a newer signed release? (never installs anything by itself)
             try:
-                r = subprocess.run(py("selfcheck.py", "update", "--check", "--stick", STICK)[0],
+                r = subprocess.run(check_cmd("update", "--check"),
                                    capture_output=True, text=True, timeout=20)
                 m = re.search(r"UPDATE AVAILABLE (\S+)", r.stdout or "")
                 self.js({"available": m.group(1) if m else None})
             except Exception: self.js({"available": None})
         elif u.path == "/stash":
-            # Stash animation frames for the setup screen: /stash?set=wave -> frame count, &n=3 -> that frame
+            # Stash animation frames for the setup screen: /stash?set=run -> frame count, &n=3 -> that frame
             st = qs.get("set", ""); d = os.path.join(STICK, "pet", "fight", "s_" + st)
             if not re.fullmatch(r"[a-z]{2,12}", st) or not os.path.isdir(d): self.js({"n": 0}); return
             fs = sorted(f for f in os.listdir(d) if f.endswith(".png") and not f.startswith("."))
@@ -933,12 +1176,15 @@ class H(http.server.BaseHTTPRequestHandler):
             p = None
         if not isinstance(p, dict): raise Nope("The app sent something Unbrick couldn't read. Try again.")
         if u.path == "/run":
+            # Unlocking a disk: {"action": "tool", "id": "encryption", "what": "unlock", "name": "/dev/sda3", "secret": the recovery key or password}
+            # "secret" is taken out of the request by unlock_cmd, used once and kept nowhere. On the page: a password box (autocomplete off),
+            # emptied as soon as this is sent, and never put in the page's address, its log or its saved state.
             action = str(p.get("action") or "")
             c = build(action, p)            # raises Nope with a plain reason if it can't run
             with STARTING:                  # one job at a time: a double click or a reloaded page must not start a second repair
                 busy = next((k for k, j in list(JOBS.items()) if not j["done"]), None)
                 if busy: self.js({"error": "Something is still running. Wait for it to finish, or press Stop first.", "busy": busy}); return
-                job = secrets.token_hex(6); JOBS[job] = {"q": (brain_hook.Queue(problem=PROBLEM) if brain_hook else queue.Queue()), "done": False}
+                job = secrets.token_hex(6); JOBS[job] = {"q": (brain_hook.Queue(problem=PROBLEM) if brain_hook else queue.Queue()), "done": False, "name": p.get("id") if action == "tool" else action}
             threading.Thread(target=run, args=(job, *c), kwargs={"action": action}, daemon=True).start()
             self.js({"job": job})
         elif u.path == "/stop":
@@ -956,7 +1202,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if p.get("list"): self.js({"scenes": [[k, v[0]] for k, v in tests.items()]}); return
             t = tests.get(str(p.get("name") or ""))
             if not t: self.js({"error": "That animation isn't on this stick yet."}); return
-            cmd = [PY] + t[1]; uid = os.environ.get("UNBRICK_UID")
+            cmd = [python()] + t[1]; uid = os.environ.get("UNBRICK_UID")
             if os.geteuid() == 0 and uid: cmd = ["launchctl", "asuser", uid, "sudo", "-u", "#" + uid] + cmd
             try: subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True); self.js({"ok": True})
             except OSError: self.js({"error": "Couldn't start that animation."})
@@ -1061,11 +1307,81 @@ def tempfile_dir():
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+    def server_bind(self):       # Python's own version looks the address up by name: slow on some Macs, and nothing may touch the network here
+        socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = self.server_address[:2]
     def handle_error(self, request, client_address): pass     # never print a traceback for a dropped connection
+
+def window_size(webview, wide=1180, high=780):
+    """The window has to fit the screen beside the taskbar, the Dock or the menu bar: on a small laptop its buttons were off the edge."""
+    try:
+        if OS == "Windows":     # the size Windows tells this program, turned into the units the window is made in (125% and so on)
+            import ctypes; from ctypes import wintypes; u = ctypes.windll.user32; r = wintypes.RECT()
+            if not u.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0): return wide, high      # SPI_GETWORKAREA
+            big = u.GetDpiForSystem() / 96 if hasattr(u, "GetDpiForSystem") else 1
+            w, h = (r.right - r.left) / big, (r.bottom - r.top) / big
+        elif OS == "Darwin":
+            from AppKit import NSScreen; f = NSScreen.mainScreen().visibleFrame().size; w, h = f.width, f.height - 32       # its title bar comes on top
+        else: s = webview.screens[0]; w, h = s.width, s.height - 80
+        if w < 400 or h < 300: return wide, high          # no believable answer
+        return min(wide, int(w) - 16), min(high, int(h) - 16)
+    except Exception: return wide, high
+
+def window_spot(wide, high):
+    """Windows puts a new window anywhere it likes, so on a small screen one that fits could still hang off the edge: put it in the middle."""
+    if OS != "Windows": return {}
+    try:
+        import ctypes; from ctypes import wintypes; u = ctypes.windll.user32; r = wintypes.RECT()
+        if not u.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0): return {}
+        big = u.GetDpiForSystem() / 96 if hasattr(u, "GetDpiForSystem") else 1
+        return {"x": int(max(0, (r.left + r.right) / big - wide) / 2), "y": int(max(0, (r.top + r.bottom) / big - high) / 2)}
+    except Exception: return {}
 
 def keep_sudo():
     while True:
         subprocess.run(["sudo", "-n", "-v"], capture_output=True); time.sleep(60)
+
+def tell(text):
+    """Say something when there is no window: opened with a double click, nobody would see it printed."""
+    print(text, flush=True)
+    try:
+        if sys.stdout and sys.stdout.isatty(): return
+        if OS == "Windows": import ctypes; ctypes.windll.user32.MessageBoxW(None, text, "Unbrick", 0x10040)     # 0x10000: in front of other windows
+        elif OS == "Darwin": subprocess.run(["osascript", "-e", f'display dialog {json.dumps(text, ensure_ascii=False)} with title "Unbrick" buttons {{"OK"}} default button 1'], capture_output=True)
+        else:
+            for c in (["zenity", "--info", "--no-markup", "--title=Unbrick", "--text=" + text], ["kdialog", "--title", "Unbrick", "--msgbox", text], ["xmessage", "-center", text]):
+                if shutil.which(c[0]): subprocess.run(c, capture_output=True); break
+    except Exception: pass
+
+def only_one():
+    """False when this person already has Unbrick open: two would repair the same computer at the same time. The system lets go of the
+    lock by itself when the first one ends, however it ends."""
+    import tempfile; f = None
+    try:
+        f = open(os.path.join(tempfile.gettempdir(), "unbrick-open" + (f"-{os.getuid()}" if hasattr(os, "getuid") else "") + ".lock"), "a+"); only_one.held = f
+        if OS == "Windows": import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else: import fcntl; fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as ex: return f is None or ex.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)     # no lock possible here: never a reason not to open
+    return True
+
+def ready():
+    """Pick the tools' Python before the first button is pressed, so that press doesn't wait for it."""
+    try: python()
+    except Nope: pass      # said when a tool is started
+
+def close_with_window(srv, pid):
+    """The admin helper must not outlive its window, also when that crashed or was forced to quit."""
+    if OS == "Windows":
+        import ctypes; k = ctypes.windll.kernel32; k.OpenProcess.restype = ctypes.c_void_p
+        h = k.OpenProcess(0x100000, False, pid)                      # SYNCHRONIZE: wait for it to end
+        if not h: return
+        k.WaitForSingleObject(ctypes.c_void_p(h), 0xFFFFFFFF)
+    else:
+        while True:
+            try: os.kill(pid, 0)
+            except ProcessLookupError: break
+            except OSError: pass
+            time.sleep(3)
+    srv.shutdown()
 
 def main():
     # --serve PORTFILE : the admin helper. Runs the repair engine with admin rights, no window.
@@ -1075,8 +1391,13 @@ def main():
         global TOKEN
         portfile = sys.argv[sys.argv.index("--serve") + 1]; tf = os.path.join(os.path.dirname(portfile), "token")
         if os.path.isfile(tf): TOKEN = open(tf).read().strip(); os.remove(tf)
+        sys.dont_write_bytecode = True      # reading the stick must not write to it
+        if OS == "Windows" and getattr(sys, "frozen", False):      # programs started from here must load Windows' own parts, not the ones packed in the app
+            import ctypes; ctypes.windll.kernel32.SetDllDirectoryW(None)
         srv = S(("127.0.0.1", 0), H)
         tmp = portfile + ".tmp"; open(tmp, "w").write(str(srv.server_address[1])); os.chmod(tmp, 0o644); os.replace(tmp, portfile)
+        threading.Thread(target=ready, daemon=True).start(); pid = os.environ.get("UNBRICK_WINDOW_PID", "")
+        if pid.isdigit(): threading.Thread(target=close_with_window, args=(srv, int(pid)), daemon=True).start()
         srv.serve_forever()
     elif "--no-browser" in sys.argv or "--browser" in sys.argv:
         if OS != "Windows" and os.geteuid() != 0 and shutil.which("sudo"): threading.Thread(target=keep_sudo, daemon=True).start()
@@ -1088,13 +1409,16 @@ def main():
         srv.serve_forever()
     else:
         import tempfile, shlex
+        if not os.environ.get("UNBRICK_PREVIEW") and not only_one(): tell("Unbrick is already open. Look for its window."); return
         portfile = os.path.join(tempfile.mkdtemp(prefix="unbrick-"), "port")
-        me = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+        me = [sys.executable] if getattr(sys, "frozen", False) else \
+            [sys.executable if OS == "Windows" or os.geteuid() == 0 or os.environ.get("UNBRICK_PREVIEW") else admin_python(), os.path.abspath(__file__)]
         cmd = me + ["--serve", portfile]
         # the token goes in a file only this person (and root) can read: on a command line every user of the computer could see it
         with open(os.path.join(os.path.dirname(portfile), "token"), "w") as f: f.write(TOKEN)
-        env = {"UNBRICK_STICK": STICK, "UNBRICK_USER_HOME": os.path.expanduser("~")}
-        if hasattr(os, "getuid"): env["UNBRICK_UID"] = str(os.getuid())
+        env = {"UNBRICK_STICK": STICK, "UNBRICK_USER_HOME": user_home(), "UNBRICK_WINDOW_PID": str(os.getpid())}
+        if user_id(): env["UNBRICK_UID"] = user_id()
+        asking = None      # the program showing the password box, while it does
         if OS == "Windows":   # the packaged exe already asked for admin (UAC) when it opened
             helper = subprocess.Popen(cmd, env=dict(os.environ, **env), creationflags=0x08000000)
         elif os.geteuid() == 0 or os.environ.get("UNBRICK_PREVIEW"):   # preview: no admin, countdown frozen
@@ -1105,32 +1429,59 @@ def main():
                                       stdout=open(portfile + ".log", "w"), stderr=subprocess.STDOUT)
         elif OS == "Darwin":  # the Mac's own password dialog; the helper keeps running in the background
             line = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " + " ".join(shlex.quote(c) for c in cmd) + f" >{shlex.quote(portfile + '.log')} 2>&1 &"
-            script = f'do shell script {json.dumps(line)} with prompt "Unbrick needs your password to check and repair this Mac." with administrator privileges'
-            if subprocess.run(["osascript", "-e", script], capture_output=True).returncode != 0: sys.exit(0)   # cancelled
-            helper = None
-        else:                 # Linux: the desktop's own admin prompt
-            helper = subprocess.Popen(["pkexec", "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
-        for _ in range(1200):   # up to 2 minutes: the person may still be typing their password
-            if os.path.exists(portfile): break
-            if helper is not None and helper.poll() is not None: break   # the helper died: don't wait 2 minutes
-            time.sleep(0.1)
+            script = f'do shell script {json.dumps(line, ensure_ascii=False)} with prompt "Unbrick needs your password to check and repair this Mac." with administrator privileges'
+            helper = None; asking = subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        else:                 # Linux: the desktop's own admin prompt; it forgets which screen this is, so say it again (Toolshop opens programs there)
+            env.update((k, os.environ[k]) for k in ("DISPLAY", "XAUTHORITY") if os.environ.get(k))
+            box = "pkexec" if shutil.which("pkexec") else "sudo" if sys.stdin and sys.stdin.isatty() else ""
+            if not box: tell(f"This computer has no password box for apps, so Unbrick can't get admin rights. Open a terminal and run: sudo bash {shlex.quote(os.path.join(HERE, 'menu.sh'))}"); sys.exit(1)
+            helper = asking = subprocess.Popen([box, "env"] + [f"{k}={v}" for k, v in env.items()] + cmd)
+        try: import webview   # the system's own web engine: WebView2 / WebKit / WebKitGTK. Loaded while the helper starts, not after it
+        except Exception: webview = None
+        if helper is None:
+            why = asking.communicate()[1]
+            if asking.returncode:
+                if "-128" not in why: tell("Unbrick didn't get admin rights, so nothing was checked or changed. Open it again and enter an administrator's name and password.")
+                sys.exit(0)   # -128: the person pressed Cancel
+        end = time.time() + 120
+        while not os.path.exists(portfile):
+            if helper is not None and helper.poll() is not None: break      # the helper died: don't wait 2 minutes
+            if time.time() > end and (helper is None or helper is not asking): break     # a password box may stay open as long as it takes
+            time.sleep(0.05)
         if not os.path.exists(portfile):
+            if asking and asking.poll() == 126: sys.exit(0)      # Linux: the person closed the password box
             why = ""
             try: why = open(portfile + ".log", errors="replace").read().strip()[-1500:]
             except OSError: pass
-            print("Unbrick couldn't start its repair helper." + (" Here's why:\n" + why if why else " Open Unbrick again and enter your password when asked."))
+            if why: print(why)
+            tell("Unbrick couldn't start its repair helper, so nothing was checked or changed. Open Unbrick again and enter your password when asked. If it keeps happening, restart the computer first.")
             sys.exit(1)
         port = open(portfile).read().strip()
         url = f"http://127.0.0.1:{port}/?t={TOKEN}" + ("&preview=1" if os.environ.get("UNBRICK_PREVIEW") else "")
+        def ask(path, post=False):
+            """A question to the helper from the window itself. None if it has gone."""
+            try: return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(f"http://127.0.0.1:{port}{path}?t={TOKEN}", data=b"{}" if post else None), timeout=2).read()
+            except Exception: return None
+        left = []
         def bye():
-            try: urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/quit?t={TOKEN}", data=b"{}", method="POST"), timeout=2)
-            except Exception: pass
+            if not left: left.append(1); ask("/quit", True)
+        def leave():
+            bye()
+            if OS == "Windows":      # the .exe unpacks itself into a folder both use: go last, or Windows says the folder couldn't be removed
+                try: helper.wait(20)
+                except subprocess.SubprocessError: pass
         try:
-            import webview   # the system's own web engine: WebView2 / WebKit / WebKitGTK
+            if not webview: raise ImportError
+            if OS == "Windows":
+                from webview.platforms import winforms
+                if winforms.renderer == "mshtml": raise ImportError      # an old PC without Edge's engine: Internet Explorer's can't show the page
             class Api:
                 def close(self): bye(); win.destroy()
-            win = webview.create_window("Unbrick", url, js_api=Api(), width=1180, height=780, min_size=(760, 520), background_color="#FFFFFF")
+            wide, high = window_size(webview); spot = window_spot(wide, high)
+            win = webview.create_window("Unbrick", url, js_api=Api(), width=wide, height=high, min_size=(min(760, wide), min(520, high)), background_color="#FFFFFF", **spot)
             win.events.closed += bye
+            def closing(): win.confirm_close = not left and b"true" in (ask("/busy") or b"")      # closing would stop a repair half way: ask first
+            win.events.closing += closing
             if OS == "Darwin":   # the Dock and menu bar say Unbrick with its logo, not Python
                 try:
                     from AppKit import NSApplication, NSImage, NSBundle
@@ -1139,18 +1490,27 @@ def main():
                     icns = next((f for b in ("unbrick-dock.png", "Unbrick.icns") for f in (os.path.join(STICK, "brand", b), os.path.join(HERE, "..", "brand", b)) if os.path.isfile(f)), None)
                     if icns: NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(icns))
                 except Exception: pass
-            webview.start()
+            webview.start(localization={"global.quitConfirmation": "Unbrick is still working. Stop it and close?"})
+            leave()
         except Exception:
             # No system web engine for Python (common on Linux and Raspberry Pi OS): an app window from the
             # installed Chromium/Chrome/Edge, with no tabs or address bar, and its own profile so it stays separate.
             prof = os.path.join(os.path.dirname(portfile), "window")   # a shared one hands over to an already open window, and this one's helper stops
             macs = [f"/Applications/{a}.app/Contents/MacOS/{a}" for a in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium")]
-            for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser", *macs):
+            wins = [os.path.join(os.environ.get(v, "C:\\"), "Microsoft", "Edge", "Application", "msedge.exe") for v in ("ProgramFiles(x86)", "ProgramFiles")] if OS == "Windows" else []
+            for b in ("chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser", *macs, *wins):
                 if shutil.which(b) or os.path.isfile(b):
-                    subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); bye(); break
+                    t = time.time(); r = subprocess.run([b, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1180,780", "--no-first-run", "--class=Unbrick"],
+                                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if r.returncode and time.time() - t < 5: continue      # this browser couldn't open: try the next
+                    leave(); break
             else:
-                webbrowser.open(url); print(f"Unbrick is open at {url}. Close this window to stop."); input()
+                if not webbrowser.open(url): bye(); tell("Unbrick couldn't find a web browser to show itself in. Install one, such as Chromium or Firefox, and open Unbrick again."); sys.exit(1)
+                print(f"Unbrick is open at {url}. Close this window to stop.")
+                try: input()
+                except (EOFError, RuntimeError, OSError):      # opened with a double click: there is no window to close, so stay until Quit is pressed on the page
+                    while ask("/busy") is not None: time.sleep(3)
+                leave()
 
 if __name__ == "__main__":
     try:
@@ -1159,10 +1519,12 @@ if __name__ == "__main__":
         pass
     except SystemExit:
         raise
+    except Nope as ex:
+        tell(str(ex)); sys.exit(1)
     except OSError as ex:
-        print("Unbrick couldn't start: " + (plain(str(ex)) if plain(str(ex)) != GENERIC else
-              "a file or network port it needs is unavailable. Close any other copy of Unbrick and try again."))
+        why = plain(str(ex))
+        tell("Unbrick couldn't start. " + (why if why not in ("", GENERIC) else "A file or network port it needs is unavailable. Restart the computer and try again."))
         sys.exit(1)
     except Exception:
-        print("Unbrick couldn't start because of an unexpected problem. Close it and open it again; if that fails, restart the computer.")
+        tell("Unbrick couldn't start because of an unexpected problem. Close it and open it again; if that fails, restart the computer.")
         sys.exit(1)

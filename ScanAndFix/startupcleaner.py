@@ -7,43 +7,45 @@ Check lists only. Fix needs a name (STARTUP_NAME, typed in the GUI box): it swit
 yours (Mac: the LaunchAgent file is moved to a "disabled" folder; Windows: the Run entry is saved then removed).
 "startupcleaner.py undo" puts every switched-off item back exactly as it was.
 """
-import re, glob, shutil, plistlib
+import re, glob, shutil
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
-from slowpc import this_pc
+from slowpc import this_pc, PS_STARTUP
 
 UNDO = "startupcleaner"
 def undo_name(): return "-".join(filter(None, (UNDO, this_pc())))   # one record per computer: the stick moves between them
 KNOWN = {"google": "Google updater (keeps Chrome up to date; safe to leave)", "adobe": "Adobe helper/updater (often safe to switch off)",
          "zoom": "Zoom", "spotify": "Spotify (safe to switch off)", "dropbox": "Dropbox sync", "onedrive": "OneDrive sync",
          "teams": "Microsoft Teams (safe to switch off)", "steam": "Steam (safe to switch off)", "discord": "Discord (safe to switch off)",
-         "microsoft": "Microsoft helper/updater", "apple": "part of macOS/Apple", "keystone": "Google updater",
+         "microsoft": "Microsoft helper/updater", "keystone": "Google updater",
          "securityhealth": "Windows Security icon (keep)", "realtek": "sound driver helper (keep)", "nvidia": "graphics driver helper",
-         "epic": "Epic Games launcher (safe to switch off)", "skype": "Skype (safe to switch off)", "logi": "Logitech device helper"}
-def what_is(name):
+         "epic": "Epic Games launcher (safe to switch off)", "skype": "Skype (safe to switch off)", "logitech": "Logitech device helper", "logioptions": "Logitech device helper", "logi.": "Logitech device helper"}
+def what_is(name, kind=""):
     n = name.lower()
-    for k, v in KNOWN.items():
-        if k in n: return v
-    return "unknown: search the name online before switching it off"
+    if n.startswith("com.apple."): return "named like Apple's own, but Apple's don't start from here: run Scam check" if "yours" in kind else "part of macOS, going by its name"
+    return next((v for k, v in KNOWN.items() if k in n), "unknown: look the name up before switching it off")
 
 def mac_items():
     items = []
+    say("  (If macOS asks about System Events: that is Unbrick reading the names of your login items.)")
     li = run(["osascript", "-e", 'tell application "System Events" to get the name of every login item'], 20)
-    if not li: say("  (macOS didn't let Unbrick read the login items: see System Settings > General > Login Items)")
+    if not li: unchecked("macOS didn't let Unbrick read your login items: see System Settings > General > Login Items")
     for n in [x.strip() for x in li.split(",") if x.strip()]: items.append(("Login Item", n, None))
     for d, kind in ((os.path.join(HOME, "Library/LaunchAgents"), "yours"), ("/Library/LaunchAgents", "all users"), ("/Library/LaunchDaemons", "system")):
         for p in sorted(glob.glob(os.path.join(d, "*.plist"))):
             items.append((f"LaunchAgent ({kind})", os.path.basename(p)[:-6], p))
     return items
 
+OFF = " (already off)"
 def win_items():
     items = []
-    for hive, kind in (("HKCU", "yours"), ("HKLM", "all users")):
-        for e in ps_json(f"$k='{hive}:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; (Get-Item $k -EA 0).Property | % {{ [pscustomobject]@{{N=$_;V=(Get-ItemProperty $k).$_}} }}"):
-            items.append((f"Run key ({kind})", e.get("N"), f"{hive}|{e.get('V')}"))
+    for e in ps_json(PS_STARTUP):   # off: switched off in Task Manager, so it doesn't start
+        items.append((f"Run key ({'yours' if e.get('Hive') == 'HKCU' else 'all users'})" + (OFF if e.get("Off") else ""), e.get("Name"), f"{e.get('Hive')}|{e.get('Cmd')}"))
     for kind, d in (("Startup folder", os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup")),
                     ("Startup folder (all users)", os.path.join(os.environ.get("ProgramData", ""), r"Microsoft\Windows\Start Menu\Programs\Startup"))):
         for p in glob.glob(os.path.join(d, "*")):
             if not p.endswith(".ini"): items.append((kind, os.path.basename(p), p))
+    if not items: unchecked("Windows didn't list any start-up programs")
     return items
 
 def raw_value(hive, name):
@@ -58,20 +60,22 @@ def switch_off(entry, act, gone):
     try: act()
     except OSError: pass
     if gone(): return True
-    save_undo(undo_name(), undo); say("  That didn't work, so nothing was changed. It may need admin rights, or permission (Mac: System Settings > Privacy & Security > Automation)."); return False
+    save_undo(undo_name(), undo); say("  That didn't work, so nothing was changed. " + ("Switch it off in System Settings > General > Login Items." if OS == "Darwin" else "Switch it off in Task Manager > Startup.")); return False
 
-def disable(target):
-    items = (mac_items() if OS == "Darwin" else win_items())
+def disable(target, items=None):
+    items = items or (mac_items() if OS == "Darwin" else win_items())
     hits = [i for i in items if target.lower() == str(i[1]).lower()] or [i for i in items if target.lower() in str(i[1]).lower()]
+    if len({str(h[1]).lower() for h in hits}) == 1: hits = ([h for h in hits if "(all users)" not in h[0] and "(system)" not in h[0]] or hits)[:1]   # one program, listed twice
     if len(hits) != 1:
-        say(f"  {len(hits)} items match '{target}'. Type a more exact name from the list (exactly one must match)."); return
+        say(f"  Nothing in the list is called '{target}'. Check the spelling." if not hits else f"  {len(hits)} items match '{target}': {', '.join(str(h[1]) for h in hits[:5])}. Type the whole name of the one you mean."); return
     kind, name, ref = hits[0]; done = False
+    if kind.endswith(OFF): say(f"  {name} is already switched off in Task Manager."); return
     if "(all users)" in kind or "(system)" in kind:
         say(f"  {name} belongs to all users/the system; switch it off in " + ("System Settings > General > Login Items & Extensions." if OS == "Darwin" else "Task Manager > Startup.")); return
     if OS == "Darwin":
         if kind == "LaunchAgent (yours)":
             dd = os.path.join(HOME, "Library/LaunchAgents (disabled by Unbrick)"); to = os.path.join(dd, os.path.basename(ref))
-            def act(): os.makedirs(dd, exist_ok=True); run(["launchctl", "unload", ref]); shutil.move(ref, to)
+            def act(): os.makedirs(dd, exist_ok=True); own(dd); run(as_user(["launchctl", "unload", ref])); shutil.move(ref, to)
             if switch_off({"type": "mac-agent", "from": to, "to": ref}, act, lambda: not os.path.exists(ref)): fixed(f"switched off {name} (file moved to {dd})"); done = True
         else:
             q = name.replace("\\", "\\\\").replace('"', '\\"'); ask = lambda what: run(["osascript", "-e", f'tell application "System Events" to {what} login item "{q}"']).strip()
@@ -89,7 +93,7 @@ def disable(target):
         dd = os.path.join(os.path.dirname(os.path.dirname(ref)), "Startup (disabled by Unbrick)"); to = os.path.join(dd, name)
         def act(): os.makedirs(dd, exist_ok=True); shutil.move(ref, to)
         if switch_off({"type": "move", "from": to, "to": ref}, act, lambda: not os.path.exists(ref)): fixed(f"moved {name} out of the Startup folder"); done = True
-    if done: say("  Undo puts it back. Restart the computer to feel the difference.")
+    if done: say("  Undo puts it back. Restart the computer to feel the difference."); return name
 
 def undo_all():
     un = undo_name(); un = un if load_undo(un) else UNDO; undo = load_undo(un); left = []   # UNDO: saved by older versions
@@ -100,7 +104,9 @@ def undo_all():
             if t in ("mac-agent", "move"):
                 if os.path.exists(u["to"]): say(f"  {name} is already there again, so it was left alone"); continue
                 os.makedirs(os.path.dirname(u["to"]), exist_ok=True); shutil.move(u["from"], u["to"]); back = True
-                if t == "mac-agent": run(["launchctl", "load", u["to"]])
+                try: os.rmdir(os.path.dirname(u["from"]))   # Unbrick made this folder; it only goes when it's empty
+                except OSError: pass
+                if t == "mac-agent": run(as_user(["launchctl", "load", u["to"]]))
             elif t == "mac-login":
                 q = lambda x: x.replace("\\", "\\\\").replace('"', '\\"')
                 run(["osascript", "-e", f'tell application "System Events" to make login item at end with properties {{path:"{q(u["path"])}", hidden:{"true" if u.get("hidden") else "false"}}}'])
@@ -113,23 +119,33 @@ def undo_all():
         if back: fixed(f"put back {name}")
         else: left.insert(0, u); say(f"  couldn't put back {name}")
     save_undo(un, left)
-    if left: say(f"  {len(left)} item(s) couldn't be put back; they're still in the undo list. Open Unbrick as administrator and press Undo again."); return 2
-    return 0
+    say("")
+    if left: say(f"Summary: {things(len(left))} couldn't be put back and {'is' if len(left) == 1 else 'are'} still in the undo list. Open Unbrick as administrator and press Undo again."); return 2
+    say("Summary: done. Restart the computer and everything starts as it did before."); return 0
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")   # a device name Windows can't print must not stop the tool
-    if sys.argv[1:] == ["undo"]: header("start-up cleaner (undo)"); sys.exit(undo_all())
+    if sys.argv[1:] == ["undo"]: say("Unbrick start-up cleaner: putting back what it switched off"); sys.exit(undo_all())
     header("start-up cleaner")
-    if OS not in ("Darwin", "Windows"): say("Linux: run  systemctl --user list-unit-files --state=enabled  and look in ~/.config/autostart."); sys.exit()
+    if OS not in ("Darwin", "Windows"): say("On Linux, open Startup Applications (or Settings > Apps > Startup) to see and switch off what starts when you sign in."); sys.exit()
     say("[1/2] Programs that start with the computer")
-    how("we read the places the system starts programs from; nothing is changed.")
     items = mac_items() if OS == "Darwin" else win_items()
-    for kind, name, _ in items: say(f"  {name}  [{kind}]  - {what_is(name)}")
-    mine = [i for i in items if "yours" in i[0] or i[0] in ("Login Item", "Startup folder")]
-    say(f"  {len(items)} items, {len(mine)} of them yours (the ones Fix can switch off).")
-    if len(mine) > 12: problem(f"{len(mine)} programs start with your account", "switch off the ones you do not need: type a name and press Fix.")
+    mine = [i for i in items if not i[0].endswith(OFF) and ("yours" in i[0] or i[0] in ("Login Item", "Startup folder"))]
+    if mine: say("  Yours (Fix can switch these off):")
+    for kind, name, _ in mine[:40]: say(f"    {name}: {what_is(name, kind)}")
+    rest = [i for i in items if i not in mine]; fake = [n for k, n, _ in mine if "yours" in k and str(n).lower().startswith("com.apple.")]
+    if rest: say("  Everyone's, or off already:")
+    for kind, name, _ in rest[:40]: say(f"    {name}: {what_is(name, kind)}" + (OFF if kind.endswith(OFF) else ""))
+    if len(rest) > 40: say(f"    and {len(rest) - 40} more")
+    if OS == "Windows": say("  Apps from the Microsoft Store aren't in this list: see Task Manager > Startup.")
     say("[2/2] Switch one off")
-    name = (os.environ.get("STARTUP_NAME") or "").strip()
-    if wants_fix() and name: disable(name)
-    else: say("  To switch one off, type part of its name in the box and press Fix. Only one item is changed, with undo.")
-    summary()
+    name = (os.environ.get("STARTUP_NAME") or "").strip(); gone = None
+    if wants_fix() and name: gone = disable(name, items)
+    say("")
+    if gone: say(f"Summary: {gone} no longer starts with the computer.")
+    elif wants_fix() and name: say("Summary: nothing was changed.")
+    elif fake: say(f"Summary: {fake[0]} is named like Apple's own, but Apple's don't start from here. Run Scam check to see what it is.")
+    elif len(mine) > 12: say(f"Summary: {len(mine)} programs start with your account, which is a lot. Type the name of one you don't need and press Fix.")
+    elif UNCHECKED: finish()
+    elif not mine: say("Summary: none of your own programs start with the computer, so there is nothing to switch off.")
+    else: say(f"Summary: {things(len(mine)).replace('thing', 'program')} of yours start{'s' if len(mine) == 1 else ''} with the computer. That's a normal number. To switch one off, type its name and press Fix.")

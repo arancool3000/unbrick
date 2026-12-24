@@ -51,8 +51,11 @@ def _utf16(b):
     return None
 
 
+LOST = "the text that was in the gaps is gone; Deep Recovery may find an earlier copy"
+
+
 def analyse(b):
-    stats = {"zeros": 0, "zero_runs": 0, "legacy_lines": 0, "moji_lines": 0, "utf8_lines": 0, "utf16": None}
+    stats = {"zeros": 0, "zero_runs": 0, "legacy_lines": 0, "moji_lines": 0, "utf8_lines": 0, "utf16": None, "foreign": False}
     enc16 = _utf16(b)
     if enc16:
         stats["utf16"] = enc16
@@ -61,7 +64,13 @@ def analyse(b):
         stats["zero_runs"] = len(re.findall("\x00{8,}", t))
         return stats
     stats["zeros"] = b.count(b"\x00")
-    stats["zero_runs"] = len(re.findall(b"\x00{8,}", b))
+    stats["zero_runs"] = len(re.findall(b"\x00{8,}", b)) if stats["zeros"] else 0
+    try:
+        if not MOJI.search(b.decode("utf-8")):
+            return stats               # all of it is ordinary text: no need to look at each line
+    except UnicodeDecodeError:
+        pass
+    single = high = 0
     for line in b.split(b"\n"):
         if not line:
             continue
@@ -73,6 +82,11 @@ def analyse(b):
                 stats["moji_lines"] += 1
         except UnicodeDecodeError:
             stats["legacy_lines"] += 1
+            for m in re.findall(b"[\x80-\xff]+", line):
+                high += len(m); single += len(m) == 1
+    # an accent here and there is the old Western encoding; long runs are Russian, Chinese, Japanese..., which can't be
+    # told apart safely, so they are never converted
+    stats["foreign"] = single * 2 < high
     return stats
 
 
@@ -81,12 +95,12 @@ def check(path):
     s = analyse(b)
     p = []
     if s["zeros"] and (s["zero_runs"] or s["zeros"] > 16):
-        p.append("it contains blocks of zero bytes (left by a crash or power cut)")
-    if s["legacy_lines"] and s["utf8_lines"]:
-        p.append("it mixes two text encodings (%d lines are in an older one)" % s["legacy_lines"])
-    if s["moji_lines"]:
-        p.append("%d line%s show characters saved twice in the wrong encoding" % (
-            s["moji_lines"], "" if s["moji_lines"] == 1 else "s"))
+        p.append("it has empty gaps inside, left by a crash or power cut")
+    if s["legacy_lines"] and s["utf8_lines"] and not s["foreign"]:
+        p.append("%d line%s of it were saved in an older format, so accents look wrong" % (
+            s["legacy_lines"], "" if s["legacy_lines"] == 1 else "s"))
+    if s["moji_lines"] and not s["foreign"]:
+        p.append("%d line%s with garbled accents" % (s["moji_lines"], "" if s["moji_lines"] == 1 else "s"))
     return p
 
 
@@ -96,6 +110,11 @@ def repair(path, name_for, note=None):
     ext = os.path.splitext(path)[1] or ".txt"
     out = name_for(ext if len(ext) <= 6 else ".txt")
     s = analyse(b)
+    if s["foreign"]:
+        if not s["zeros"]:
+            raise Plain("it is written in an older alphabet format, and converting it blindly would garble it")
+        write_atomic(out, b.replace(b"\x00", b""))
+        return Outcome("partial", "Kept all the text that is left and took the empty gaps out.", None, [out], [LOST])
     fixed_lines = 0; moji = 0
     bom = b[:3] == b"\xef\xbb\xbf"
     if s["utf16"]:
@@ -108,7 +127,6 @@ def repair(path, name_for, note=None):
         body = b[3:] if bom else b
         body = body.replace(b"\x00", b"")
         lines = body.split(b"\n")
-        utf8_dominant = s["utf8_lines"] >= s["legacy_lines"] or not s["legacy_lines"]
         out_lines = []
         for line in lines:
             try:
@@ -126,15 +144,13 @@ def repair(path, name_for, note=None):
     write_atomic(out, data)
     bits = []
     if fixed_lines:
-        bits.append("converted %d line%s from an older encoding" % (fixed_lines, "" if fixed_lines == 1 else "s"))
+        bits.append("%d line%s converted from an older format" % (fixed_lines, "" if fixed_lines == 1 else "s"))
     if moji:
-        bits.append("fixed %d line%s of garbled accents" % (moji, "" if moji == 1 else "s"))
+        bits.append("garbled accents put right on %d line%s" % (moji, "" if moji == 1 else "s"))
     if zeros:
-        bits.append("removed %d zero byte%s" % (zeros, "" if zeros == 1 else "s"))
+        bits.append("the empty gaps taken out")
     if s["utf16"]:
-        bits.append("saved as UTF-8")
-    notes = []
-    if zeros > 512:
-        notes.append("a large block of zeros usually means part of the text was lost in a crash; Deep Recovery may "
-                     "find an earlier copy")
-    return Outcome("repaired", "All text kept: " + ", ".join(bits) + ".", 1.0, [out], notes)
+        bits.append("saved in today's usual format")
+    if s["zero_runs"] or zeros > 16:
+        return Outcome("partial", "Kept all the text that is left: " + ", ".join(bits) + ".", None, [out], [LOST])
+    return Outcome("repaired", "All text kept: " + ", ".join(bits) + ".", 1.0, [out])

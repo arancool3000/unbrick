@@ -135,7 +135,7 @@ class Browsers(Tmp):
     def engine(self, url): return {"default_search_provider_data": {"template_url_data": {"url": url}}}
     def test_own_search_engine_and_home_page_never_reset(self):
         p = self.profile({**self.engine("https://search.myschool.example/?q={searchTerms}"), "homepage": "https://www.researchgate.net/", "homepage_is_newtabpage": False}); o = self.fix([set()] * 3)
-        self.assertTrue(os.path.exists(p + "/Preferences")); self.assertNotIn("FOUND", o); self.assertNotIn("WARNING", o)
+        self.assertTrue(os.path.exists(p + "/Preferences")); self.assertNotIn("FOUND", o); self.assertIn("If you didn't choose it", o)      # said, never reset
     BAD = "http://search.searchmarquis.example/?q="
     def test_known_hijacker_is_reset(self):
         p = self.profile(self.engine(self.BAD)); o = self.fix([set()] * 3); self.assertFalse(os.path.exists(p + "/Preferences")); self.assertTrue(os.path.exists(p + "/Bookmarks")); self.assertIn("FIXED", o)

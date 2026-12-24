@@ -22,14 +22,26 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 STICK="${UNBRICK_STICK:-$(cd "$HERE/../../.." 2>/dev/null && pwd)}"
 ROOT="${HWFIX_ROOT:-}"                      # tests: work on a copy of /etc and /boot under this folder
 MODE="${MODE:-ask}"
-PROBLEMS=0
+# the app may run this as administrator, whose home folder isn't the person's
+PHOME="${UNBRICK_HOME:-}"
+if [ -z "$PHOME" ] && [ -n "${SUDO_USER:-}" ]; then PHOME=$(eval echo "~$SUDO_USER"); fi
+[ -d "$PHOME" ] || PHOME="$HOME"
+PROBLEMS=0; FIRST=""; UNSEEN=""
 say()   { echo "$*"; }
-found() { echo "FOUND: $*"; PROBLEMS=$((PROBLEMS+1)); }
+found() { echo "FOUND: $*"; PROBLEMS=$((PROBLEMS+1)); [ -n "$FIRST" ] || FIRST="$*"; }
+unseen(){ echo "  $*"; [ -n "$UNSEEN" ] || UNSEEN="$*"; }      # something that could not be checked: never an all-clear
+closing() {   # one last line: what was found and the best next step
+  echo ""
+  if [ $PROBLEMS = 0 ] && [ -n "$UNSEEN" ]; then echo "Result: nothing wrong seen, but this isn't an all-clear: $UNSEEN."
+  elif [ $PROBLEMS = 0 ]; then echo "Result: nothing wrong found with the hardware Unbrick can check."
+  elif [ $PROBLEMS = 1 ]; then echo "Result: 1 thing found. $FIRST."
+  else echo "Result: $PROBLEMS things found. Start with this one: $FIRST."; fi; }
 fixed() { echo "$(date +%H:%M:%S) FIXED $*"; }
 warn()  { echo "$(date +%H:%M:%S) WARNING $*"; }
 note()  { echo "  $*"; }
 tip()   { echo "  TIP: $*"; }
-step()  { echo ""; echo "[hardware] $*"; }
+hint()  { [ "$cmd" = scan ] && [ $PROBLEMS = "$SEEN" ] || tip "$*"; }      # in the full check: only where something was found
+step()  { SEEN=$PROBLEMS; echo ""; echo "[hardware] $*"; }
 have()  { command -v "$1" >/dev/null 2>&1; }
 isroot(){ [ "$(id -u)" = 0 ]; }
 ask() {   # ask "question" auto_ok(1/0)
@@ -45,7 +57,7 @@ ask() {   # ask "question" auto_ok(1/0)
 QBASE=""
 qbase() {
   [ -n "$QBASE" ] && return 0
-  for d in "$STICK/Quarantine/gadgets-hw" "$HOME/Unbrick/Quarantine/gadgets-hw"; do
+  for d in "$STICK/Quarantine/gadgets-hw" "$PHOME/Unbrick/Quarantine/gadgets-hw"; do
     if mkdir -p "$d" 2>/dev/null && touch "$d/.w" 2>/dev/null; then rm -f "$d/.w"; QBASE="$d"; return 0; fi
   done
   warn "there's nowhere to keep a backup (stick and home folder are read-only), so nothing will be changed"; return 1; }
@@ -54,6 +66,8 @@ session() {
   [ -n "$RUN" ] && return 0
   qbase || return 1
   RUN="$(date +%Y-%m-%d_%H%M%S)-$$"; mkdir -p "$QBASE/$RUN/files" || return 1; : > "$QBASE/$RUN/undo.tsv"
+  # made as administrator inside the person's own folder: it belongs to them
+  case "$QBASE" in "$PHOME"/*) isroot && chown -R "$(ls -ldn "$PHOME" | awk '{print $3":"$4}')" "$QBASE" 2>/dev/null;; esac
   say "UNDO: everything this run changes can be put back with:  bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN"; }
 log_undo() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$QBASE/$RUN/undo.tsv"; }
 backup_file() {   # backup_file PATH -> prints backup path
@@ -142,7 +156,10 @@ kernel_add() {   # kernel_add "param" "why" [keep]   keep: leave other values of
   fi
   if [ ! -s "$tmp" ]; then warn "the start-up configuration could not be edited; nothing was changed"; return 1; fi
   if ! { cat "$tmp" > "$f"; } 2>/dev/null; then warn "the start-up configuration could not be written (read-only?); nothing was changed"; return 1; fi
-  if [ -z "$PICMD" ] && ! regen_boot; then warn "the boot menu could not be rebuilt; run: bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN"; return 1; fi
+  if [ -z "$PICMD" ] && ! regen_boot; then 
+    warn "the boot menu could not be rebuilt, so this fix can't work here"; do_undo "$RUN" >/dev/null
+    if [ -e "$QBASE/$RUN/undone" ]; then note "the start-up settings were put back as they were"; else warn "put the start-up settings back with: bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN"; fi
+    RUN=""; return 1; fi
   if kernel_has "$p"; then fixed "added start-up option $p ($2); it takes effect after a restart"; else warn "start-up option $p did not stick"; return 1; fi
   tip "If the screen or computer behaves worse after restarting: bash ScanAndFix/fixers/gadgets/gadgets.sh hw undo $RUN (or pick 'Advanced options' in the boot menu)."; }
 
@@ -153,13 +170,11 @@ klog() {   # kernel messages this boot and last boot (no personal data: kernel l
   else dmesg 2>/dev/null; fi; }
 cnt() { grep -c -i -E "$1" 2>/dev/null || true; }
 
-realhome() { if [ -n "${SUDO_USER:-}" ]; then eval echo "~$SUDO_USER"; else echo "$HOME"; fi; }
-
 # ------------------------------------------------------------------ display
 display_check() {
   step "Screen going black or flickering"
   if [ "$OSN" = Darwin ]; then
-    local H; H=$(realhome); local dirs="/Library/Logs/DiagnosticReports $H/Library/Logs/DiagnosticReports"
+    local dirs="/Library/Logs/DiagnosticReports $PHOME/Library/Logs/DiagnosticReports"
     local panics=0 gpu=0 ws=0 since
     for d in $dirs; do
       [ -d "$d" ] || continue
@@ -170,7 +185,8 @@ display_check() {
         panics=$((panics+1))
         if echo "$ps" | grep -q -i -E "GPU|AMDRadeon|NVDA|GeForce|AppleIntelFramebuffer|AGX|IOGPU|IOAccelerator|AppleDisplay|DCP"; then gpu=$((gpu+1))
         elif echo "$ps" | grep -q "checkins from WindowServer"; then ws=$((ws+1)); fi; done
-      ws=$((ws + $(find "$d" -maxdepth 2 -name 'WindowServer*' -mtime -30 2>/dev/null | wc -l)))
+      # crashes and freezes only: macOS also files "used a lot of processor" notes under the same name
+      ws=$((ws + $(find "$d" -maxdepth 2 \( -name 'WindowServer*.ips' -o -name 'WindowServer*.crash' -o -name 'WindowServer*watchdog*' \) ! -name '*_resource*' -mtime -30 2>/dev/null | wc -l)))
     done
     note "last 30 days: $panics restart(s) after a crash, $gpu of them in graphics code, $ws screen-system (WindowServer) crash(es)"
     [ $gpu -gt 0 ] && found "the Mac crashed $gpu time(s) inside the graphics chip's software: a sign of a failing graphics chip or driver"
@@ -192,7 +208,7 @@ display_check() {
     return
   fi
   local L; L=$(klog)
-  [ -n "$L" ] || { note "the kernel log can't be read without administrator rights, so graphics errors were not checked"; return; }
+  [ -n "$L" ] || { unseen "the computer's log could not be read, so graphics errors were not checked"; return; }
   # normal start-up lines ("Loading DMUB firmware") and the start-up options themselves (i915.enable_psr=0) are not errors
   L=$(echo "$L" | grep -v -i -E "command line:|dangerous option|loading dmub|dmub hardware initialized|(psr|recovery).*(enabled|disabled|support)")
   local i915h psr amd amdflip nouv xid hang
@@ -252,20 +268,21 @@ ram_check() {
     done
     note "crash restarts mentioning memory in the last 60 days: $n"
     [ "$n" -gt 1 ] && found "several crashes mention memory: test it"
-    tip "Test memory: Apple Diagnostics (Apple silicon: hold Power, then Command+D; Intel: hold D at start-up). Intel Macs can also boot the stick's MemTest86+."
+    hint "Test memory: Apple Diagnostics (Apple silicon: hold Power, then Command+D; Intel: hold D at start-up). Intel Macs can also boot the stick's MemTest86+."
     return
   fi
   local ce=0 ue=0 f
   for f in /sys/devices/system/edac/mc/mc*/ce_count; do [ -r "$f" ] && ce=$((ce + $(cat "$f"))); done
   for f in /sys/devices/system/edac/mc/mc*/ue_count; do [ -r "$f" ] && ue=$((ue + $(cat "$f"))); done
   local L; L=$(klog); local mce; mce=$(echo "$L" | cnt "machine check|hardware error|mce: \[hardware error\]|EDAC .* (CE|UE)|memory failure")
-  note "memory errors the hardware reported: $ce corrected, $ue uncorrected; machine-check messages: $mce"
+  note "memory errors the hardware reported: $ce corrected, $ue uncorrected; machine-check messages: $([ -n "$L" ] && echo "$mce" || echo 'not checked')"
+  [ -n "$L" ] || unseen "the computer's log could not be read, so memory errors in it were not checked"
   [ "$ue" -gt 0 ] && found "memory had $ue uncorrectable error(s): replace the memory module(s)"
   [ "$ce" -gt 100 ] && found "memory corrected $ce errors: a module is wearing out"
   [ "$mce" -gt 0 ] && found "the processor reported $mce hardware error(s) (often memory, sometimes the CPU or overheating)"
   if kernel_has "memtest=4" || grep -q -E "memmap=|badram" /proc/cmdline 2>/dev/null; then note "bad memory is already fenced off at start-up"; fi
-  tip "Full test: restart, boot this stick and choose MemTest86+; let it run 2 passes. Note the failing addresses."
-  tip "Then: gadgets hw ram-fence 0x<address> ... keeps Linux away from those spots until the memory is replaced."; }
+  hint "Full test: restart, boot this stick and choose MemTest86+; let it run 2 passes. Note the failing addresses."
+  hint "Then: gadgets hw ram-fence 0x<address> ... keeps Linux away from those spots until the memory is replaced."; }
 
 ram_fence() {
   [ "$OSN" = Linux ] || { warn "fencing off bad memory works on Linux (Windows: hwfix.ps1); on a Mac, replace or repair the memory"; return 1; }
@@ -305,11 +322,18 @@ disk_check() {
   local L; L=$(klog)
   local io; io=$(echo "$L" | grep -i -E "i/o error, dev|buffer i/o error|medium error|unrecovered read error|failed command: read|uncorrectable error|blk_update_request: (critical medium|i/o)" | grep -v -E "dev (loop|sr|fd)[0-9]" | sed -n 's/.*dev \([a-z0-9]*\).*/\1/p' | sort | uniq -c | sort -rn | head -5)
   if [ -n "$io" ]; then
-    echo "$io" | while read -r c d; do found "disk $d had $c read/write error(s): copy it first (gadgets hw clone /dev/${d%%[0-9]*} <image file on another disk>), then repair the copy"; done
-  elif [ -z "$L" ]; then note "the kernel log can't be read without administrator rights, so disk errors were not checked"
+    local c w
+    while read -r c d; do
+      # the whole disk behind a partition: sda1 is on sda, nvme0n1p2 on nvme0n1, mmcblk0p1 on mmcblk0
+      case "$d" in nvme*|mmcblk*) w="${d%p[0-9]*}";; *) w="${d%%[0-9]*}";; esac
+      [ -n "$d" ] && found "disk $d had $c read or write errors: copy it first (gadgets hw clone /dev/$w <image file on another disk>), then repair the copy"
+    done <<IOLIST
+$io
+IOLIST
+  elif [ -z "$L" ]; then unseen "the computer's log could not be read, so disk errors were not checked"
   else note "no disk read errors in the kernel log"; fi
   if have smartctl; then
-    isroot || note "detailed disk health (SMART) needs administrator rights, so it was not checked"
+    isroot || unseen "detailed disk health (SMART) needs administrator rights, so it was not checked"
     for d in $(isroot && lsblk -dn -o NAME -e7,11 2>/dev/null); do
       local a; a=$(smartctl -H -A "/dev/$d" 2>/dev/null)
       # only the disk's own verdict: every report has a "WHEN_FAILED" column, and "open failed: Permission denied" isn't a bad disk
@@ -320,7 +344,7 @@ disk_check() {
       [ -n "$pu" ] && [ "$pu" -ge 90 ] 2>/dev/null && found "/dev/$d (SSD) has used $pu% of its rated life"
     done
   else note "detailed health (SMART) needs smartctl, which isn't installed here"; fi
-  tip "A failing disk gets worse with every read: copy first (gadgets hw clone), repair the copy (gadgets hw repair-copy), never the original."; }
+  hint "A failing disk gets worse with every read: copy first (gadgets hw clone), repair the copy (gadgets hw repair-copy), never the original."; }
 
 size_of() {   # bytes of a disk, partition or file
   if [ -b "$1" ]; then
@@ -450,8 +474,8 @@ battery_check() {
   if [ -n "$t" ]; then note "this laptop can stop charging early; current limit: $(cat "$t")%"
     tip "Keeping it at 80% when mostly plugged in slows wear: gadgets hw charge-limit 80"
   elif [ "$OSN" = Darwin ]; then tip "System Settings > Battery: keep 'Optimised Battery Charging' on (it holds the charge at 80% while plugged in)."
-  else tip "Many laptops have a charge limit in the maker's app or the BIOS ('battery care', 'conservation mode', '80% limit')."; fi
-  tip "A swollen battery (case or trackpad pushed up) is dangerous: stop using the laptop on battery and have it replaced."; }
+  else hint "Many laptops have a charge limit in the maker's app or the BIOS ('battery care', 'conservation mode', '80% limit')."; fi
+  hint "A swollen battery (case or trackpad pushed up) is dangerous: stop using the laptop on battery and have it replaced."; }
 
 charge_limit() {
   local v="$1" t
@@ -472,6 +496,7 @@ heat() {
   [ -n "$out" ] && echo "time,sensor,celsius" > "$out"
   local max=0 maxn="" i=0 t n z
   while [ $i -lt "$secs" ]; do
+    [ "$i" -gt 0 ] && sleep 1
     if [ "$OSN" = Darwin ]; then
       if isroot && have powermetrics; then
         t=$(powermetrics --samplers smc -i 1 -n 1 2>/dev/null | awk '/CPU die temperature/{print int($4)}')
@@ -485,10 +510,11 @@ heat() {
         [ "$t" -gt "$max" ] && [ "$t" -lt 150 ] && { max=$t; maxn=$n; }
       done
     fi
-    sleep 1; i=$((i+1))
+    i=$((i+1))
+    [ "$max" -gt 0 ] || break      # no sensor answers here: waiting won't change that
   done
   [ "$max" -gt 0 ] && note "hottest reading: ${max}°C ($maxn)" || note "this computer doesn't report temperatures to Unbrick$([ "$OSN" = Darwin ] && ! isroot && echo ' without administrator rights')"
-  [ -n "$out" ] && [ "$max" -gt 0 ] && note "readings saved to Reports/$(basename "$out")"
+  if [ -n "$out" ]; then if [ "$max" -gt 0 ]; then note "readings saved to Reports/$(basename "$out")"; else rm -f "$out"; fi; fi
   [ "$max" -ge 90 ] && found "the processor reaches ${max}°C: it is overheating"
   [ "$max" -ge 80 ] && [ "$max" -lt 90 ] && warn "the processor runs hot (${max}°C)"
   local thr=0
@@ -497,7 +523,9 @@ heat() {
     [ -n "$sp" ] && [ "$sp" -lt 100 ] && { thr=1; found "macOS is slowing the processor to ${sp}% to cool it down"; }
   else
     local c=0; for f in /sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_count; do [ -r "$f" ] && c=$((c + $(cat "$f"))); done
-    [ "$c" -gt 100 ] && { thr=1; found "the processor slowed itself down $c times to cool off (thermal throttling)"; }
+    # healthy laptops do this in short bursts all day: it only matters when the computer is hot now
+    if [ "$c" -gt 100 ] && [ "$max" -ge 80 ]; then thr=1; found "the processor is hot and has slowed itself down $c times to cool off"
+    elif [ "$c" -gt 0 ]; then note "the processor has slowed itself down $c times since the computer was switched on (normal under heavy work)"; fi
     if have vcgencmd; then local th; th=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
       case "$th" in 0x0|"") ;; *) [ $(( th & 0x40004 )) -ne 0 ] && found "the Raspberry Pi has slowed down from heat (add a heatsink or fan)";; esac; fi
     local fans=0 spin=0   # an empty fan socket also reads 0, so it only counts when no fan at all turns
@@ -537,24 +565,24 @@ clock_check() {
     local L; L=$(klog); local inv; inv=$(echo "$L" | cnt "rtc.*(invalid|not set|reset|lost)|system clock time unset|clock.*jumped backwards|time has been changed")
     [ "$inv" -gt 0 ] && found "start-up messages say the clock was invalid or reset ($inv time(s))"
   fi
-  tip "A flat CMOS battery (a coin cell, often CR2032) makes the PC forget the date and BIOS settings at every power cut. It costs a few euros to replace; until then keep the PC plugged in and let it set the time from the internet."; }
+  hint "A flat CMOS battery (a coin cell, often CR2032) makes the PC forget the date and BIOS settings at every power cut. It is cheap to replace; until then keep the PC plugged in and let it set the time from the internet."; }
 
 # ------------------------------------------------------------------ main
 cmd="${1:-scan}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-  scan)        display_check; ram_check; disk_check; battery_check; heat 5; clock_check;;
-  display)     display_check;;
+  scan)        display_check; ram_check; disk_check; battery_check; heat 5; clock_check; closing;;
+  display)     display_check; closing;;
   display-fix) display_fix "$@";;
-  ram)         ram_check;;
+  ram)         ram_check; closing;;
   ram-fence)   ram_fence "$@";;
-  disk)        disk_check;;
+  disk)        disk_check; closing;;
   clone)       clone "$@";;
   repair-copy) repair_copy "$@";;
-  battery)     battery_check;;
+  battery)     battery_check; closing;;
   charge-limit) charge_limit "$@";;
   power-check) power_check; exit $?;;
-  heat)        heat "$@";;
-  clock)       clock_check;;
+  heat)        heat "$@"; closing;;
+  clock)       clock_check; closing;;
   undo)        do_undo "$1";;
   runs)        qbase && ls -1 "$QBASE" 2>/dev/null | tail -20 | sed 's/^/  /';;
   help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//';;

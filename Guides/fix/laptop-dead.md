@@ -1,6 +1,6 @@
 # Laptop won't turn on at all (dead)
 
-keywords: dead laptop won't turn on no power no lights black screen nothing happens power button bring back to life revive macbook dell hp lenovo surface
+keywords: dead laptop won't turn on beeps fans spin but no display no power no lights black screen nothing happens power button bring back to life revive macbook dell hp lenovo surface
 os: Both
 tool: nopower, revive
 
@@ -9,7 +9,7 @@ tool: nopower, revive
 - Lights or fan come on but the screen stays black
 
 ## Quick checks
-- Case bulging or trackpad lifting? The battery is swollen: stop, don't charge it. Got wet? Unplug it and keep it off.
+- Case bulging or trackpad lifting? The battery is swollen: stop, don't charge it. Got wet? Keep it off and unplugged, and see the 'Spilled something' guide.
 - Any light, fan or beep means it is on and the screen is the problem: try a TV or monitor.
 - Try another wall socket and charge for 30 minutes.
 
@@ -25,4 +25,3 @@ tool: nopower, revive
 
 ## When to stop and get a pro
 - Nothing works: the battery, charging socket or main board has failed. The files are usually still safe on the disk.
-- Always back up important files before bigger fixes.

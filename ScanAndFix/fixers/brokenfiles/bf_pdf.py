@@ -318,8 +318,8 @@ def rebuild(d):
     info = _trailer_info(d, found)
     encrypted = b"Encrypt" in info
     if encrypted and facts["objstm_failed"]:
-        raise Plain("this PDF is password-protected and stored in a way that needs qpdf to rebuild it "
-                    "(qpdf is on the full stick under Tools/)")
+        raise Plain("this PDF is password-protected and stored in a way that only the free program qpdf "
+                    "can rebuild")
     # streams: real lengths, and the readable start of cut-off compressed streams
     facts["damaged_streams"] = 0
     for o in objs.values():
@@ -447,8 +447,8 @@ def rebuild(d):
 def check(path):
     try:
         d = read_all(path, 1 << 31)
-    except Plain as e:
-        return []
+    except Plain:
+        raise NeedsTool("it is too big to check here")
     problems = []
     if not d.startswith(b"%PDF-"):
         problems.append("the start of the file is damaged" if b"%PDF-" not in d[:1024] else "")
@@ -531,9 +531,9 @@ def repair(path, name_for, note=None):
             except Exception:
                 expected = None
             saved = (pages / float(expected)) if (pages and expected) else None
-            msg = "Rebuilt with qpdf: %s page%s open." % (pages if pages is not None else "the", "" if pages == 1 else "s")
+            msg = "Rebuilt the PDF: %s page%s open." % (pages if pages is not None else "the", "" if pages == 1 else "s")
             if expected and pages and pages < expected:
-                msg = "Rebuilt with qpdf: %d of %d pages saved." % (pages, expected)
+                msg = "Rebuilt the PDF: %d of %d pages saved." % (pages, expected)
             return Outcome("repaired" if (saved is None or saved >= 1) else "partial", msg, saved, [out])
         if os.path.exists(tmp):
             os.remove(tmp)      # our own temp file
@@ -562,5 +562,5 @@ def repair(path, name_for, note=None):
     saved = pages / float(exp) if exp else None
     whole = saved == 1 and not f["truncated_streams"] and not f["missing_objects"] and not f.get("damaged_streams") \
         and not f.get("pages_from_contents")
-    return Outcome("repaired" if whole else "partial", "Rebuilt the PDF's index: " + ", ".join(bits) + ".",
+    return Outcome("repaired" if whole else "partial", "Rebuilt the PDF: " + ", ".join(bits) + ".",
                    saved, [out], notes)

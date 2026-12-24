@@ -5,11 +5,12 @@ and meeting-room gear (conference cameras, speakerphones, Teams/Zoom Rooms kits)
   2 privacy    is the camera / microphone blocked for apps (Windows privacy switches, macOS permissions)
   3 who        another app holding the camera (only one app can use it at a time)
   4 apps       Teams / Zoom / Webex installed; caches that grow and cause trouble
-MODE=scan explains only. MODE=auto (Fix) clears the Teams and Zoom caches (only while they are closed; they are
-moved to a backup folder, not deleted) and restarts the camera service on Mac.
-Undo: the cache folders are moved to Reports/meetingroom-backup; move them back to undo.
+MODE=scan explains only. MODE=auto (Fix) sets the Teams and Zoom caches aside (only while the apps are closed; they are
+renamed where they are, never deleted or copied to the stick, because they can hold sign-ins) and restarts the camera
+service on Mac. "meetingroom.py undo" puts the caches back.
 """
-import re, shutil
+import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
 
 ROOMGEAR = r"logitech (rally|meetup|group|conferencecam|brio|c9\d\d)|poly|polycom|jabra|yealink|owl|aver|huddly|neat|bose videobar|epos|sennheiser|shure|cisco|crestron|ptz|speak ?\d|conference"
@@ -18,56 +19,67 @@ CACHES_MAC = ["~/Library/Containers/com.microsoft.teams2/Data/Library/Caches", "
 CACHES_WIN = [r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams", r"%APPDATA%\Microsoft\Teams\Cache",
               r"%APPDATA%\Zoom\data\AppCache"]
 
-UNREAD = []
-def busy_procs(p):
-    return [n for n in ("zoom.us", "Teams", "MSTeams", "Zoom", "Webex", "FaceTime", "Photo Booth", "obs", "Skype", "Discord", "Slack", "Google Chrome", "firefox")
-            if re.search(rf"\b{re.escape(n)}\b", p, re.I)]
+VIDEO = {"Zoom": r"\bzoom(\.us)?\b", "Teams": r"\b(ms-?)?teams\b", "Webex": r"\bwebex", "FaceTime": r"\bfacetime\b", "Photo Booth": r"\bphoto booth\b", "OBS": r"\bobs(64)?\b",
+         "Skype": r"\bskype\b", "Discord": r"\bdiscord\b", "Slack": r"\bslack\b", "Chrome": r"\b(google )?chrome\b", "Firefox": r"\bfirefox\b"}
+def programs(p):
+    """Mac: the programs that are open. macOS keeps small parts of FaceTime and others running all the time, and those hold no camera."""
+    return "\n".join(l.strip().rsplit("/", 1)[-1] for l in p.splitlines() if re.search(r"\.app/Contents/MacOS/[^/]+$", l.strip()) and not re.search(r"\.(appex|framework|xpc|bundle)/", l))
+def busy_procs(p): return [n for n, rx in VIDEO.items() if re.search(rx, p, re.I)]
+GEAR = []
+def gear(names):
+    for g in dict.fromkeys(names):
+        if re.search(ROOMGEAR, g, re.I): GEAR.append(g); ok(f"meeting-room device found: {g}")
 
 def mac():
     say("[1/4] Cameras, microphones, speakers")
-    how("we list cameras (system_profiler SPCameraDataType) and audio devices (SPAudioDataType).")
-    co = run(["system_profiler", "SPCameraDataType"], 40); cams = re.findall(r"^\s{4}(\S.*):$", co, re.M)
-    aud = re.findall(r"^\s{8}(\S.*):$", run(["system_profiler", "SPAudioDataType"], 40), re.M)
-    say(f"  Cameras: {', '.join(cams) or 'none'}"); say(f"  Sound devices: {', '.join(aud) or 'none'}")
-    for g in set(cams + aud):
-        if re.search(ROOMGEAR, g, re.I): ok(f"meeting-room device found: {g}")
-    if not cams and not co.strip() and not aud: say("  couldn't read the device list, so the camera was NOT checked. Try again in a minute."); UNREAD.append("the camera")
-    elif not cams: problem("no camera found", "plug in the USB camera (try another port, avoid unpowered hubs for room cameras), or check the lens cover / privacy shutter.")
+    co, au = mac_page("SPCameraDataType"), mac_page("SPAudioDataType")
+    cams = [str(x.get("_name")) for x in co or [] if isinstance(x, dict) and x.get("_name")]
+    aud = [str(d.get("_name")) for x in au or [] if isinstance(x, dict) for d in x.get("_items") or [] if d.get("_name")]
+    if co is None: unchecked("the Mac didn't give its device list, so the camera was NOT checked")
+    else: say(f"  Cameras: {', '.join(cams) or 'none'}")
+    if aud: say(f"  Sound devices: {', '.join(dict.fromkeys(aud))}")      # the Mac lists one that both plays and hears twice
+    gear(cams + aud)
+    if co is not None and not cams: problem("no camera found", "plug in the USB camera (try another port, not a hub), or check for a cover over the lens.")
     say("[2/4] Permissions")
-    say("  Each app needs System Settings > Privacy & Security > Camera AND Microphone switched on (and Screen Recording to share the screen). Quit and reopen the app after allowing.")
+    say("  Each call app needs Camera and Microphone switched on in System Settings > Privacy & Security. Quit and reopen the app after changing it.")
     say("[3/4] Who is using the camera")
-    p = run(["ps", "-axo", "comm"]); users = busy_procs(p)
+    p = run(["ps", "-axo", "comm"]); users = busy_procs(programs(p))
     say(f"  Video apps running now: {', '.join(users) or 'none'}")
-    if len(users) > 1: say("  Tip: if one app shows a black camera, quit the others; on older macOS only one app can use the camera at a time.")
+    if len(users) > 1: say("  If one of them shows a black camera, quit the others and try again.")
     say("[4/4] Call apps")
-    for a in ("zoom.us", "Microsoft Teams", "Microsoft Teams classic", "Webex", "Slack"):
-        if os.path.isdir(f"/Applications/{a}.app"): ok(f"installed: {a}")
-    caches(CACHES_MAC, p)
+    apps = [a for a in ("zoom.us", "Microsoft Teams", "Microsoft Teams classic", "Webex", "Slack") if os.path.isdir(f"/Applications/{a}.app")]
+    say(f"  Installed: {', '.join(apps) or 'none of Zoom, Teams, Webex or Slack'}")
+    caches([c.replace("~", HOME, 1) for c in CACHES_MAC], p)
+
+PS_ALL = r"""$ErrorActionPreference='SilentlyContinue'; $k='Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore'
+function V($p) { [string](Get-ItemProperty $p).Value }
+[pscustomobject]@{ Devs=@(Get-PnpDevice -PresentOnly -Class Camera,Image,AudioEndpoint,MEDIA | ForEach-Object { [pscustomobject]@{ FriendlyName=[string]$_.FriendlyName; Status=[string]$_.Status; Class=[string]$_.Class } })
+  webcam=@((V "HKCU:\$k\webcam"), (V "HKLM:\$k\webcam"), (V "HKCU:\$k\webcam\NonPackaged")); microphone=@((V "HKCU:\$k\microphone"), (V "HKLM:\$k\microphone"), (V "HKCU:\$k\microphone\NonPackaged"))
+  Procs=(@(Get-Process | Select-Object -ExpandProperty ProcessName -Unique) -join ' ') }"""
 
 def windows():
     say("[1/4] Cameras, microphones, speakers")
-    how("we ask Windows for camera and audio devices (Get-PnpDevice) and whether they work.")
-    devs = ps_json("Get-PnpDevice -PresentOnly -Class Camera,Image,AudioEndpoint,MEDIA -EA SilentlyContinue | Select-Object FriendlyName,Status,Class", 60)
-    cams = [d for d in devs if d.get("Class") in ("Camera", "Image")]
-    if not devs: say("  Windows didn't answer, so cameras and sound devices were NOT checked."); UNREAD.append("cameras and sound devices")
+    j = next((x for x in ps_json(PS_ALL, 90) if isinstance(x, dict)), {}); devs = j.get("Devs") or []       # one question: starting PowerShell is the slow part
+    paper = lambda d: d.get("Class") == "Image" and re.search(r"scan|print|laserjet|officejet|deskjet|envy|epson|canon|brother", d.get("FriendlyName") or "", re.I)
+    cams = [d for d in devs if d.get("Class") in ("Camera", "Image") and not paper(d)]
+    if not j: unchecked("Windows didn't answer, so cameras and sound devices were NOT checked")
+    else: say(f"  Cameras: {', '.join(d.get('FriendlyName') or '?' for d in cams) or 'none'}")
     for d in devs:
         n = d.get("FriendlyName") or "?"
-        if d.get("Status") != "OK" and d.get("Class") != "AudioEndpoint": problem(f"{n} has a problem (status {d.get('Status')})", "unplug and replug it; reinstall its driver (Unbrick > Missing drivers).")
-        elif re.search(ROOMGEAR, n, re.I): ok(f"meeting-room device found: {n}")
-    say(f"  Cameras: {', '.join(d.get('FriendlyName') or '?' for d in cams) or 'none'}")
-    if devs and not cams: problem("no camera found", "plug the camera in, open its privacy shutter, check for a camera key (F8/F10 on many laptops) or BIOS switch.")
+        if d.get("Status") != "OK" and d.get("Class") != "AudioEndpoint" and not paper(d): problem(f"{n} has a problem (status {d.get('Status')})", "unplug it and plug it back in; if that fails, use Missing drivers in Unbrick.")
+    gear([d.get("FriendlyName") or "" for d in devs if d.get("Status") == "OK"])
+    if j and not any(d.get("Class") in ("AudioEndpoint", "MEDIA") for d in devs): problem("no speakers or microphone found", "plug the headset or speakers in, or use Missing drivers in Unbrick if they are built in.")
+    if j and not cams: problem("no camera found", "plug the camera in, open the cover over its lens, and look for a camera key (F8 or F10 on many laptops).")
     say("[2/4] Privacy switches")
-    for kind in ("webcam", "microphone"):
-        v = ps(f"(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{kind}' -EA SilentlyContinue).Value", 20).strip()
-        m = ps(f"(Get-ItemProperty 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{kind}' -EA SilentlyContinue).Value", 20).strip()
-        d = ps(f"(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{kind}\\NonPackaged' -EA SilentlyContinue).Value", 20).strip()
-        if "Deny" in (v, m, d): problem(f"the {kind} is switched off for apps in Windows privacy settings", f"Settings > Privacy & security > {'Camera' if kind == 'webcam' else 'Microphone'}: turn on access and 'Let desktop apps access'.")
-        elif v == "Allow": ok(f"{kind} access allowed")
-        else: say(f"  couldn't read the {kind} switch; look in Settings > Privacy & security > {'Camera' if kind == 'webcam' else 'Microphone'}.")
+    for kind, name in (("webcam", "Camera"), ("microphone", "Microphone")):
+        v = [str(x or "") for x in j.get(kind) or []]; where = f"Settings > Privacy & security > {name}"
+        if "Deny" in v: problem(f"the {name.lower()} is switched off for apps", f"open {where} and turn on access, including 'Let desktop apps access your {name.lower()}'.")
+        elif v[:1] == ["Allow"]: ok(f"{name.lower()} access allowed")
+        else: say(f"  Couldn't read the {name.lower()} switch; look in {where}.")
     say("[3/4] Who is using the camera")
-    p = ps("Get-Process | Select-Object -ExpandProperty ProcessName", 30); users = busy_procs(p)
-    say(f"  Video apps running now: {', '.join(users) or 'none'}")
-    if len(users) > 1: say("  Tip: on Windows only one app can use a camera at a time: quit the others (check the tray) if the camera is black or 'in use'.")
+    p = j.get("Procs") or ""; users = busy_procs(p)
+    say(f"  Video apps running now: {', '.join(users) or 'none'}" if p else "  Couldn't read which apps are running.")
+    if len(users) > 1: say("  Only one app can use a camera at a time: quit the others if the camera is black or 'in use' (look by the clock too).")
     say("[4/4] Call apps")
     caches([os.path.expandvars(c) for c in CACHES_WIN], p)
 
@@ -79,41 +91,57 @@ def size(c):
             except OSError: pass        # apps delete cache files while we count
     return t
 
+def app_of(path): return "Teams" if "teams" in path.lower() else "Zoom"
+def running(procs, apps): return [n for n in sorted(set(apps)) if re.search(n, procs, re.I)]
+
 def caches(paths, procs=""):
-    total = 0; found = []
-    for c in paths:
-        c = os.path.expanduser(c)
-        if os.path.isdir(c):
-            s = size(c); total += s; found.append(c); say(f"  cache: {c} ({s // 1000**2} MB)")
-    if total > 500 * 1000**2: problem(f"Teams/Zoom caches are {total // 1000**2} MB", "Fix moves them out of the way (quit Teams and Zoom first). This can cure 'stuck loading' and black video; you may have to sign in again.")
-    if wants_fix() and found:
-        say(""); say("Fixing (you pressed Fix):")
-        live = [n for n, pat in (("Teams", r"teams"), ("Zoom", r"zoom")) if re.search(pat, procs, re.I)]
+    found = [(c, size(c)) for c in (os.path.expanduser(c) for c in paths) if os.path.isdir(c)]
+    total = sum(s for _, s in found); big = f"Teams and Zoom temporary files have grown to {total // 1000**2} MB"
+    for c, s in found: say(f"  {app_of(c)} temporary files: {s // 1000**2} MB")
+    if total > 500 * 1000**2: problem(big, "leave any call, quit Teams and Zoom, then press Fix. This can cure 'stuck loading' and black video; you may have to sign in again.")
+    if not wants_fix(): return
+    say("")
+    if found:
+        live = running(procs, [app_of(c) for c, _ in found])
         if live or not procs.strip():     # moving a cache from under a running app can leave it half moved, and could cut a call
             say(f"  {' and '.join(live) + ' still running' if live else 'Could not tell if Teams or Zoom is running'}: nothing was changed. Leave any call, quit the app completely (also from the menu bar or tray), then press Fix again."); return
-        free = shutil.disk_usage(reports_dir()).free
-        if free < total + 200 * 1000**2: say(f"  Not enough space to keep a copy ({total // 1000**2} MB needed), so nothing was moved."); return
-        bk = os.path.join(reports_dir(), "meetingroom-backup", time.strftime("%Y%m%d-%H%M%S")); os.makedirs(bk, exist_ok=True)
-        for i, c in enumerate(found):
-            try: shutil.move(c, os.path.join(bk, f"{i}-" + os.path.basename(c))); fixed(f"moved {c} to {bk}")
-            except Exception as e: say(f"  could not move {c}: {e}")
-        say(f"  Undo note: move the folders in {bk} back to where they were.")
-    if wants_fix() and OS == "Darwin" and not busy_procs(procs):
-        if sudo_ok(["killall", "VDCAssistant"]) or sudo_ok(["killall", "AppleCameraAssistant"]): fixed("restarted the camera service")
-        else: say("  To restart the camera service: run  sudo killall VDCAssistant AppleCameraAssistant  in Terminal.")
+        done = load_undo("meetingroom"); new = []
+        for c, _ in found:
+            aside = c + time.strftime(".unbrick-%Y%m%d-%H%M%S")
+            try: os.rename(c, aside)
+            except OSError as e: say(f"  Couldn't set the {app_of(c)} temporary files aside ({e.strerror or 'refused'}); left as they were."); continue
+            new.append({"from": c, "to": aside}); save_undo("meetingroom", done + new)
+            fixed(f"set {app_of(c)} temporary files aside; it makes fresh ones when it opens", big)
+        if new: say("  Open the app again; you may have to sign in. The old files are kept beside the new ones, and Undo puts them back.")
+    if OS == "Darwin" and not busy_procs(programs(procs)):
+        if restart("VDCAssistant") or restart("AppleCameraAssistant"): fixed("restarted the camera service")
+        else: say("  If the camera is still black, restart the Mac.")
+
+def undo():
+    items = load_undo("meetingroom")
+    if not items: say("Nothing to undo: no temporary files were set aside from this stick."); return 0
+    procs = run(["ps", "-axo", "comm"]) if OS != "Windows" else ps("(Get-Process | Select-Object -ExpandProperty ProcessName -Unique) -join ' '", 30)
+    live = running(procs, [app_of(i["from"]) for i in items])
+    if live or not procs.strip(): say(f"Quit {' and '.join(live) or 'Teams and Zoom'} completely first, then press Undo again. Nothing was changed."); return 1
+    left = []
+    for i in reversed(items):
+        try:
+            if os.path.isdir(i["from"]): os.rename(i["from"], i["from"] + time.strftime(".unbrick-newer-%Y%m%d-%H%M%S"))
+            os.rename(i["to"], i["from"]); say(f"  Put back {app_of(i['from'])} temporary files.")
+        except OSError as e: left.insert(0, i); say(f"  Couldn't put back {i['to']}: {e.strerror or 'refused'}")
+    save_undo("meetingroom", left) if left else os.remove(undo_file("meetingroom"))
+    say("Undo is not finished: see above." if left else "Undone: the temporary files are back as they were."); return 1 if left else 0
 
 def main():
+    if sys.argv[1:2] == ["undo"]: return undo()
     header("meeting-room and video-call doctor")
-    {"Windows": windows, "Darwin": mac}.get(OS, lambda: say("  On Linux: check  v4l2-ctl --list-devices  and  pactl list short sources."))()
-    say(""); say("Meeting-room kits (Teams Rooms, Zoom Rooms, Logitech, Poly, Yealink, Neat):")
-    for t in ("Room camera/speakerphone over USB: plug it into the room PC directly (not a hub), and pick it in the call app's Settings > Devices.",
-              "Teams Rooms / Zoom Rooms console says 'device disconnected': restart the room PC from the console's settings, then power-cycle the camera hub.",
-              "Echo in the room: use only ONE microphone and speaker (the speakerphone); mute the laptop mic of anyone joining from the room.",
-              "Firmware: use the maker's own updater (Logitech Sync, Poly Lens, Yealink RoomConnect, Jabra Direct). Do not unplug during an update.",
-              "Step-by-step guide: Fix assistant > 'camera microphone'."):
-        say(f"  - {t}")
-    if OS not in ("Windows", "Darwin"): say(""); say("Summary: nothing was checked here; this check works on Windows and Mac."); return
-    if UNREAD and not PROBLEMS: say(""); say(f"Summary: no problems found, but {', '.join(UNREAD)} could not be checked."); return
-    summary()
+    if OS not in ("Windows", "Darwin"): say(""); say("Summary: nothing was checked here. This check works on Windows and Mac."); return 0
+    mac() if OS == "Darwin" else windows()
+    if GEAR:
+        say(""); say("For your meeting-room kit:")
+        for t in ("Plug it straight into the room's computer, not into a hub, and choose it in the call app's Settings > Devices.",
+                  "Echo in the room: use only one microphone and speaker, and mute the laptops of people sitting in the room.",
+                  "Update it with the maker's own program, and don't unplug it while it updates."): say(f"  - {t}")
+    finish(); return 0
 
-if __name__ == "__main__": main()
+if __name__ == "__main__": sys.exit(main())

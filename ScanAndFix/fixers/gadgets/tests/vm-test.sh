@@ -105,7 +105,7 @@ expect "auto: low-res copy noticed" "low-resolution copy of it is fine" "$T/o"
 expect "auto: empty video found" "GX010003.MP4: the file is empty" "$T/o"
 expect "auto: damaged photo found" "1 photo\(s\) are cut off" "$T/o"
 expect "auto: broken videos copied off" "FIXED copied 2 damaged video" "$T/o"
-expect "auto: handoff to brokenfiles" "HANDOFF: brokenfiles .*broken-videos.txt" "$T/o"
+expect "auto: next step is Repair broken files" "Repair broken files.* choose this folder: .*/rec" "$T/o"
 expect "GoPro tip shown" "GoPro's own repair" "$T/o"
 noleak "gopro" "$T/o"
 [ -s "$W/rec/DCIM/100GOPRO/GX010002.MP4" ] && cmp -s "$W/rec/DCIM/100GOPRO/GX010002.MP4" "$MEDIA/cut.mp4" && ok "copied video is byte-identical" || bad "copy differs"
@@ -128,7 +128,7 @@ for x in "$L:dji" "$L2:dashcam" "$L3:camera"; do
 mount "$L2" /mnt/gdc; MODE=scan G camera --device "$L2" > "$T/o" 2>&1
 expect "dash cam: protected recording counted" "1 protected event recording" "$T/o"
 expect "dash cam: cut TS found" "003F.TS: the last part" "$T/o"
-expect "dash cam: fake-card check handed off" "HANDOFF: drivetools fakecheck" "$T/o"; umount /mnt/gdc
+expect "dash cam: fake-card check pointed to" "Test this drive's real size" "$T/o"; umount /mnt/gdc
 mount "$L" /mnt/gdj; MODE=scan G camera --device "$L" > "$T/o" 2>&1; expect "DJI: zeroed video found" "DJI_0002.MP4: the file is damaged" "$T/o"; umount /mnt/gdj
 mount "$L3" /mnt/gca; MODE=scan G camera --device "$L3" > "$T/o" 2>&1; expect "camera: cut AVI found" "MVI_0002.AVI: the recording was cut off" "$T/o"; umount /mnt/gca
 
@@ -201,7 +201,7 @@ echo "=== 8. SteamOS recovery image check"
 python3 -c "
 import os; b=bytearray(os.urandom(4*1024*1024)); b[510:512]=b'\x55\xaa'; b[512:520]=b'EFI PART'; open('$T/steamdeck-repair-test.img','wb').write(b)"
 bzip2 -k -f "$T/steamdeck-repair-test.img"; head -c 300 "$T/steamdeck-repair-test.img.bz2" > "$T/steamdeck-cut.img.bz2"
-G deck image "$T/steamdeck-repair-test.img.bz2" > "$T/o" 2>&1; expect "good recovery image accepted" "FIXED the SteamOS recovery image is complete" "$T/o"
+G deck image "$T/steamdeck-repair-test.img.bz2" > "$T/o" 2>&1; expect "good recovery image accepted" "OK: the SteamOS recovery image is complete" "$T/o"
 G deck image "$T/steamdeck-cut.img.bz2" > "$T/o" 2>&1; expect "cut download refused" "incomplete|damaged" "$T/o"; noleak "deck image" "$T/o"
 
 echo "=== 9. whole-machine scan finds every test card, with nothing leaking"

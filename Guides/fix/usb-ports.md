@@ -21,4 +21,3 @@ tool: peripherals, usbguard
 
 ## When to stop and get a pro
 - Port physically loose or a burnt smell.
-- Always back up important files before bigger fixes.

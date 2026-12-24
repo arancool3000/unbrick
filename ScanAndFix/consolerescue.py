@@ -9,7 +9,7 @@ console reads it (a folder you copy to a stick by default), and shows the button
                    [--probe]   check the official link only, download nothing
 MODE=scan (Show steps) explains only. MODE=auto (Prepare) downloads and prepares the folder.
 """
-import os, re, struct, sys
+import os, re, struct, sys, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rescuekit import *  # noqa
 
@@ -31,11 +31,17 @@ ALIASES = {"playstation5": "ps5", "playstation 5": "ps5", "ps5slim": "ps5", "ps5
            "xboxone": "xbox", "xboxseries": "xbox", "seriesx": "xbox", "seriess": "xbox", "xbox one": "xbox", "nintendo": "switch", "switch2": "switch", "oled": "switch"}
 
 
+OLDER = {r"360": ("The Xbox 360", "https://support.xbox.com"), r"\bps ?3\b|playstation ?3": ("The PlayStation 3", "https://www.playstation.com/support")}
+
+
 def which(text):
     t = (text or "").lower().strip()
+    if any(re.search(rx, t) for rx in OLDER): return None      # an older console: this file would be the wrong one
     for k in DEV:
         if t.startswith(k) or re.search(rf"\b{k}\b", t): return k
     flat = t.replace(" ", "")
+    for k in DEV:
+        if flat.startswith(k): return k
     for a, k in ALIASES.items():
         if a.replace(" ", "") in flat: return k
     return None
@@ -43,6 +49,7 @@ def which(text):
 
 def ps_reinstall_url(dev):
     """The full-reinstall (rec_) PUP link from PlayStation's own system-software page, checked to be a real PUP."""
+    say("  Looking for the official reinstall file on PlayStation's own site...")
     html = fetch_text(PS_PAGE[dev])
     host = rf"https://pc\.{dev}\.update\.playstation\.net/[^\"'<> ]+/rec_[^\"'<> /]+/{dev.upper()}UPDATE\.PUP"
     m = re.findall(host, html)
@@ -95,6 +102,22 @@ Official pages: {XBOX_PAGE} and {XBOX_TROUBLE}""")
 Official help: {SWITCH_PAGE} (search 'Maintenance Mode')""")
 
 
+def room_for(out, need):
+    """Stop before a long download that could never fit."""
+    p = os.path.abspath(out)
+    while not os.path.isdir(p) and os.path.dirname(p) != p: p = os.path.dirname(p)
+    free = shutil.disk_usage(p).free
+    if need and free < need + GB // 2:
+        raise Stop(f"This needs {hsize(need)} of free space and there is only {hsize(free)}. Free some space, or choose a folder on another drive with --out. Nothing was downloaded.")
+
+
+def unzipped(src, out):
+    """An earlier Prepare already unzipped this very file, completely."""
+    with zipfile.ZipFile(src) as z: want = {i.filename: i.file_size for i in z.infolist() if not i.is_dir() and i.filename.lower().startswith("$systemupdate/")}
+    have = {os.path.relpath(os.path.join(r, f), out).replace(os.sep, "/"): os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(os.path.join(out, "$SystemUpdate")) for f in fs}
+    return bool(want) and want == have
+
+
 def prepare(dev, a):
     d = DEV[dev]
     if dev == "switch": steps(dev); return
@@ -116,24 +139,37 @@ def prepare(dev, a):
         else:
             url, total = ps_reinstall_url(dev)
             if a.probe: say("  --probe: link checked, nothing downloaded."); return
-            src = download(url, os.path.join(out + "-download", f"{dev.upper()}UPDATE.PUP"), PUP_MAGIC, d["min"])
+            dst = os.path.join(out + "-download", f"{dev.upper()}UPDATE.PUP"); room_for(out, total * (1 if os.path.isfile(dst) else 2))
+            src = download(url, dst, PUP_MAGIC, d["min"])
+        say("  Putting it in the right folder...")
         place(src, out, d["dest"])
     else:
         src = a.file or find_download(r"^\$?OSU1( ?\(\d+\))?\.zip$")
         if not src:
+            say("  Looking for the official file on Microsoft's own site...")
             total, _ = probe(XBOX_OSU1, (b"PK\x03\x04",)); say(f"  Official OSU1.zip: {XBOX_OSU1} ({hsize(total)}, a real zip)")
             if a.probe: say("  --probe: link checked, nothing downloaded."); return
-            src = download(XBOX_OSU1, os.path.join(out + "-download", "OSU1.zip"), (b"PK\x03\x04",), d["min"])
+            dst = os.path.join(out + "-download", "OSU1.zip"); room_for(out, total * (1 if os.path.isfile(dst) else 2))
+            src = download(XBOX_OSU1, dst, (b"PK\x03\x04",), d["min"])
+        if not zipfile.is_zipfile(src): raise Stop(f"{src} is damaged or only partly downloaded. Delete it, then press Prepare to fetch it again.")
         names = zip_members(src, r".")
         if not any(n.lower().startswith("$systemupdate/") for n in names): raise Stop("That zip doesn't contain the $SystemUpdate folder, so it isn't OSU1. Not used.")
-        for p in safe_extract(src, out, r"^\$SystemUpdate/"): pass
-        fixed("unzipped OSU1 into $SystemUpdate/")
+        if a.to and not a.format and os.path.isdir(os.path.join(a.to, "$SystemUpdate")):
+            raise Stop("The stick already has a $SystemUpdate folder on it. Delete that first, so old and new files can't get mixed. Nothing was copied.")
+        old = os.path.join(out, "$SystemUpdate")
+        if unzipped(src, out): say("  It was already unzipped by an earlier Prepare, so that copy is used.")
+        else:
+            if os.path.isdir(old):      # files from an earlier version must not get mixed with this one
+                if a.out: raise Stop(f"{out} already has a $SystemUpdate folder in it. Choose a new, empty folder.")
+                aside = f"{out}-old-{time.strftime('%Y%m%d-%H%M%S')}"; os.rename(out, aside); say(f"  The folder from an earlier try was renamed to {aside} (delete it when you like).")
+            say("  Unzipping it. This can take a few minutes...")
+            safe_extract(src, out, r"^\$SystemUpdate/"); fixed("unzipped OSU1 into $SystemUpdate/")
     show_tree(out)
     if a.to: copy_to_drive(out, a.to, d["fs"], a.format, a.confirm)
     else:
-        say(f"\nNext: copy everything inside that folder to the TOP LEVEL of a {' or '.join(FSNAME[f] for f in d['fs'])} stick"
-            f" (or run again with --to the stick)."); show_drives(d["fs"])
+        say(f"\nIt goes on {'an' if dev == 'xbox' else 'a'} {' or '.join(FSNAME[f] for f in d['fs'])} stick: everything inside that folder, at the TOP LEVEL of the stick."); show_drives(d["fs"])
     steps(dev)
+    say(f"\nNext: {'eject the stick' if a.to else 'copy what is inside that folder to the stick, eject it'}, plug it into the console, then follow the steps above from number 1.")
 
 
 def main(argv):
@@ -145,15 +181,21 @@ def main(argv):
     dev = which(" ".join(a.device))
     say("Unbrick console system reinstall" + (" (prepare)" if MODE == "auto" else " (steps only, nothing is downloaded or changed)"))
     if not dev:
-        say("Type the console: ps5, ps4, xbox (Series X|S or One) or switch. The model is on the label under/behind the console "
-            "(PS5: CFI-xxxx, PS4: CUH-xxxx, Xbox: 'Model 1882' etc.); any PS5/PS4/Xbox model uses the same file."); return 1
+        old = next((v for rx, v in OLDER.items() if re.search(rx, " ".join(a.device).lower())), None)
+        if old: say(f"{old[0]} is too old for this tool: the newer consoles' file would be the wrong one. The maker's own help: {old[1]}"); return 1
+        say("Next: type which console you have (ps5, ps4, xbox or switch), then press Show steps.\n"
+            "Not sure? Look for a label underneath or on the back. PS5 starts CFI, PS4 starts CUH. Every model of the same console uses the same file."); return 1
     try:
-        prepare(dev, a) if MODE == "auto" else steps(dev)
+        if MODE == "auto": prepare(dev, a)
+        else:
+            steps(dev)
+            say("\nNext: " + ("try the steps above in order." if dev == "switch" else "press Prepare. It gets the official file and lays it out for the stick. Nothing on the console changes until you do the steps above."))
     except Stop as e:
         say(f"\nSTOPPED: {e}"); return 1
     except Exception as e:   # no internet, a full disk, a broken zip
-        say(f"\nSTOPPED: this didn't finish ({getattr(e, 'strerror', None) or getattr(e, 'reason', None) or e.__class__.__name__}). "
-            "Check the internet connection and the free space, then try again. Nothing on the console was changed."); return 1
+        why = "couldn't reach the maker's site. Check the internet connection" if isinstance(e, (urllib.error.URLError, ConnectionError, TimeoutError)) else \
+              f"this didn't finish ({getattr(e, 'strerror', None) or e.__class__.__name__}). Check the internet connection and the free space"
+        say(f"\nSTOPPED: {why}, then press Prepare again. Nothing on the console was changed."); return 1
     return 0
 
 

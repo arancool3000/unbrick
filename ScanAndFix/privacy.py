@@ -55,9 +55,10 @@ CONTACTS = [
     ("Only when you press it", "Ask Claude, with your own key", "Anthropic (api.anthropic.com)",
      "The problem you typed, plus the system version, processor type, free space, time since restart and matching guides.", ["fixhelper.py"]),
     ("Only when you pick it", "The AI helper in the terminal menu", "The AI you pick: Claude or ChatGPT (api.anthropic.com, api.openai.com)",
-     "The scan report (shortened if it is very long), which can include the computer's name, user names and file names, fixes the stick has learned, and the output of commands you approve.", ["ai-help.sh"]),
-    ("Off unless you switch it on by hand", "Community sharing (\"share\": true in settings.json)", "Unbrick's own server (unbrick-community.arancool3000.workers.dev)",
-     "Fingerprints and sizes of malware found, counts, technical words from the problems found, the type of system, a random stick number and cleaned-up fix steps. No files, file names or people's names.", ["community.py"]),
+     "A cleaned copy of the scan report and of fixes the stick has learned: names, addresses, serial numbers, keys and personal file names are taken out first, and you can read the copy before it goes. If cleaning fails, nothing is sent. "
+     "Cleaning can miss something. The output of commands you approve is sent as it is, and an AI program already installed on the computer can read files there while it works.", ["ai-help.sh"]),
+    ("Off unless you switch it on by hand", "Community sharing (\"share\": true in settings.json). The shared list of known malware can also be fetched by hand without it", "Unbrick's own server (unbrick-community.arancool3000.workers.dev), and GitHub for the list",
+     "For the list, nothing about your computer. For sharing: fingerprints and sizes of malware found, counts, technical words from the problems found, the type of system, a random stick number and cleaned-up fix steps. No files, file names or people's names.", ["community.py"]),
     ("Only on a kiosk you set up", "Kiosk alerts, if you add a web address for them", "The address you typed",
      "The kiosk PC's name and what went wrong.", ["kioskguard.ps1"]),
     ("On your own network", "Finds and tests printers, a car adapter and your own servers", "Those devices",
@@ -65,6 +66,8 @@ CONTACTS = [
      ["bambudoctor.py", "paperprinter.py", "cardoctor.py", "fixers/selfhosted/selfhosted.py"]),
     ("On the computer itself", "Checks whether a web proxy set to this same computer still answers, because a dead one stops websites loading", "This computer only",
      "Nothing leaves the computer.", ["scamcheck.py"]),
+    ("On the computer itself", "Checks whether the helper program for Android phones (adb) is already running, so it can be closed again afterwards", "This computer only",
+     "Nothing leaves the computer.", ["phonereviver.py", "phones.sh"]),
 ]
 
 PASSWORDS = [
@@ -83,7 +86,7 @@ PASSWORDS = [
 ]
 
 KEEPS = [
-    "Reports: what was found and fixed. They can include the computer's name, user names and file names.",
+    "Reports: what was found and fixed. They can include the computer's name, user names and file names. The cleaned copies made for an AI are in Reports/ai-safe.",
     "Quarantine: suspicious files moved off the computer. If ransomware is caught in the act, also a copy of that program's memory, which can hold parts of your files.",
     "Vault: harmless test files that show up ransomware, and, if you switch Guardian on on Windows, a few copies of your own documents and photos, kept to help unlock files after a ransomware attack. "
     "The password on those copies is the same on every stick, so anyone holding the stick could open them.",
@@ -257,7 +260,7 @@ def short(cmd):
 
 
 def watch(seconds=15.0):
-    print("Watching the network connections of Unbrick's own programs. This check sends nothing.", flush=True)
+    print(f"Watching the network connections of Unbrick's own programs for {seconds:.0f} seconds. This check sends nothing.", flush=True)
     seen, names, hidden, looks, end = {}, {}, 0, 0, time.time() + seconds
     while True:
         try: mine, cons, hid = look()

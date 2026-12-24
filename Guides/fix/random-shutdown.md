@@ -1,6 +1,6 @@
 # Computer turns off or restarts randomly
 
-keywords: turns off randomly shuts down randomly restarts randomly power cuts out sudden shutdown
+keywords: turns off randomly shuts down randomly restarts randomly power cuts out sudden shutdown mac kernel panic restarted because of a problem
 os: Both
 tool: hwdetective, explain
 
@@ -21,4 +21,3 @@ tool: hwdetective, explain
 
 ## When to stop and get a pro
 - Power supply or battery failure suspected.
-- Always back up important files before bigger fixes.

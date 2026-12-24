@@ -127,13 +127,16 @@ def base_id(h):
     m = re.match(r"(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", h.upper())
     return m.group(1) if m else h.upper()
 
+PARSED = {}   # each .inf is read once per run, however often the index is rebuilt
+def infs_in(to): return sorted(os.path.relpath(os.path.join(r, f), to).replace(os.sep, "/") + f"|{os.path.getsize(os.path.join(r, f))}" for r, _, fs in os.walk(to) for f in fs if f.lower().endswith(".inf") and not f.startswith("._"))
+
 def build_index(to):
     idx = {}
     for root, _, files in os.walk(to):
         for f in files:
-            if not f.lower().endswith(".inf"): continue
+            if not f.lower().endswith(".inf") or f.startswith("._"): continue   # "._" files are a Mac's own notes
             p = os.path.join(root, f)
-            try: ids, ver = inf_ids(p)
+            try: ids, ver = PARSED[p] = PARSED.get(p) or inf_ids(p)
             except OSError: continue
             rel = os.path.relpath(p, to).replace(os.sep, "/")
             for h, name in ids.items():
@@ -144,7 +147,7 @@ def build_index(to):
     cabs = sorted(os.path.relpath(os.path.join(r, f), to).replace(os.sep, "/") for r, _, fs in os.walk(to) for f in fs if f.lower().endswith(".cab"))
     tmp = os.path.join(to, "index.json.tmp")   # a full stick must not leave a cut-off index
     with open(tmp, "w") as f:
-        json.dump({"made": time.strftime("%Y-%m-%d"), "source": "Microsoft Update Catalog", "ids": idx, "unextracted_cabs": cabs}, f, indent=1)
+        json.dump({"made": time.strftime("%Y-%m-%d"), "source": "Microsoft Update Catalog", "ids": idx, "infs": infs_in(to), "unextracted_cabs": cabs}, f, indent=1)
     os.replace(tmp, os.path.join(to, "index.json"))
     return idx
 

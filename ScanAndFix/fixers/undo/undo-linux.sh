@@ -1,10 +1,12 @@
 #!/bin/bash
 # Unbrick: undo the last change on Linux / Raspberry Pi.
-#   sudo bash undo-linux.sh            automatic (MODE=auto|ask): roll back the change that started the trouble
-#   MODE=scan sudo bash undo-linux.sh  list changes and problems only, change nothing
+#   sudo bash undo-linux.sh            list changes and problems only, change nothing (same as "list")
+#   sudo bash undo-linux.sh auto       roll back the change that started the trouble (sudo MODE=ask bash ... asks first)
 #   sudo bash undo-linux.sh undo       put back whatever this tool changed last
 # Any other words are passed to undo.py (list, rollback N, kernel, pi-keep, etc --apply, snapshots, history).
+# sudo drops a MODE written in front of it, so without a word and without MODE=auto or ask this only looks.
 HERE="$(cd "$(dirname "$0")" && pwd)"
+case "${1:-}" in ''|-*) case "${MODE:-}" in auto|ask) ;; *) MODE=scan ;; esac ;; esac
 LOOK=0; case "${1:-}" in list|history) LOOK=1 ;; ''|-*) [ "${MODE:-auto}" = scan ] && LOOK=1 ;; esac
 if [ "$(id -u)" != 0 ] && [ $LOOK = 1 ]; then      # only looking: never ask for a password
   if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then exec sudo -n MODE="${MODE:-auto}" bash "$0" "$@"; fi

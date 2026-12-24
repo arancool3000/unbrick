@@ -1,22 +1,26 @@
 # Disk guard and Emergency grab
 
 Repairs like DISM, sfc, chkdsk and fsck write a lot to the disk. On a disk that is dying, that can be what
-finishes it off. So before any heavy repair, Unbrick asks the disk how it is.
+finishes it off. So run **Disk health** first if a computer is slow, noisy or losing files. Repair makes its own quicker
+check and warns you if the disk itself says it is failing, but it looks at less than Disk health does.
 
 ## The check
 
 `python3 ScanAndFix/diskguard.py check` grades every drive the computer uses:
 
-| Verdict | What it means | What happens |
+In the app it is **More tools > Disk health**, and **Copy my files off** is the emergency grab below.
+
+| Verdict | What it means | What to do |
 |---|---|---|
-| healthy | nothing worrying | repairs go ahead |
-| worn | old, or a few areas already replaced | repairs go ahead; back up soon |
-| failing | areas it can't read, data errors, or its own self-check says so | heavy repairs are **paused** |
+| healthy | nothing worrying | repair as normal |
+| worn | old, or a few areas already replaced | fine to repair; back up soon |
+| failing | areas it can't read, data errors, or its own self-check says so | copy your files off **before** any repair |
+| can't tell | the drive wouldn't answer | keep a backup before you repair |
 
 It looks at the drive's own health report (SMART, or NVMe health for SSDs), at the system log for read errors,
 and, for drives that don't report health (SD cards, USB sticks), at a short read test. Data-transfer (CRC)
-errors point at a loose or poor cable rather than the drive; if they are happening right now, repairs are paused
-until the cable is reseated or replaced.
+errors point at a loose or poor cable rather than the drive; if they are happening right now, reseat or replace
+the cable before you repair.
 
 The full health report needs a small program called `smartctl` (smartmontools). It is used if the computer has it, or if
 it was put on the stick with `build-smartmontools.sh`; the phone download doesn't include it. Without it, Unbrick uses
@@ -46,4 +50,5 @@ jumps over bad areas, and comes back for them later. Repairs and recovery are th
 
 ## When you want to repair anyway
 
-Once you have your files, `diskguard.py allow` lets repairs run on the failing drive until the next check.
+Once you have your files, `python3 ScanAndFix/diskguard.py allow` lets repairs run on the failing drive. If another drive
+starts failing, repairs are paused again.

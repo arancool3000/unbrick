@@ -48,7 +48,7 @@ BR = {
      pick="Drivers & Software > BIOS/UEFI > the BIOS Update. Read that file's README: it says whether your model has crisis recovery and what to name the file.",
      file=None, dest=None,
      how="""Lenovo: the documented method depends on the model, so check the README that comes with your model's BIOS update.
-  Some IdeaPad/Legion/Yoga models: 'BIOS crisis recovery' - a FAT32 stick with the file named as the README says, then hold Fn + R
+  Some IdeaPad/Legion/Yoga models: 'BIOS crisis recovery': a FAT32 stick with the file named as the README says, then hold Fn + R
   while plugging in the charger. The Novo button (pinhole beside the power socket) opens the Novo menu (BIOS Setup, Boot Menu,
   System Recovery); it helps when the BIOS still runs but not when the screen stays black.
   ThinkPads: no user crisis recovery is documented; contact Lenovo support. If unsure, check the maker's manual for your model."""),
@@ -62,7 +62,7 @@ BR = {
   1. PC off but the PSU switched on and plugged in. Plug the stick into the USB port marked BIOS FlashBack (outlined on the back panel).
   2. Hold the FlashBack button 3 seconds until its light blinks 3 times, then let go. The light blinks while it flashes (a few minutes).
   3. When the light goes off, it's done. If it stays solid, the name or format is wrong.
-ASUS laptops and boards without FlashBack: CrashFree BIOS 3 - put the .CAP file (unchanged name) on a FAT32 stick; on a failed BIOS
+ASUS laptops and boards without FlashBack: CrashFree BIOS 3: put the .CAP file (unchanged name) on a FAT32 stick; on a failed BIOS
   the board finds it at start-up and offers to restore. Check your manual for whether your model has it."""),
  "msi": dict(name="MSI", page=lambda m: f"https://www.msi.com/search/{q(m)}",
      where="Printed on the motherboard (e.g. MAG B550 TOMAHAWK) and on the box; the label near the PCIe slot gives the MS-7Cxx number.",
@@ -95,7 +95,7 @@ ASUS laptops and boards without FlashBack: CrashFree BIOS 3 - put the .CAP file 
      pick="Drivers and Manuals > BIOS/Firmware > the newest BIOS.",
      file=None, dest=None,
      how="""Acer: a crisis recovery is documented only for some (mostly older) models, and the file name differs per model.
-  Check the maker's manual / the BIOS download's readme for your model. If it isn't documented, contact Acer support:
+  Check the maker's manual or the BIOS download's readme for your model. If it isn't documented, contact Acer support:
   don't try guessed file names or key combinations."""),
 }
 
@@ -127,7 +127,7 @@ def prepare(b, model, a):
         src = a.file or find_download(d["file"])
         if not src:
             steps(b, model); raise Stop(f"No {d['name']} BIOS file found in Downloads. Download it from the official page above, then press Prepare again.")
-        say(f"  Using {src}  -- check it is for {model} exactly.")
+        say(f"  Using {src}. Check it is for {model} exactly.")
         if b == "asus":
             cap = bios_from_zip(src, r"\.cap$", out) if src.lower().endswith(".zip") else src
             name = a.name or os.path.basename(cap)
@@ -142,10 +142,11 @@ def prepare(b, model, a):
             place(f, out, d["dest"](f))
         shutil.rmtree(out + "-unzip", ignore_errors=True)
     show_tree(out)
-    if a.to: copy_to_drive(out, a.to, ("vfat",), a.format, a.confirm)
+    steps(b, model); say()
+    if a.to: copy_to_drive(out, a.to, ("vfat",), a.format, a.confirm); say(f"\nNext step: put the stick in the {d['name']} computer and follow the numbered steps above.")
     else:
-        say("\nNext: copy everything inside that folder to the TOP LEVEL of an empty FAT32 stick (or run again with --to the stick)."); show_drives(("vfat",))
-    steps(b, model)
+        show_drives(("vfat",))
+        say(f"\nNext step: copy everything inside the folder {out} to the top of an empty FAT32 stick, then follow the numbered steps above.")
 
 
 def main(argv):
@@ -163,7 +164,11 @@ def main(argv):
     model = " ".join(words[1:]).upper()
     if not model: say(f"Now add the exact model. {BR[b]['where']}"); return 1
     try:
-        prepare(b, model, a) if MODE == "auto" else steps(b, model)
+        if MODE == "auto": prepare(b, model, a)
+        else:
+            steps(b, model)
+            say("\nNext step: " + ("download that file into your Downloads folder on a computer that works, then press Prepare: Unbrick names it and lays it out." if BR[b]["dest"]
+                                  else f"follow the steps above. If they don't match your computer, ask {BR[b]['name']} support before trying anything else."))
     except Stop as e:
         say(f"\nSTOPPED: {e}"); return 1
     except OSError as e:

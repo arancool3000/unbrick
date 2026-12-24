@@ -33,11 +33,26 @@ def run(cmd, t=60):
         return 1, ""
 
 
+def home_dir():
+    """The person's own home folder, also when this runs with admin rights (then "~" is someone else's)."""
+    if os.environ.get("UNBRICK_HOME"): return os.environ["UNBRICK_HOME"]
+    if OS == "Windows": return os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    alt = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else ""
+    return alt if alt and os.path.isdir(alt) else os.path.expanduser("~")
+
+def give_back(top):
+    """What was made in the person's home with admin rights belongs to them, not to the administrator."""
+    if OS == "Windows" or os.geteuid() != 0: return
+    home = os.path.realpath(home_dir()); top = os.path.realpath(top)
+    if not top.startswith(home + os.sep): return
+    st = os.stat(home)
+    for r, ds, fs in os.walk(top):
+        for p in [r] + [os.path.join(r, x) for x in ds + fs]:
+            try: os.lchown(p, st.st_uid, st.st_gid)
+            except OSError: pass
+
 def downloads_dirs():
-    home = os.environ.get("USERPROFILE") if OS == "Windows" else os.path.expanduser("~")
-    if os.environ.get("SUDO_USER") and OS != "Windows":
-        alt = os.path.expanduser("~" + os.environ["SUDO_USER"])
-        if os.path.isdir(alt): home = alt
+    home = home_dir()
     return [os.path.join(home or "", d) for d in ("Downloads", "Desktop") if os.path.isdir(os.path.join(home or "", d))]
 
 
@@ -55,7 +70,7 @@ def find_download(pattern):
 
 
 def default_out(tool, model):
-    base = downloads_dirs()[0] if downloads_dirs() else os.path.expanduser("~")
+    base = (downloads_dirs() or [home_dir()])[0]
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", model or "device").strip("-")[:60] or "device"
     return os.path.join(base, f"Unbrick-{tool}-{safe}")
 
@@ -137,6 +152,7 @@ def place(src, out, rel):
 
 
 def show_tree(out):
+    give_back(out)
     say(f"\nPrepared folder: {out}")
     for r, ds, fs in os.walk(out):
         ds.sort()
@@ -244,10 +260,14 @@ def format_drive(d, fs, confirm):
         except Exception: mnt = ""
     elif OS == "Windows":
         f = {"vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS"}[fs]
+        # Windows won't format a FAT32 part over 32 GB, and that only showed after the stick had been erased: use the first 32 GB
+        room = "-Size 32000MB" if fs == "vfat" and d["size"] > 32000 * MB else "-UseMaximumSize"
         rc, o = run(["powershell", "-NoProfile", "-Command",
                      f"$ErrorActionPreference='Stop'; $d=Get-Disk -Number {int(whole)}; if($d.BusType -ne 'USB' -or $d.IsBoot -or $d.IsSystem){{throw 'not usb'}}; "
-                     f"Clear-Disk -Number {int(whole)} -RemoveData -RemoveOEM -Confirm:$false; Initialize-Disk -Number {int(whole)} -PartitionStyle MBR; "
-                     f"$p=New-Partition -DiskNumber {int(whole)} -UseMaximumSize -AssignDriveLetter; "
+                     f"Clear-Disk -Number {int(whole)} -RemoveData -RemoveOEM -Confirm:$false; "
+                     f"if((Get-Disk -Number {int(whole)}).PartitionStyle -eq 'RAW'){{Initialize-Disk -Number {int(whole)} -PartitionStyle MBR}}; "   # an already initialised disk refuses a second time
+                     f"if((Get-Disk -Number {int(whole)}).PartitionStyle -ne 'MBR'){{Set-Disk -Number {int(whole)} -PartitionStyle MBR}}; "
+                     f"$p=New-Partition -DiskNumber {int(whole)} {room} -AssignDriveLetter; "
                      f"Format-Volume -Partition $p -FileSystem {f} -NewFileSystemLabel {label} -Confirm:$false | Out-Null; $p.DriveLetter + ':\\'"], 900)
         mnt = o.strip().splitlines()[-1] if o.strip() else ""
     else:
@@ -267,19 +287,23 @@ def format_drive(d, fs, confirm):
             if os.path.realpath(run(["findmnt", "-n", "-o", "SOURCE", "--mountpoint", mnt])[1].strip() or "-") != os.path.realpath(part):
                 raise Stop("The stick was formatted but couldn't be opened, so nothing was copied. Unplug and replug it, then run this again without --format.")
     if rc or not mnt or not os.path.isdir(mnt): raise Stop("Formatting didn't finish. Unplug and replug the stick and try again.")
-    fixed(f"formatted the stick as {FSNAME[fs]} (MBR)"); return mnt
+    fixed(f"formatted the stick as {FSNAME[fs]} (MBR)")
+    if OS == "Windows" and "32000MB" in room: say("  (Windows can only make FAT32 up to 32 GB, so the stick now shows as 32 GB. That's enough here; formatting it again as exFAT gives the full size back.)")
+    return mnt
 
 
 def copy_to_drive(out, mount, fs_needed, fmt=None, confirm=None):
     """Copy the prepared folder onto a stick. Formats first only with fmt + the typed confirmation."""
     d = pick_drive(mount)
+    # every reason to stop comes before the stick is erased
+    sizes = [os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(out) for f in fs]
+    if sizes and max(sizes) >= 4 * GB - 1 and (fmt or d["fs"]) == "vfat": raise Stop("A file is 4 GB or bigger, which FAT32 can't hold. Use exFAT if the device allows it.")
+    if fmt and sum(sizes) > d["size"] * 0.95: raise Stop(f"The files need {hsize(sum(sizes))}, more than this stick holds ({hsize(d['size'])}). Nothing was erased. Use a bigger stick.")
     if fmt:
         mount = format_drive(d, fmt, confirm)
     elif d["fs"] not in fs_needed:
         raise Stop(f"{mount} is {FSNAME.get(d['fs'], d['fs'] or 'an unknown format')}, but the device reads only {' or '.join(FSNAME[f] for f in fs_needed)}. "
                    f"Add --format {fs_needed[0]} --confirm \"{drive_tag(d)}\" to erase and format it (everything on it is lost).")
-    big = [os.path.join(r, f) for r, _, fs in os.walk(out) for f in fs if os.path.getsize(os.path.join(r, f)) >= 4 * GB - 1]
-    if big and (fmt or d["fs"]) == "vfat": raise Stop("A file is 4 GB or bigger, which FAT32 can't hold. Use exFAT if the device allows it.")
     for r, _, fs in os.walk(out):
         for f in fs:
             src = os.path.join(r, f); place(src, mount, os.path.relpath(src, out).replace(os.sep, "/"))

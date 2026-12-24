@@ -1,0 +1,156 @@
+#!/bin/bash
+# Unbrick rescue system on a Raspberry Pi (4, 400, 5, 500, 500+): the first screen, and the only menu. Runs as root on
+# screen 1 (unbrick.service). It changes nothing by itself: no countdown, every action waits for a key.
+#   Check    offline-repair.sh (check only), then the Pi's start-up files (unbrick-pi-files, bootdoctor.py)
+#   Repair   the same three, this time repairing what is safe to repair
+# The rest (Wi-Fi, recover files, last report, command line) are unbrick-start's own functions: build-rescue-pi.sh puts
+# them in /usr/local/lib/unbrick/functions.sh. There is no graphical app here yet: its screen driver needs a real Pi to test.
+LIB=${UNBRICK_LIB:-/usr/local/lib/unbrick/functions.sh}
+. "$LIB" || exit 1
+DT=${UNBRICK_DT:-/proc/device-tree}
+
+model() {   # the plus is not in the Pi's own model text ("Raspberry Pi 500 Rev 1.0"): it is one bit in chosen/rpi-boardrev-ext
+  local m x
+  m=$(tr -d '\0' < "$DT/model" 2>/dev/null); m=${m% Rev *}
+  if [ "$m" = "Raspberry Pi 500" ]; then
+    x=$(od -An -v -tx1 "$DT/chosen/rpi-boardrev-ext" 2>/dev/null | tr -d ' \n')
+    [ -n "$x" ] && [ $(( (0x$x >> 29) & 1 )) = 1 ] && m="$m+"
+  fi
+  echo "${m:-computer}"
+}
+
+own_disks() {   # $1 the disk Unbrick started from. The others, one per line: "/dev/nvme0n1 256 GB built-in SSD"
+  local d size tran t
+  lsblk -dnbrpo NAME,SIZE,TYPE,TRAN | while read -r d size t tran; do
+    [ "$t" = disk ] && [ "$d" != "$1" ] && [ "$size" -ge 1000000000 ] || continue
+    case $d in /dev/zram*|/dev/loop*|/dev/ram*|/dev/mmcblk*boot*|/dev/mmcblk*rpmb) continue;;
+      *nvme*) t="built-in SSD";; *mmcblk*) t="memory card";; *) t="disk"; [ "$tran" = usb ] && t="USB disk";; esac
+    printf '%s %s GB %s\n' "$d" $(( (size + 500000000) / 1000000000 )) "$t"
+  done
+}
+
+clock_floor() {   # Many Pis have no clock that runs while they are unplugged, so they start in the past and new reports would look
+  # older than last month's. The time can't be earlier than the newest file on the card. (The internet sets it properly.)
+  local t
+  t=$(find "$STICK/Reports" "$STICK/Undo" /run/live/medium/config.txt -maxdepth 2 -type f -printf '%T@\n' | cut -d. -f1 | sort -n | tail -1)
+  [ -n "$t" ] && [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt 2208988800 ] && date -s "@$((t + 60))" >/dev/null
+}
+reports() { ls "$STICK"/Reports/offline-repair-*.txt /tmp/unbrick-reports/offline-repair-*.txt 2>/dev/null; }
+
+calm() {   # the repair program's lines as they come, wrapped between words. Left out: its own closing advice, and its verdict on
+  # the start-up files, because it only looks at a PC's; the real answer for a Pi follows below it (the report keeps every line)
+  python3 -u -c 'import re, sys, textwrap
+drop = re.compile(r"^\s*(What to do now:|Finished\. The computer was not restarted|Report saved |Done\. Report saved |Start-up files look fine)")
+for l in iter(sys.stdin.readline, ""):
+    l = re.sub(r" Next: .*", "", l.rstrip("\n")) if l.lstrip().startswith("Result:") else l.rstrip("\n")
+    if drop.match(l): continue
+    pad = l[:len(l) - len(l.lstrip())]
+    print("\n".join(textwrap.wrap(l.lstrip(), max(20, int(sys.argv[1]) - 1), initial_indent=pad, subsequent_indent=pad + "  ", break_on_hyphens=False)) if len(l) >= int(sys.argv[1]) else l)' "$WIDE"
+}
+
+start_up_files() {   # $1 = scan | auto, $2 = the report to add to. 0: in order, 1: something is wrong, 3: no Pi system here
+  local rc out="$RUN/start-up.txt"
+  { echo; echo "The Pi's start-up files"; unbrick-pi-files "$1" "$STICK"; echo $? > "$RUN/rc"; } | tee "$out" | calm
+  rc=$(cat "$RUN/rc")
+  if [ "$rc" != 3 ] && [ -f "$STICK/ScanAndFix/bootdoctor.py" ]; then
+    MODE=$1 UNBRICK_STICK="$STICK" python3 -B "$STICK/ScanAndFix/bootdoctor.py" > "$RUN/bootdoctor.txt" </dev/null || rc=1
+    cat "$RUN/bootdoctor.txt" >> "$out"      # the screen gets the lines that say something, the report gets them all
+    grep -E '^ *(BROKEN|PROBLEM|WARNING|[0-9:]{8} FIXED|RESULT)' "$RUN/bootdoctor.txt" | sed 's/^ */  /; s/^  RESULT: /  /' | calm
+  fi
+  [ -n "$2" ] && cat "$out" >> "$2"
+  return $rc
+}
+
+next_() { printf '  %s\n  What to do now: %s\n' "$1" "$2"; }
+verdict() {   # $1 = scan | auto, $2 = what start_up_files said, $3 = the report. Two lines: what was found, and the one best next step
+  if [ -z "$OWN" ]; then
+    next_ "This Pi's own disk can't be found, so there is nothing to repair." "switch off and check the disk or memory card is firmly in. If it still isn't found, it has failed."
+  elif grep -q 'reports it is failing' "$3"; then
+    next_ "This Pi's disk says it is failing. Nothing was written to it." "press 5 and copy the whole disk, or 4 to get files off it. Then replace it."
+  elif grep -q 'nothing more is changed on this disk' "$3"; then
+    next_ "The repair could not save everything on this disk." "look at your files first. If they are worse than before, press 0 to undo it."
+  elif [ "$2" = 0 ] && [ "$1" = auto ] && grep -q 'still damaged (needs internet)\|repair incomplete' "$3"; then
+    next_ "The start-up files are in order, but some other files are still damaged." "plug in a network cable or press 3 for Wi-Fi, then press 2 again."
+  elif [ "$2" = 0 ] && [ "$1" = scan ] && grep -q 'has file system errors\|may need repairing\|damaged packages:' "$3"; then
+    next_ "The start-up files are in order, but something above needs repair. Nothing was changed." "press 2, Repair this Pi."
+  elif [ "$2" = 0 ]; then next_ "This Pi's start-up files are in order." "press 9 to switch off, take the $KIND out, then switch the Pi on."
+  elif [ "$2" = 3 ]; then
+    next_ "No Raspberry Pi system was found on this Pi's own disk." "press 4 to get deleted files back. To put a new system on it, take the $KIND out and"
+    printf '  hold Shift as you switch the Pi on, with a network cable in: that is Raspberry Pi'"'"'s own installer. It erases the disk.\n'
+  elif [ "$1" = scan ]; then next_ "Something above can stop this Pi starting. Nothing was changed." "press 2, Repair this Pi."
+  else next_ "Not everything could be put right." "plug in a network cable or press 3 for Wi-Fi, then press 2 again."; fi
+}
+
+check_or_repair() {   # $1 = scan | auto
+  local mode=$1 rc rep
+  clear; WIDE=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2); [ "${WIDE:-0}" -ge 60 ] || WIDE=80
+  if [ ! -f "$STICK/ScanAndFix/offline-repair.sh" ]; then
+    printf '\n  This copy of Unbrick is missing its repair program (ScanAndFix/offline-repair.sh).\n'
+    printf '  Download Unbrick for Raspberry Pi again and copy all of its files.\n'; pause; return; fi
+  [ "$mode" = scan ] || CHANGED=1
+  reports > "$RUN/before"
+  MODE=$mode NOREBOOT=1 HANDSFREE=0 ALLOW_USB=$USB STICK="$STICK" bash "$STICK/ScanAndFix/offline-repair.sh" </dev/null | calm
+  rep=$(reports | grep -v -x -F -f "$RUN/before" | tail -1)
+  # a disk that is failing, or that lost many files in the repair, is only looked at from here on
+  if [ "$mode" = auto ] && { [ -z "$rep" ] || grep -q -E 'reports it is failing|nothing more is changed on this disk' "$rep"; }; then mode=scan; fi
+  start_up_files "$mode" "$rep"; rc=$?; sync
+  printf '\n  ------------------------------------------------------------\n'
+  verdict "$1" $rc "$rep"
+  [ -n "$rep" ] && printf '  Report: Reports/%s\n' "${rep##*/}"
+  pause
+}
+
+can_undo_files() { unbrick-pi-files can-undo "$STICK" || ls -d "$STICK"/Undo/bootdoctor/[0-9]* >/dev/null 2>&1; }
+undo_files() {
+  clear
+  printf '\n  PUT THE START-UP FILES BACK\n\n  This puts back the start-up files as they were before the last repair.\n\n'
+  ask "  Press Y to do it, any other key to go back. "
+  case $KEY in y|Y) ;; *) return;; esac
+  # the newest change first
+  [ -f "$STICK/ScanAndFix/bootdoctor.py" ] && MODE=auto UNBRICK_STICK="$STICK" python3 -B "$STICK/ScanAndFix/bootdoctor.py" undo </dev/null
+  unbrick-pi-files undo "$STICK"; sync; pause
+}
+
+screen_setup
+MODEL=$(model); CHANGED=""
+if ! find_stick; then
+  clear
+  printf '\n  UNBRICK\n\n  This %s has started, but Unbrick'"'"'s files were not found.\n' "$MODEL"
+  printf '  Copy ALL the files from the Unbrick for Raspberry Pi download onto the card or stick again.\n'; pause; sleep 5; exit 1
+fi
+MINE=$(lsblk -nrspo NAME,TYPE "$(findmnt -no SOURCE --target "$STICK" | head -1)" | awk '$2=="disk"{print $1; exit}')
+KIND="USB stick"; case $MINE in *mmcblk*) KIND="memory card";; esac
+[ -d "$STICK/System files/ScanAndFix" ] && STICK="$STICK/System files"   # beginner layout: everything in one folder
+make_writable
+clock_floor
+while true; do
+  OWN=$(own_disks "$MINE"); U=""; { can_undo_files || can_undo; } && U=1
+  # A Pi 4 or 5 can have its system on a USB disk. offline-repair.sh leaves USB disks alone unless told: it is told only when
+  # there is no other disk, and this one has a Pi's own start-up partition
+  USB=0; if [ -n "$OWN" ] && ! printf '%s\n' "$OWN" | grep -qv 'USB disk$' && unbrick-pi-files is-pi-disk "$STICK"; then USB=1; fi
+  clear
+  printf '\n  UNBRICK\n\n  This %s has started from the Unbrick %s.\n' "$MODEL" "$KIND"
+  [ -n "$CHANGED" ] || printf '  Nothing on it has been changed.\n'
+  echo
+  if [ -n "$OWN" ]; then printf '%s\n' "$OWN" | sed 's,^/dev/[^ ]* ,  Its own disk: ,'
+  else
+    printf '  No disk of its own was found.\n'
+    case $MODEL in *500+) printf '  A Pi 500+ has an SSD inside. If it is not listed here, it may have failed or come loose.\n';; esac
+  fi
+  printf '  Internet: %s\n' "$(net_status)"
+  [ "$WRITABLE" = yes ] || printf '  Reports are kept %s\n' "$(reports_where)"
+  printf '\n    1  Check this Pi          finds what is wrong, changes nothing\n    2  Repair this Pi         fixes what is safe to fix\n\n'
+  printf '    3  Connect to Wi-Fi\n    4  Recover deleted files\n    5  Copy or restore a whole disk\n    6  Read the last report\n    7  Command line (for experts)\n    8  Restart\n    9  Switch off\n'
+  [ -n "$U" ] && printf '    0  Undo the last repair\n'
+  echo; ask "  Press a number. "
+  case $KEY in
+    1) check_or_repair scan;; 2) check_or_repair auto;;
+    3) wifi;; 4) recover_files;;
+    5) clear; CHANGED=1; STICK="$STICK" bash "$STICK/ScanAndFix/diskcopy.sh";;
+    6) show_report;; 7) CHANGED=1; command_line;;
+    8) clear; printf '\n  Restarting. With the %s still in, Unbrick starts again: take it out to start the Pi itself.\n' "$KIND"; sync; sleep 3; systemctl reboot; sleep 30;;
+    9) clear; printf '\n  Switching off. Take the %s out before you switch the Pi on again.\n' "$KIND"; sync; sleep 2; systemctl poweroff; sleep 30;;
+    0) [ -n "$U" ] && { can_undo && undo_repair; can_undo_files && undo_files; };;
+    "") sleep 1;;      # no keyboard yet: don't spin
+  esac
+done

@@ -4,75 +4,105 @@ A USB stick that checks and repairs computers: Windows PCs, Macs, Linux PCs and 
 
 > **Work in progress.** What has really been tried:
 > - The check and repair: on real Macs, and on Linux in virtual machines. The Windows version has had far less testing on real PCs.
-> - Starting a dead PC from the stick has been tested in an emulator (a pretend PC), with Secure Boot on. Real PCs vary.
-> - The tools for cars, consoles, TVs, Bambu printers, touch boards and dead motherboards were tested with stand-ins, not the real thing.
+> - Starting a dead PC from the stick: in an emulator (a pretend PC), with Secure Boot on. Real PCs vary.
+> - The tools for cars, consoles, TVs, printers, touch boards, phones and dead motherboards: mostly with stand-ins, not the real thing.
 >
-> Back up anything you can't lose before you press Fix.
+> Copy anything you can't lose before you press Repair.
 
-## Start here
+## Get it
 
-Open **Unbrick.exe** on Windows. On a Mac, open **Unbrick-Mac.zip**, then the Unbrick app inside it. On Linux and Raspberry Pi run `ScanAndFix/Start Here (Linux and Pi).sh`; without a screen it falls back to a text menu.
+You need a USB stick of 16 or 32 GB. A phone is enough, no other computer needed.
 
-It asks for admin rights the normal way (Windows' "Allow changes?" box, the Mac's password dialog). The first time, a short setup lets you choose. After that it counts down 10 seconds and repairs what it safely can; press any key or click to stop it. You can switch the countdown off in Settings.
+1. Download **Unbrick-USB.zip** from the [latest release](https://github.com/arancool3000/unbrick/releases/latest) (about 1.3 GB) and unzip it.
+2. Copy everything **inside** the **Unbrick-USB** folder onto the top of the stick.
 
-The Mac app isn't signed by Apple yet, so the first time, right-click it and choose Open. On macOS 15 or later, go to System Settings > Privacy & Security and choose Open Anyway.
+[Guide/Phone.md](Guide/Phone.md) has every step for iPhone and Android, which adapter you need, and what to do with a bigger or older stick. Keep the files together: the app needs the folders next to it.
 
-On an older Intel Mac (macOS 10.15 Catalina or 11 Big Sur, e.g. a 2013 MacBook), open **Unbrick-mac-intel.zip** instead. [Guide/Old-Mac.md](Guide/Old-Mac.md) covers testing on one, booting the stick on it, and running the scan over SSH.
+## Use it
+
+**The computer still starts:** plug the stick in and open
+
+- **Windows:** `Unbrick.exe`
+- **Mac with Apple silicon** (M1 or later): `Unbrick-Mac.zip`, then the app inside it.
+- **Mac with an Intel processor:** `Unbrick-mac-intel.zip`, then the app inside it. More about these: [Guide/Old-Mac.md](Guide/Old-Mac.md).
+- **Linux, Raspberry Pi:** `ScanAndFix/Start Here (Linux and Pi).sh`. Without a screen it opens a text menu.
+
+Which Mac is it? Apple menu > About This Mac says Chip (Apple silicon) or Processor (Intel). Apple hasn't signed the app yet, so the first time, right-click it and choose Open; on macOS 15 or later, go to System Settings > Privacy & Security and choose Open Anyway.
+
+It asks for the administrator password the normal way. The first time, a short setup lets you choose what it may do. After that it counts down 10 seconds and repairs what it safely can. Any key or click stops it, and Settings can switch the countdown off.
+
+**The computer won't start:** plug the stick in, switch it on and press the boot menu key straight away (Dell F12, HP F9, Lenovo F12, Intel Mac hold Option; [all the keys](Guide/Phone.md#5-start-the-broken-computer-from-the-stick)).
 
 **Do this once:** with internet, press **Settings > Check the stick > Update**. It fetches the virus definitions. The virus scanner can't scan without them, and the download may not include them.
 
+## What it does
+
+**Check only** changes nothing. **Repair** makes the safe fixes by itself. Both look at:
+
+- the disk's health, free space and file system errors
+- Windows system files, blue screens and what caused them
+- on Linux and Raspberry Pi: damaged system files, failed services, half-finished installs, weak power and overheating
+- programs that start by themselves, stopped services and apps that keep crashing
+- viruses (ClamAV, plus Microsoft Defender on Windows)
+
+**More tools** has one card for each everyday problem: no internet, no sound, a slow computer, a printer that won't print, deleted files, a forgotten password and many more. **Not sure which?** Type the problem in **Fix assistant** and it finds the guide and the tool.
+
+**Started from the stick**, it can repair Linux disks and start-up files. For Windows it marks a damaged disk so Windows checks it at its next start, and **More tools > Boot doctor** can repair the start-up files. It can't open a disk locked with BitLocker, and it never changes a Mac's disk.
+
+## If it flags a file, or you want something back
+
+A virus scanner can be wrong, so a flagged file is never just deleted. It is locked in an encrypted archive in `Quarantine/` so it can't run, with a note of what it is, then taken off the computer. **Check only** leaves it where it is. To get it back, open the archive with the password `infected`. Your own antivirus may complain about that folder. That's expected.
+
+Many tools have an **Undo** button. **More tools > Undo the last change** finds the update, driver or app that started the trouble. Not every change can be reversed; each card says so.
+
+## Privacy
+
+Your files stay on your computer and reports stay on the stick, unless you choose to send something. One exception, on Windows: switching Guardian on lets Microsoft Defender send Microsoft samples of suspicious files. [What Unbrick contacts, and when](Guides/Privacy%20and%20trust.md) has the full list. In short: an AI is asked only if you set one up yourself, and it then sees the report or question you send. Sharing what worked with other people's sticks is off until you switch it on.
+
+## Limits
+
+- It can't fix broken hardware, or bring back data that has been overwritten. On most SSDs, deleted files are often gone for good.
+- It never gets round passwords, Windows activation, Activation Lock or phone locks.
+- **Recover files** and **Protect & heal** don't run on Windows yet. Use **Deep Recovery** there.
+- Macs with Apple silicon (M1 and later) can't start from it. Open the app on the Mac instead, or use Apple's Recovery.
+- Nothing can make a stick start by itself on a running computer: USB autorun was removed years ago, for security.
+
+## Guides
+
+| Problem | Guide |
+|---|---|
+| Everyday problems, one page each | `Guides/fix/`, or ask **Fix assistant** |
+| It worked yesterday | [Undo the last change](Guide/Undo.md) |
+| Forgotten password or recovery key | [Passwords](Guide/Passwords.md) |
+| A failing disk | [Disk guard and emergency copy](Guide/DISKGUARD.md) |
+| Files that are damaged | [Repair broken files](Guide/BrokenFiles.md) |
+| Browser, updates, sound, Wi-Fi | [Everyday app repairs](Guide/Apps.md) |
+| The printer won't print | [Paper printers](Guide/Printers-paper.md), [3D printers](Guide/Printers.md), [Bambu Lab](Guide/Bambu.md) |
+| Other devices | [Chromebooks](Guide/Chromebook.md), [consoles and TVs](Guide/Consoles-and-TVs.md), [cars](Guide/Cars.md), [memory cards and gadgets](Guide/Gadgets.md) |
+| A server or Raspberry Pi at home | [Self-hosted servers](Guide/SelfHosted.md) |
+
 ## What's on the stick
 
-| Folder | What it does |
+| Folder | What it is |
 |---|---|
-| `ScanAndFix/` | One-click scan and repair for **Windows** (`.bat`), **Mac** (`.command`) and **Linux / Raspberry Pi** (`.sh`) |
-| `Tools/` | The ClamAV virus scanner for each system, and 7-Zip for Windows. TestDisk/PhotoRec and phone tools are in the full edition, or downloaded later |
-| `Quarantine/` | Anything the scan flags, locked in an encrypted archive (password `infected`) so it can't run |
-| `Reports/` | A plain-English report of every scan |
-| `Guides/fix/` | Step-by-step guides for everyday problems. *More tools > Fix assistant* finds the right one |
-| `EFI/`, `unbrick/` | What a PC starts from when its own system won't. The full edition has a Ventoy menu instead, with Hiren's BootCD PE and SystemRescue |
+| `ScanAndFix/` | Unbrick's own tools |
+| `Tools/` | The virus scanner for each system, and 7-Zip for Windows |
+| `Guide/`, `Guides/` | The guides |
+| `Reports/` | A plain-English report of every check |
+| `Quarantine/` | Flagged files, locked |
+| `Learned/` | What worked before, if you used the AI helper |
+| `EFI/`, `unbrick/` | What a PC starts from when its own system won't |
 
-## What Scan & Fix checks
+## Is my stick genuine? Keeping it up to date
 
-- Disk health and free space
-- File system errors (a read-only check first)
-- Windows: system image (DISM) and system files (SFC), recent blue screens and the crash dumps behind them
-- Linux / Pi: installed files whose contents no longer match their package (a sign of SD card corruption), failed services, half-finished installs, Raspberry Pi under-voltage and overheating
-- Startup programs, stopped services and recently crashed apps
-- Viruses (ClamAV once its definitions are on the stick, plus Microsoft Defender on Windows)
+Every released stick carries `MANIFEST.sha256` (a fingerprint of each of its own files) and `VERSION`.
 
-**Check only** changes nothing. **Repair** makes the safe fixes by itself, including locking flagged files in quarantine.
+```bash
+python3 ScanAndFix/selfcheck.py verify    # changed, missing or added files, in plain words
+python3 ScanAndFix/selfcheck.py update    # download only what changed in the latest release, check it, keep a backup
+```
 
-Started from the stick, it can repair Linux disks and start-up files. For Windows it marks a damaged disk so Windows checks it at its next start, and *More tools > Boot doctor* can repair the start-up files. It can't open a disk locked with BitLocker, and it never changes a Mac's disk.
-
-**Printers:** "my printer won't print"? *More tools > Printer doctor (paper)* (`ScanAndFix/paperprinter.py`) checks each link in turn: the queue, whether the printer can be reached (including a printer that changed its IP address), what the printer reports (paper, jams, ink and toner levels) and the driver. It then fixes what it safely can. See [Guide/Printers-paper.md](Guide/Printers-paper.md).
-
-**Cars too:** plug a £10 ELM327 OBD-II adapter into the car and run *More tools > Car doctor* (`ScanAndFix/cardoctor.py`): check-engine codes in plain English, battery, live sensors and MOT readiness. Tested with a pretend adapter, not yet a real car. See [Guide/Cars.md](Guide/Cars.md).
-
-## It learns
-
-If you use the AI helper in the text menu (Mac and Linux; it needs your own Claude or ChatGPT app or key), the stick saves what the scan found, which commands ran and whether it worked. Next time, matching cases are given to the AI. User names, computer names, home folders, IP and MAC addresses are stripped as far as possible before saving. Cases stay on your stick (`Learned/`) unless you switch on community sharing by hand; it is off by default. The AI you choose does see the whole scan report. [What Unbrick contacts](Guides/Privacy%20and%20trust.md) has the full list.
-
-## Antivirus quarantine
-
-A scanner can be wrong, so a copy of every flagged file is kept. Each one is:
-
-1. analysed: file type, size, SHA-256, code signature and dates, plus a VirusTotal link;
-2. locked in an encrypted archive in `Quarantine/` so it can't run or spread;
-3. removed from the computer. **Repair** does this by itself; the text menu's "ask me before each fix" asks first; **Check only** leaves it alone.
-
-To get a file back, open its archive with the password `infected`.
-
-Your own antivirus may flag the `Quarantine/` folder when the stick is plugged in. That's expected.
-
-## Make one with just your phone
-
-Computer won't start and your phone is all you have? On the phone, download **Unbrick-USB.zip** from the
-[latest release](https://github.com/arancool3000/unbrick/releases), tap it in the Files app to unzip, and copy
-everything inside the **Unbrick-USB** folder onto the top of any FAT32 USB stick (16 or 32 GB sticks already are). Plug the stick
-into the broken computer and press its boot menu key (Dell F12, HP F9, Lenovo F12...). No other computer, installer
-or partitioning needed. Step by step, with formats and adapters: [Guide/Phone.md](Guide/Phone.md). The website in
-`docs/` is the same guide for phones.
+`verify` tells you if the repair scripts were changed; it doesn't stop you running them. In the app it's **Settings > Check the stick**. Updates are checked against the release's signed fingerprints before anything is replaced; the old files go to `Backups/`. `update` also refreshes the virus definitions.
 
 ## Build your own stick (full edition)
 
@@ -125,7 +155,7 @@ Windows install images and Microsoft tools can't be redistributed, so you downlo
 
 ## Fetching the extras
 
-The download for a phone leaves out some extras: driver and phone tools, TestDisk/PhotoRec for Windows and Raspberry Pi OS. Virus definitions also need fetching (see [Start here](#start-here)). The **Start Here** files in `ScanAndFix/` fetch what's missing in the background, most important first. Opening Unbrick.exe or the Mac app directly doesn't; use the commands below. Repairs start straight away with what's already there and use the new files next time.
+The download leaves out some extras: driver and phone tools, TestDisk/PhotoRec for Windows, Raspberry Pi OS and sometimes the virus definitions. The **Start Here** files in `ScanAndFix/` fetch what's missing in the background, most important first. Opening Unbrick.exe or the Mac app directly doesn't; use the commands below. Repairs start straight away with what's already there and use the new files next time.
 
 - Every file comes from its official source and is checked against its SHA-256 (the virus definitions are checked
   by ClamAV's own signature). A damaged download is thrown away; a broken one carries on where it stopped, even on
@@ -144,25 +174,6 @@ bash ScanAndFix/finish-stick.sh stop       # stop a background download, so the 
 powershell -ExecutionPolicy Bypass -File ScanAndFix\finish-stick.ps1 fetch   # Windows
 ```
 
-## Is my stick genuine? Keeping it up to date
-
-Every released stick carries `MANIFEST.sha256` (a fingerprint of each of its own files) and `VERSION`.
-
-```bash
-python3 ScanAndFix/selfcheck.py verify    # changed, missing or added files, in plain words
-python3 ScanAndFix/selfcheck.py update    # download only what changed in the latest release, check it, keep a backup
-```
-
-`verify` tells you if the repair scripts were changed; it doesn't stop you running them. In the app it's **Settings > Check the stick**. Updates are checked against the release's signed fingerprints before anything is replaced; the old files go to `Backups/`. `update` also refreshes the virus definitions.
-
-## Limits
-
-- It can't fix broken hardware or recover data that has been fully overwritten. On most SSDs, deleted files are often gone for good.
-- It never bypasses passwords, activation, Activation Lock or phone locks.
-- Recover files and Protect & heal don't run on Windows yet; use Deep Recovery there.
-- Apple silicon Macs can't boot from it. Open the Unbrick app on the Mac instead, or use Apple's Recovery Mode.
-- Nothing can make a stick start by itself on a running computer (USB autorun was removed years ago for security). Hands-free repair works by **booting** from the stick.
-
 ## Third-party tools
 
 Downloaded by the builders (`build.sh`, `build.ps1`, `build-mac.sh`), not stored in this repository: [Ventoy](https://github.com/ventoy/Ventoy), [Hiren's BootCD PE](https://www.hirensbootcd.org), [SystemRescue](https://www.system-rescue.org), [ClamAV](https://www.clamav.net), [TestDisk & PhotoRec](https://www.cgsecurity.org), [7-Zip](https://www.7-zip.org). Each keeps its own licence.
@@ -170,9 +181,3 @@ Downloaded by the builders (`build.sh`, `build.ps1`, `build-mac.sh`), not stored
 ## Licence
 
 MIT, for the scripts in this repository.
-
-## 3D printers (printer doctor)
-`ScanAndFix/printerdoctor.py` talks to a printer on its USB cable (M115/M503/M105/M119), saves its settings to `Printer/Backups/` first and explains faults; `selftest-files` writes a safe self-test print per printer family to `Printer/`; `prepare-firmware <model>` lays out official Creality firmware for the printer's updater. Guide: `Guide/Printers.md`. Tests: `python3 tests-printer/test_printer.py`.
-
-## Bambu Lab printers (Bambu doctor)
-`ScanAndFix/bambudoctor.py` finds X1/P1/A1 printers on the network, reads their status the official LAN way (MQTT over TLS, user `bblp`, the access code typed in a masked box and passed on stdin) and explains heaters, AMS, and HMS codes with Bambu's fix and wiki link. Tested against a pretend printer, not yet a real one. Fix (after an on-screen confirm) checks the printer's microSD card and lays out official offline firmware. Never moves or heats the printer. Guide: `Guide/Bambu.md`. Tests: `python3 tests-bambu/test_bambudoctor.py`.

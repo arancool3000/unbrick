@@ -79,7 +79,7 @@ class OwnStick(Base):
     def setUp(self):
         super().setUp(); p = mock.patch.object(gui, "HEAL", {"started": False, "done": False, "damaged": False}); p.start(); self.addCleanup(p.stop)
     def heal(self, text):
-        self.tool("selfcheck.py", text); gui.heal_stick(); return gui.HEAL
+        self.tool("selfcheck.py", text); gui.HEAL.pop("proc", None); gui.heal_stick(); return {k: v for k, v in gui.HEAL.items() if k != "proc"}
     def test_heal_speaks_only_for_what_it_could_not_mend(self):
         self.assertEqual(self.heal("print('  1 still damaged:'); raise SystemExit(1)"), {"started": False, "done": True, "damaged": True})
         for t in ("", "raise SystemExit(2)", "print('aren\\'t part of Unbrick'); raise SystemExit(1)"): self.assertFalse(self.heal(t)["damaged"], t)
@@ -89,8 +89,8 @@ class OwnStick(Base):
         gui.STICK_FILES.release(); th.join(10); self.assertIn("Only the virus definitions", self.lines()[-1]); self.assertFalse(gui.STICK_FILES.locked())
     def test_no_python_is_said_plainly(self):
         self.tool("selfcheck.py")
-        with mock.patch.object(gui, "PY", "python3"), mock.patch.object(gui.subprocess, "run", side_effect=FileNotFoundError):
-            with self.assertRaisesRegex(gui.Nope, "needs Python"): gui.build("selfcheck", {"what": "update"})
+        with mock.patch.object(gui, "PY", ""), mock.patch.object(gui.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(gui.Nope, "couldn't start the part that runs this tool"): gui.build("selfcheck", {"what": "update"})
 
 class Commands(Base):
     def setUp(self):
@@ -102,7 +102,7 @@ class Commands(Base):
     def test_scamcheck_fix_only(self):
         self.assertIn("--remote-off", gui.tool_cmd("scamcheck", "fix", {})[0])
         for w in ("undo", "check"): self.assertNotIn("--remote-off", gui.tool_cmd("scamcheck", w, {})[0])
-        self.assertIn("id==='scamcheck'&&what==='fix'&&!confirm('Fix switches off the remote-control programs", HTML)
+        self.assertIn("id==='scamcheck'&&what==='fix'&&!await sure('Switch these off?','Fix switches off the remote-control programs", HTML)
     def test_windows_everyday_undo_undoes(self):
         with mock.patch.object(gui, "OS", "Windows"): c = gui.tool_cmd("apps", "undo", {})[0]
         self.assertEqual(c[-2:], ["-Undo", "last"])
@@ -186,6 +186,6 @@ class Page(unittest.TestCase):
     def test_no_untrue_claims(self):
         for t in ("Everything looks healthy", "All good now", "Nothing wrong. Nice", "out of 42", "can safely undo", "stay on this computer and this stick", "All undoable"): self.assertNotIn(t, HTML)
     def test_usb_restart_is_asked_first(self):
-        self.assertIn("id==='mcureviver'&&what==='fix'&&!confirm('This restarts anything plugged in by USB, including a 3D printer.", HTML)
+        self.assertIn("id==='mcureviver'&&what==='fix'&&!await sure('Is anything printing?','This restarts anything plugged in by USB, including a 3D printer.", HTML)
 
 if __name__ == "__main__": unittest.main()

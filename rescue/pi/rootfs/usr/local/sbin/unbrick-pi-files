@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""The start-up files of a Raspberry Pi OS that won't start, compared with the good copies the same system keeps.
+
+A Pi starts from a small FAT partition (/boot/firmware): config.txt, the kernel, its start-up bundle (initramfs) and the
+board descriptions (device tree). Raspberry Pi OS copies them there from its main partition at every update, so pulling the
+plug half way leaves them cut short, and the Pi stops at a black screen. The originals are still on the main partition:
+/boot/vmlinuz-*, /boot/initrd.img-* and /usr/lib/linux-image-*. bootdoctor.py checks the text settings and cmdline.txt; this
+checks the files themselves, and a config.txt that is gone.
+
+  unbrick-pi-files scan|auto|undo|can-undo|is-pi-disk STICK        (auto = put right what is wrong)
+
+Exit code 0: in order (or: yes). 1: something is wrong (or: no). 3: no Raspberry Pi OS found. Every file that is replaced is first copied to the stick
+(Undo/pi-start-up/<time>). The disk Unbrick runs from is never touched. Python standard library only.
+"""
+import glob, gzip, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, zlib
+
+NAMES = {"2712": ("kernel_2712.img", "initramfs_2712"), "v8": ("kernel8.img", "initramfs8")}   # as raspi-firmware's own copier names them
+# what Raspberry Pi OS ships, used only when config.txt is missing or empty (a Pi 5 does not start without one)
+CONFIG = """# Written by Unbrick because config.txt was missing: Raspberry Pi OS's normal settings.
+dtparam=audio=on
+camera_auto_detect=1
+display_auto_detect=1
+auto_initramfs=1
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+arm_64bit=1
+disable_overscan=1
+arm_boost=1
+
+[cm4]
+otg_mode=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[all]
+"""
+
+
+def say(s): print("  " + s, flush=True)
+def fixed(s): print(f"  {time.strftime('%H:%M:%S')} FIXED {s}", flush=True)
+
+
+def run(*cmd):
+    try: p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=120)
+    except (OSError, subprocess.SubprocessError): return 127, ""
+    return p.returncode, p.stdout
+
+
+def slurp(path):
+    try:
+        with open(path, "rb") as f: return f.read()
+    except OSError: return b""
+
+
+def disks(stick):
+    """Partitions that are not on the disk Unbrick runs from, nor on another Unbrick stick."""
+    rc, out = run("lsblk", "-J", "-p", "-o", "NAME,TYPE,FSTYPE,UUID,PARTUUID,MOUNTPOINT")
+    try: tree = json.loads(out)["blockdevices"]
+    except (ValueError, KeyError): return []
+    _, src = run("findmnt", "-no", "SOURCE", "--target", stick)
+    mine, res = src.strip().split("\n")[0], []
+    for d in tree:
+        kids = [d] + (d.get("children") or [])
+        if d["type"] == "loop" and not os.environ.get("UNBRICK_LOOP"): continue
+        if any(k["name"] == mine for k in kids): continue
+        res += [dict(k, disk=d["name"]) for k in kids]
+    return res
+
+
+class Mounts:
+    def __init__(self): self.base = tempfile.mkdtemp(prefix="unbrick-pi-", dir="/run" if os.path.isdir("/run") else None); self.at = []
+    def open(self, p, rw=False):
+        mp = os.path.join(self.base, os.path.basename(p["name"]))
+        if mp in self.at: self.close(mp)
+        os.makedirs(mp, exist_ok=True)
+        opt = "rw" if rw else "ro,noload" if p["fstype"] in ("ext4", "ext3") else "ro"      # noload: looking never writes, not even the journal
+        if run("mount", "-t", p["fstype"], "-o", opt, p["name"], mp)[0] != 0: return None
+        self.at.append(mp); return mp
+    def close(self, mp): run("umount", mp); self.at = [m for m in self.at if m != mp]
+    def done(self):
+        for m in list(self.at): self.close(m)
+        shutil.rmtree(self.base, ignore_errors=True) if not self.at else None
+
+
+def same_partition(spec, p):
+    k, _, v = spec.partition("="); v = v.strip('"').lower()
+    return bool(v) and ((k == "UUID" and (p.get("uuid") or "").lower() == v) or (k == "PARTUUID" and (p.get("partuuid") or "").lower() == v))
+
+
+def find(parts, m):
+    """-> [(main partition, its folder, start-up partition or None)] for every Raspberry Pi OS here (any Debian with the Pi's kernels)"""
+    res = []
+    for p in parts:
+        if p["fstype"] not in ("ext4", "ext3", "btrfs", "f2fs", "xfs") or p.get("mountpoint"): continue
+        mp = m.open(p)
+        if not mp: continue
+        if not (glob.glob(mp + "/boot/vmlinuz-*rpi*") or glob.glob(mp + "/usr/lib/linux-image-*rpi*")): m.close(mp); continue
+        fat = [q for q in parts if q["fstype"] == "vfat"]
+        boot = None
+        tab = slurp(mp + "/etc/fstab").decode("utf-8", "replace")
+        for line in tab.splitlines():
+            f = line.split()
+            if len(f) > 2 and not line.lstrip().startswith("#") and f[1] in ("/boot/firmware", "/boot"):
+                boot = next((q for q in fat if same_partition(f[0], q)), None)
+        if not boot:      # fstab may be the broken part: then the FAT partition on the same disk, if there is exactly one
+            here = [q for q in fat if q["disk"] == p["disk"]]; boot = here[0] if len(here) == 1 else None
+        res.append((p, mp, boot))
+    return res
+
+
+def sha(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    except OSError: return None
+    return h.hexdigest()
+
+
+def version(name): return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", name)]
+
+
+def md5_ok(root, rel, package):
+    """Is the original itself whole? True, False, or None when the package list doesn't say."""
+    lines = slurp(f"{root}/var/lib/dpkg/info/{package}.md5sums").decode("utf-8", "replace").splitlines()
+    want = next((l.split()[0] for l in lines if l.split(None, 1)[1:] == [rel]), None)
+    if not want: return None
+    h = hashlib.md5()
+    try:
+        with open(os.path.join(root, rel), "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    except OSError: return False
+    return h.hexdigest() == want
+
+
+def bundle_ok(path):
+    """A start-up bundle that is whole: not cut short, in a format the kernel reads."""
+    try:
+        if os.path.getsize(path) < 512 * 1024: return False
+        with open(path, "rb") as f: head = f.read(6)
+    except OSError: return False
+    if head[:2] == b"\x1f\x8b":
+        try:
+            with gzip.open(path) as f:
+                while f.read(1 << 20): pass
+            return True
+        except (OSError, EOFError, zlib.error): return False
+    if head[:4] == b"\x28\xb5\x2f\xfd": return run("zstd", "-q", "-t", "--long=31", path)[0] == 0
+    if head == b"\xfd7zXZ\x00": return run("xz", "-t", path)[0] == 0
+    return head[:6] in (b"070701", b"070702")
+
+
+def wanted(root):
+    """-> ({name on the start-up partition: [good originals, newest first]}, [originals that are damaged too])"""
+    want, bad = {}, []
+    for flavour, (kernel, bundle) in NAMES.items():
+        ks = sorted(glob.glob(f"{root}/boot/vmlinuz-*rpi-{flavour}"), key=lambda p: version(p), reverse=True)
+        if not ks: continue
+        v = os.path.basename(ks[0])[len("vmlinuz-"):]
+        if md5_ok(root, "boot/vmlinuz-" + v, "linux-image-" + v) is False or os.path.getsize(ks[0]) < 1 << 20: bad.append("kernel " + v)
+        else: want[kernel] = [ks[0]]
+        ini = f"{root}/boot/initrd.img-{v}"
+        if os.path.exists(ini): (want.__setitem__(bundle, [ini]) if bundle_ok(ini) else bad.append("start-up bundle " + v))
+        for d in sorted(glob.glob(f"{root}/usr/lib/linux-image-{v}/broadcom/bcm27*.dtb")): want.setdefault(os.path.basename(d), []).append(d)
+        for d in sorted(glob.glob(f"{root}/usr/lib/linux-image-{v}/overlays/*")): want.setdefault("overlays/" + os.path.basename(d), []).append(d)
+    return want, bad
+
+
+def own_copier(root):
+    """Does this system fill its start-up partition by itself, in the standard way? Otherwise its files are not ours to judge."""
+    s = slurp(root + "/etc/default/raspi-firmware").decode("utf-8", "replace")
+    return os.path.exists(root + "/etc/kernel/postinst.d/z50-raspi-firmware") and not re.search(r"^\s*(KERNEL|INITRAMFS)=(?!\"?auto)", s, re.M)
+
+
+def nice_list(names):
+    names = sorted(names, key=lambda n: ("/" in n, n.endswith(".dtb"), n))
+    return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+
+class Undo:
+    def __init__(self, stick, part):
+        self.dir = os.path.join(stick, "Undo", "pi-start-up", time.strftime("%Y%m%d-%H%M%S")); self.rec = {"uuid": part.get("uuid"), "partuuid": part.get("partuuid"), "files": []}
+    def keep(self, boot, name):
+        src = os.path.join(boot, name); had = os.path.exists(src); os.makedirs(self.dir, exist_ok=True)
+        if had: to = os.path.join(self.dir, "files", name); os.makedirs(os.path.dirname(to), exist_ok=True); shutil.copyfile(src, to)
+        self.rec["files"].append({"name": name, "had": had})
+        with open(os.path.join(self.dir, "list.json"), "w") as f: json.dump(self.rec, f); f.flush(); os.fsync(f.fileno())
+
+
+def put(src, dst, data=None):
+    """Write beside the old file, check it, then swap: the old one stays until the new one is whole."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True); tmp = dst + ".unbrick"
+    try:
+        with open(tmp, "wb") as f:
+            if data is not None: f.write(data)
+            else:
+                with open(src, "rb") as s: shutil.copyfileobj(s, f, 1 << 20)
+            f.flush(); os.fsync(f.fileno())
+        if data is None and sha(tmp) != sha(src): raise OSError("the copy does not match")
+        os.replace(tmp, dst)
+    except OSError:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise
+
+
+def check(stick, fix):
+    m = Mounts(); wrong = 0
+    try:
+        found = find(disks(stick), m)
+        if not found: say("No Raspberry Pi OS was found on this Pi's own disk."); return 3
+        for p, root, boot in found:
+            if not boot: say(f"{p['name']}: Raspberry Pi OS is here, but its start-up partition was not found."); wrong += 1; continue
+            bp = m.open(boot)
+            if not bp: say(f"{boot['name']}: the start-up partition won't open."); wrong += 1; continue
+            todo = {}
+            if not slurp(bp + "/config.txt").strip(b"\0 \r\n\t"): todo["config.txt"] = None
+            want, bad = wanted(root) if own_copier(root) and not os.path.exists(bp + "/.firmware_revision") else (None, [])
+            if want is None: say(f"{boot['name']}: this system looks after its start-up files in its own way, so they were not compared.")
+            for name, srcs in (want or {}).items():
+                have = sha(os.path.join(bp, name))
+                if have is None or have not in [sha(s) for s in srcs]: todo[name] = srcs[0]
+            for b in bad: say(f"{p['name']}: the {b} is damaged on the main partition too. Connect to the internet and repair again, so its package can be put back."); wrong += 1
+            if not todo:
+                if want and not bad: say(f"{boot['name']}: the kernel, start-up bundle and {len(want) - sum(n.startswith(('kernel', 'initramfs')) for n in want)} board files are whole.")
+                continue
+            say(f"{boot['name']}: missing or damaged: {nice_list(todo)}.")
+            if not fix: wrong += 1; continue
+            bp = m.open(boot, rw=True)
+            if not bp: say(f"{boot['name']}: can't be written to, so nothing was changed."); wrong += 1; continue
+            u, n = Undo(stick, boot), 0
+            try:
+                for name, src in todo.items(): u.keep(bp, name); put(src, os.path.join(bp, name), None if src else CONFIG.encode()); n += 1
+                os.sync(); fixed(f"put back {n} start-up file{'s' * (n != 1)} on {boot['name']} from the copies this Pi keeps.")
+            except OSError as e:
+                say(f"{boot['name']}: stopped after {n} of {len(todo)} files ({e.strerror or e}). Nothing is half written, and the old files are kept in {os.path.relpath(u.dir, stick)}."); wrong += 1
+        return 1 if wrong else 0
+    finally: m.done()
+
+
+def sessions(stick):
+    d = os.path.join(stick, "Undo", "pi-start-up")
+    return [os.path.join(d, n) for n in sorted(os.listdir(d), reverse=True) if os.path.isfile(os.path.join(d, n, "list.json"))] if os.path.isdir(d) else []
+
+
+def mine(stick):
+    """The newest change made to a disk that is in THIS Pi (the stick may have repaired others)."""
+    parts = disks(stick)
+    for s in sessions(stick):
+        try: rec = json.loads(slurp(os.path.join(s, "list.json")))
+        except ValueError: continue
+        hits = [p for p in parts if p["fstype"] == "vfat" and p.get("uuid") == rec["uuid"] and p.get("partuuid") == rec["partuuid"]]
+        if len(hits) == 1: return s, rec, hits[0]
+    return None
+
+
+def undo(stick):
+    hit = mine(stick)
+    if not hit: say("No start-up files to put back on this Pi."); return 0
+    s, rec, part = hit; m = Mounts()
+    try:
+        bp = m.open(part, rw=True)
+        if not bp: say(f"{part['name']}: can't be written to, so nothing was put back."); return 1
+        for f in reversed(rec["files"]):
+            if f["had"]: put(os.path.join(s, "files", f["name"]), os.path.join(bp, f["name"]))
+            elif os.path.exists(os.path.join(bp, f["name"])): os.remove(os.path.join(bp, f["name"]))
+        os.rename(os.path.join(s, "list.json"), os.path.join(s, "undone.json")); os.sync()
+        fixed(f"{len(rec['files'])} start-up file{'s' * (len(rec['files']) != 1)} on {part['name']} are as they were before the repair."); return 0
+    except OSError as e: say(f"Couldn't put everything back ({e.strerror or e}). The saved copies are still in {os.path.relpath(s, stick)}."); return 1
+    finally: m.done()
+
+
+def is_pi_disk(stick):
+    m = Mounts()
+    try: return 0 if find(disks(stick), m) else 1
+    finally: m.done()
+
+
+def main(a):
+    if len(a) != 2 or a[0] not in ("scan", "auto", "undo", "can-undo", "is-pi-disk"): print(__doc__.split("\n\n")[2]); return 2
+    if os.geteuid() != 0: say("This needs the rescue system's administrator rights."); return 1
+    if a[0] == "undo": return undo(a[1])
+    if a[0] == "can-undo": return 0 if mine(a[1]) else 1
+    if a[0] == "is-pi-disk": return is_pi_disk(a[1])
+    return check(a[1], a[0] == "auto")
+
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

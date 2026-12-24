@@ -81,6 +81,12 @@ class ScanAndFix(Box):
         out, now = self.fstab("UUID=dead-2 /old ext4 defaults 0 2\n")
         self.assertIn("#unbrick-off", now); self.assertIn("dead-2", (self.d / "bk/etc__fstab").read_text() if (self.d / "bk/etc__fstab").exists() else "".join(p.read_text() for p in (self.d / "bk").iterdir()))
 
+    def test_fstab_notes_name_the_folder_in_plain_words(self):
+        self.stub("blkid", "exit 0")
+        self.stub("findmnt", "printf '0 parse errors, 2 errors\\n/mnt\\n   [E] cannot detect on-disk filesystem type (No such file or directory)\\n/gone\\n   [W] unreachable source: /x: No such file or directory\\n   [E] cannot detect on-disk filesystem type (No such file or directory)\\n/a\\n   [E] target is not a directory\\n'; exit 1")
+        (self.d / "etc/fstab").write_text("UUID=a /mnt auto defaults,nofail 0 2\n"); out = self.section('step "Disks the computer mounts')
+        self.assertIn("/mnt: its disk is here, but", out); self.assertIn("/a: target is not a directory", out); self.assertNotIn("/gone", out); self.assertNotIn("on-disk filesystem", out)
+
     def test_left_out_manuals_are_not_damage(self):
         self.stub("dpkg"); self.stub("debsums", 'echo "debsums: missing file /usr/share/man/man1/x.1.gz (from x package)"; echo "debsums: missing file /usr/share/doc/x/README (from x package)"')
         self.assertIn("all system files match", self.section("CHK() {")); self.assertNotIn("apt-get", self.calls())
@@ -94,11 +100,11 @@ class ScanAndFix(Box):
     def test_cron_backup_is_the_original(self):
         t = "1 1 * * * root rm -rf /etc\n2 2 * * * root mkfs.ext4 /dev/sda\n"
         out = self.cron(t); self.assertEqual(out.count("FIXED"), 2, out)
-        self.assertEqual([p.read_text() for p in (self.d / "bk").iterdir()], [t])
+        self.assertEqual([p.read_text() for p in (self.d / "bk").iterdir() if p.name != "undo.sh"], [t])
     def test_cron_no_false_alarms(self):
         s = self.d / "job.sh"; s.write_text("#!/bin/bash\n# careful: never run rm -rf / here\ntar czf /srv/b.tgz /home\n")
         out = self.cron(f"1 1 * * * root {s}\n2 2 * * * root cp /etc/fstab /srv/backup/\n")
-        self.assertIn("none of them", out); self.assertNotIn("WARNING", out)
+        self.assertNotIn("wipes", out); self.assertNotIn("changes system", out)
         self.assertIn("CHANGES SYSTEM FILES", self.cron("2 2 * * * root cp /tmp/x /etc/fstab\n"))
 
     def net(self, sysctl, hosts="127.0.0.1 localhost\n", resolv="nameserver 9.9.9.9\n", dns=True, ip="echo default via 1.1.1.1"):
@@ -246,6 +252,7 @@ class WinRecover(Box):
         (self.d / "wr.sh").write_text(t); env = {"STICK": str(self.d / "stick")}
         return self.sh(f'bash "{self.d}/wr.sh" {action} <<<"{stdin or ""}"', **env).stdout
     FAKE = 'find_windows(){ WINDEV=/dev/w; }; win_id(){ echo "${WID:-PC1}"; }; find_esp(){ return 0; }; close_windows(){ :; }'
+    CHANGE = '\nopen_windows_rw && p="$W/Windows/WinSxS/pending.xml" && backup "$p" && rm "$p" && say FIXED; exit'     # any change made the way the tool makes them
     def setUp(self):
         super().setUp(); self.stub("ntfs-3g"); self.stub("findmnt", "echo rw"); self.p = self.d / "w/Windows/WinSxS/pending.xml"
         self.p.parent.mkdir(parents=True); self.p.write_text("P"); self.undo = self.d / "stick/Undo/windows-recover"
@@ -256,11 +263,11 @@ class WinRecover(Box):
         self.assertEqual(load("diskguard").parse(a[1:])[2]["from"], a[2::2])            # diskguard understands exactly this
         self.assertIn("WARNING your files were not all copied", self.go("files", "export RC=1\n" + self.FAKE))
     def test_read_only_windows_is_not_fixed(self):
-        self.stub("findmnt", "echo ro,relatime"); out = self.go("updates", self.FAKE); self.assertNotIn("FIXED", out); self.assertIn("hibernated", out)
+        self.stub("findmnt", "echo ro,relatime"); out = self.go("x", self.FAKE + self.CHANGE); self.assertNotIn("FIXED", out); self.assertIn("hibernated", out)
     def test_no_copy_no_change(self):
-        self.stub("cp", "exit 1"); self.assertNotIn("FIXED", self.go("updates", self.FAKE)); self.assertTrue(self.p.exists())
+        self.stub("cp", "exit 1"); self.assertNotIn("FIXED", self.go("x", self.FAKE + self.CHANGE)); self.assertTrue(self.p.exists())
     def test_undo_newest_only_once_and_only_here(self):
-        self.assertIn("FIXED", self.go("updates", self.FAKE)); self.assertFalse(self.p.exists())
+        self.assertIn("FIXED", self.go("x", self.FAKE + self.CHANGE)); self.assertFalse(self.p.exists())
         self.assertIn("Nothing to undo", self.go("undo", self.FAKE.replace("PC1", "PC2"))); self.assertFalse(self.p.exists())
         self.assertIn("FIXED", self.go("undo", self.FAKE)); self.assertEqual(self.p.read_text(), "P")
         self.p.write_text("newer"); self.assertIn("Nothing to undo", self.go("undo", self.FAKE)); self.assertEqual(self.p.read_text(), "newer")

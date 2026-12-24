@@ -1,0 +1,8 @@
+Explanation: only the kernel, the Pi's start-up files and its Wi-Fi firmware come from Raspberry Pi; the rest is Debian's.
+Package: *
+Pin: origin archive.raspberrypi.com
+Pin-Priority: -1
+
+Package: linux-image-rpi-v8 linux-image-*-rpi-v8 linux-base-rpi-v8 linux-base-*-rpi-v8 raspi-firmware firmware-brcm80211
+Pin: origin archive.raspberrypi.com
+Pin-Priority: 1001

@@ -21,7 +21,7 @@ Exit 0 nothing wrong, 1 something worth knowing, 3 a part is failing.
 For tests: HWD_ROOT=<dir> reads /sys, /proc and log files under that folder instead of /, HWD_FAKE=<dir> answers
 commands from <dir>/cmd/<command_words_joined_by_underscores> files, HWD_OS=Linux|Darwin|Windows picks the code path.
 """
-import os, sys, re, glob, json, time, shutil, platform, subprocess, tempfile
+import os, sys, re, glob, json, time, shutil, platform, subprocess, tempfile, threading
 
 OS = os.environ.get("HWD_OS") or platform.system()
 MODE = (os.environ.get("MODE") or "scan").lower()
@@ -32,7 +32,11 @@ STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(HERE)
 LOG = []
 FIND = []     # (level, what, todo)   level: "bad" / "warn" / "info"
 
-def say(s=""): print(s, flush=True)
+# the steps mostly wait for the computer to answer, so they all ask at once; each keeps its lines, and they are shown in order
+ME = threading.local()
+def say(s=""):
+    b = getattr(ME, "lines", None)
+    print(s, flush=True) if b is None else b.append(s)
 def log(s): LOG.append(str(s))
 def P(p): return ROOT + p if ROOT else p
 
@@ -73,20 +77,24 @@ def num(path):
     try: return int(rd(path, "x"))
     except ValueError: return None
 
-def bad(what, todo): FIND.append(("bad", what, todo)); say(f"  PROBLEM: {what}"); say(f"     What to do: {todo}")
-def warn(what, todo): FIND.append(("warn", what, todo)); say(f"  WORTH KNOWING: {what}"); say(f"     What to do: {todo}")
+def finds(): return getattr(ME, "find", FIND)
+def bad(what, todo): finds().append(("bad", what, todo)); say(f"  PROBLEM: {what}"); say(f"     What to do: {todo}")
+def warn(what, todo): finds().append(("warn", what, todo)); say(f"  WORTH KNOWING: {what}"); say(f"     What to do: {todo}")
 def ok(s): say(f"  ok: {s}")
 UNREAD = []
-def cant(what, s): UNREAD.append(what); say(f"  NOT CHECKED: {s}")
-def how(s): say(f"  (How it works: {s})")
+def cant(what, s): getattr(ME, "unread", UNREAD).append(what); say(f"  NOT CHECKED: {s}")
+def how(s): log(f"(How it works: {s})")          # in the details file: on the screen it buried the answers
 
 def is_admin():
     if OS == "Windows" or FAKE: return True
     try: return os.geteuid() == 0
     except AttributeError: return True
 
+_KL = threading.Lock()
 def kernel_log():
     """The kernel's recent messages: journal for this and earlier boots, else dmesg, else the old log files."""
+    with _KL: return _kernel_log()
+def _kernel_log():
     if not hasattr(kernel_log, "c"):
         t = run(["journalctl", "-k", "--no-pager", "-o", "short", "--since", "-30d"], 60)
         if not t.strip(): t = run(["dmesg"])
@@ -129,7 +137,6 @@ def memory_errors():
                     found = True
                     warn(f"memory stick '{label}' corrected {ce} error(s). A few can be cosmic rays; a growing number means a faulty stick.",
                          "run this again in a week; if the number grows, replace that stick.")
-        if not mcs: say("  this computer has no error-checking memory, or the kernel's EDAC driver isn't loaded, so there are no counters to read.")
         if have("ras-mc-ctl"):
             o = run(["ras-mc-ctl", "--summary"])
             log("rasdaemon:\n" + o)
@@ -152,7 +159,7 @@ def memory_errors():
                 warn(f"the processor reported {len(mce)} hardware error(s) ('machine checks') in the system log.",
                      "these can come from memory, the processor or overheating; test memory with memtest86+ and check step 4 (heat).")
         if not found and not mcs and not kl.strip(): cant("memory errors", "the system log can't be read here (it may need administrator rights)")
-        elif not found: ok("no memory errors on record" + ("" if mcs else " (this memory has no error counters, so only a memory test can prove it's good)"))
+        elif not found: ok("no memory errors on record" + ("" if mcs else " (most memory doesn't count its own errors, so only a memory test can prove it's good)"))
         return
     if OS == "Windows":
         how("Windows writes a 'WHEA' event every time the hardware reports an error it caught (memory, processor, PCIe).")
@@ -160,7 +167,7 @@ def memory_errors():
         log("WHEA: " + json.dumps(rows)[:4000])
         n = {i: sum(1 for r in rows if isinstance(r, dict) and r.get("Id") == i) for i in (17, 18, 19, 47)}
         memmsg = [r for r in rows if isinstance(r, dict) and re.search(r"memory|DIMM", str(r.get("M")), re.I)]
-        if n[18]: bad(f"Windows recorded {n[18]} fatal hardware error(s) (WHEA event 18) - the kind that causes blue screens.", "the message names the part; for 'Cache Hierarchy' or 'Processor' it is usually overheating or overclocking; for memory, test with Windows Memory Diagnostic (mdsched) or memtest86+.")
+        if n[18]: bad(f"Windows recorded {n[18]} fatal hardware error(s) (WHEA event 18) - the kind that causes blue screens.", "clean the fan and vents and undo any overclocking, then test the memory: search the Start menu for Windows Memory Diagnostic. The details file names the part.")
         if n[47] or memmsg: warn(f"Windows corrected {n[47] or len(memmsg)} memory error(s) (WHEA event 47).", "test the memory with Windows Memory Diagnostic (search 'mdsched'), then replace any faulty stick.")
         if n[17] or n[19]: warn(f"Windows corrected {n[17] + n[19]} hardware error(s) on the PCIe bus or processor (WHEA 17/19).", "often a loose graphics card or power-saving glitch; reseat cards, update the BIOS and chipset drivers.")
         md = ps_json(r"$ErrorActionPreference='SilentlyContinue'; Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-MemoryDiagnostics-Results'} -MaxEvents 5 | ForEach-Object { [pscustomobject]@{Id=$_.Id;T=$_.TimeCreated.ToString('yyyy-MM-dd')} } | ConvertTo-Json -Compress")
@@ -210,7 +217,8 @@ def memory_slots():
         for r in ps_json(r"Get-CimInstance Win32_PhysicalMemory | Select-Object DeviceLocator,BankLabel,Capacity,Speed,Manufacturer,PartNumber | ConvertTo-Json -Compress"):
             if isinstance(r, dict):
                 gb = f"{int(r.get('Capacity') or 0) // 2**30} GB"
-                sticks.append((f"{r.get('BankLabel') or ''} {r.get('DeviceLocator') or ''}".strip(), gb, f"{r.get('Speed') or ''} MHz {r.get('Manufacturer') or ''} {r.get('PartNumber') or ''}".strip()))
+                told = lambda *k: " ".join(v for v in (str(r.get(x) or "").strip() for x in k) if v and not re.fullmatch(r"(?i)none|0|unknown|undefined|not specified|to be filled.*", v))      # makers leave these blank in odd ways
+                sticks.append((told("BankLabel", "DeviceLocator") or "Memory", gb, " ".join(x for x in (f"{r['Speed']} MHz" if r.get("Speed") else "", told("Manufacturer", "PartNumber")) if x)))
     else:
         try: j = json.loads(run(["system_profiler", "SPMemoryDataType", "-json"], 60) or "{}")
         except ValueError: j = {}
@@ -224,7 +232,7 @@ def memory_slots():
                 if st and st.lower() not in ("ok", "empty"):
                     bad(f"the Mac reports the memory in {it.get('_name')} as '{st}'.", "reseat that stick; if it still says so, replace it.")
     log("slots: " + json.dumps(sticks))
-    if not sticks: say("  couldn't read the slot table here"); return
+    if not sticks: say("  This computer doesn't say which memory sticks are fitted."); return
     for slot, sz, desc in sticks: say(f"  {slot}: {sz} {desc}".rstrip())
     fitted = [s for s in sticks if s[1] != "empty"]
     kinds = {re.sub(r"\s+", " ", s[2]) for s in fitted}
@@ -239,24 +247,50 @@ def disks():
         o = run(["diskguard", "check"])
     elif os.path.isfile(dg):
         try:
-            o = subprocess.run([sys.executable, dg, "check", "--no-probe"], capture_output=True, text=True, timeout=600,
+            o = subprocess.run([sys.executable, dg, "check", "--no-probe", "--json"], capture_output=True, text=True, timeout=600,
                                errors="replace", env=dict(os.environ, MODE="scan")).stdout
         except Exception: o = ""
     else: o = ""
     log("diskguard:\n" + o)
-    lines = [l.strip() for l in o.splitlines() if re.search(r"\b(healthy|worn|failing)\b", l, re.I) and len(l) < 300]
-    if not lines: cant("disks", "couldn't read disk health here; the Disk health tool has more detail"); return
-    for l in lines[:8]: say("  " + l)
-    if any(re.search(r"\bfailing\b", l, re.I) for l in lines):
-        bad("a disk is failing.", "copy your files off first (the 'Copy my files off' tool), then replace the disk.")
-    elif any(re.search(r"\bworn\b", l, re.I) for l in lines):
-        warn("a disk is showing wear.", "keep a backup and plan to replace it.")
+    st = {}
+    for l in o.splitlines():
+        if l.startswith("{"):
+            try: st = json.loads(l)
+            except ValueError: pass
+    rows = [r for r in st.get("disks") or [] if isinstance(r, dict)]; read = [r for r in rows if r.get("grade") in ("healthy", "worn", "failing")]
+    if len(read) < len(rows) or not rows: cant("disks", ("couldn't read the health of " + ", ".join(str(r.get("name")) for r in rows if r not in read) if rows else "couldn't read disk health here") + ". That isn't a bad sign, but keep a backup")
+    if len(read) and all(r["grade"] == "healthy" for r in read): ok(f"{len(read)} disk(s) report good health")
+    for r in read:
+        why = (r.get("reasons") or [""])[0]; name = f"{r.get('name')} ({r.get('desc')})" + (f": {why}" if why else "")
+        if r["grade"] == "failing": bad(f"a disk is failing: {name}.", "copy your files off first (the 'Copy my files off' tool), then replace the disk.")
+        elif r["grade"] == "worn": warn(f"a disk is showing wear: {name}.", "keep a backup and plan to replace it.")
+        elif r.get("cable"): warn(f"the connection to a disk keeps dropping out: {r.get('name')}.", "push its cable back in at both ends, or try another cable.")
 
 # ============================================================ 4 heat, fans, throttling
 PI_BITS = {0: "the power supply voltage is too low right now (under-voltage)", 1: "the processor speed is capped right now",
            2: "the processor is being slowed down (throttled) right now", 3: "the processor is at its soft temperature limit right now",
            16: "under-voltage has happened since start-up", 17: "the speed has been capped since start-up",
            18: "throttling has happened since start-up", 19: "the soft temperature limit was hit since start-up"}
+
+def slowed_by_heat():
+    """Linux: True (and reported) when heat really holds the processor back. The count only ever grows, and a healthy laptop
+    adds short ones whenever it works hard, so the number alone proves nothing: it has to be happening now, or often."""
+    def worst(name): return max((num(f) or 0 for f in glob.glob(P("/sys/devices/system/cpu/cpu*/thermal_throttle/") + name)), default=0)      # one core: a sum counts the same moment once per core
+    n = worst("core_throttle_count")
+    if not n: return False
+    now = 0; last = n
+    while now < 3:                                  # three seconds running is a processor being held back; no rise in the first ends it
+        time.sleep(1); c = worst("core_throttle_count")
+        if c <= last: break
+        now += 1; last = c
+    try: up = float(rd(P("/proc/uptime")).split()[0])
+    except (ValueError, IndexError): up = 0
+    timed = glob.glob(P("/sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_total_time_ms"))      # Linux 5.8 and later
+    share = worst("core_throttle_total_time_ms") / 10 / up if up else 0; rate = last / max(up / 3600, 1) if up else 0
+    log(f"throttle: {last} on the worst core, {share:.2f}% of {up / 3600:.1f} h, {rate:.0f} an hour, rising now: {now}/3")
+    how_bad = ", and it is happening right now" if now == 3 else f", about {share:.0f}% of the time since start-up" if timed and share >= 5 else f", about {rate:.0f} times an hour since start-up" if not timed and rate >= 100 else ""
+    if how_bad: warn(f"the processor slowed itself down {last} times because it got too hot{how_bad}.", "clean the fan and vents; this is why it feels slow when busy."); return True
+    say(f"  The processor slowed itself down briefly {last} time(s) since start-up. That is normal when it works hard."); return False
 
 def heat():
     if OS == "Linux":
@@ -291,12 +325,11 @@ def heat():
                     bad(f"the fan '{lab}' is not spinning.", "clean out dust; if it still doesn't spin, replace the fan before the computer overheats.")
         for lab, c in hot:
             bad(f"'{lab}' is very hot: {c:.0f}°C.", "clean the vents and fan, keep the computer on a hard surface; old laptops need new thermal paste.")
-        tc = sum(num(f) or 0 for f in glob.glob(P("/sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_count")))
-        if tc > 100: warn(f"the processor slowed itself down {tc} times because it got too hot.", "clean the fan and vents; this is why it feels slow when busy.")
+        slow = slowed_by_heat()
         if have("vcgencmd") or os.path.exists(P("/proc/device-tree/model")) and "raspberry" in rd(P("/proc/device-tree/model")).lower():
             pi_power()
         elif not seen: cant("temperatures", "couldn't read any temperature sensor on this computer")
-        elif not hot: ok("temperatures are normal")
+        elif not hot and not slow: ok("temperatures are normal")
         return
     if OS == "Windows":
         how("the firmware reports temperature zones (in tenths of a kelvin) through WMI; not every PC fills them in.")
@@ -310,9 +343,10 @@ def heat():
             crit = (r.get("CriticalTripPoint") or 0) / 10 - 273.15
             say(f"  {str(r.get('InstanceName'))[-20:]}: {c:.0f}°C")
             if c >= (crit - 5 if crit > 40 else 95): bad(f"a temperature sensor reads {c:.0f}°C.", "clean the vents and fan; check the fan spins.")
-        tp = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Processor-Power';Id=37} -MaxEvents 50).Count | ConvertTo-Json")
-        if tp and isinstance(tp[0], int) and tp[0] > 0:
-            warn(f"Windows logged {tp[0]} times that the processor was slowed by the firmware (often heat or a weak charger).", "clean the fan and vents; use the original charger.")
+        # one start-up can log this once per core, so what counts is how many separate hours of the last day had it
+        tp = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-Processor-Power';Id=37;StartTime=(Get-Date).AddHours(-24)} -MaxEvents 1000 | ForEach-Object { $_.TimeCreated.ToString('yyyyMMddHH') } | Select-Object -Unique).Count | ConvertTo-Json")
+        n = tp[0] if tp and isinstance(tp[0], int) else 0; log(f"event 37 in {n} separate hours of the last day")
+        if n >= 3: warn(f"Windows logged that the processor was slowed by the firmware in {n} separate hours of the last day (often heat or a weak charger).", "clean the fan and vents; use the original charger.")
         if not any_: cant("temperatures", "this PC doesn't report temperatures to Windows")
         return
     how("macOS records when it slows the processor to protect it from heat ('CPU speed limit' below 100).")
@@ -461,7 +495,7 @@ def usb():
     how("each USB port has a fuse-like limit; if a device draws too much the port switches off and the computer logs 'over-current'.")
     if OS == "Linux": lines = [l for l in kernel_log().splitlines() if re.search(r"over-?current", l, re.I) and re.search(r"usb|hub|port", l, re.I) and not re.search(r"protection|no over-?current", l, re.I)]
     elif OS == "Windows":
-        r = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -LogName System -MaxEvents 3000 | Where-Object { $_.Message -match 'over-?current|surge on the USB port' }).Count | ConvertTo-Json", 120)
+        r = ps_json(r"$ErrorActionPreference='SilentlyContinue'; @(Get-WinEvent -FilterHashtable @{LogName='System';Level=1,2,3} -MaxEvents 2000 | Where-Object { $_.Message -match 'over-?current|surge on the USB port' }).Count | ConvertTo-Json", 120)
         lines = ["x"] * (r[0] if r and isinstance(r[0], int) else 0)
     else:
         # the unified log is huge; searching only the last 6 hours of kernel messages keeps this under a minute
@@ -473,6 +507,7 @@ def usb():
         bad(f"a USB port switched off {len(lines)} time(s) because a device drew too much power" + (f" ({', '.join(ports)})" if ports else "") + ".",
             "unplug USB devices one by one to find the culprit; power hard disks and phones-to-charge from a powered USB hub. A port that keeps doing it with nothing plugged in has a damaged socket.")
     elif OS == "Linux" and not kernel_log().strip(): cant("USB power", "the system log can't be read here (it may need administrator rights)")
+    elif OS == "Windows": say("  None in the Windows log. (Windows often shows a USB power problem only as a pop-up, so this isn't proof.)")
     else: ok("no USB power cut-outs recorded")
 
 # ============================================================ 8 unexpected power loss
@@ -530,9 +565,11 @@ def power_loss():
     else: ok(f"the last {len(idx)} start-ups all shut down cleanly")
 
 # ============================================================ main
-STEPS = [("Memory errors", memory_errors), ("Memory sticks and slots", memory_slots), ("Disks (SMART)", disks),
+STEPS = [("Memory errors", memory_errors), ("Memory sticks and slots", memory_slots), ("Disks", disks),
          ("Heat, fans and slow-downs", heat), ("Battery", battery), ("Charger", charger), ("USB power cut-outs", usb),
          ("Unexpected power loss", power_loss)]
+
+DANGER = re.compile(r"battery's cells|switched itself off for safety|battery got too hot|a disk is failing|power supply too hot|very hot", re.I)
 
 def save_log():
     for d in (os.path.join(STICK, "Reports"), os.path.join(tempfile.gettempdir(), "unbrick-reports")):
@@ -551,22 +588,34 @@ def main():
     if OS == "Windows" and not FAKE and "ready" not in ps("'ready'"):
         say("PowerShell didn't answer, so NOTHING could be checked (it may be blocked on this computer)."); return 2
     if MODE == "auto": say("(Hardware is repaired by hand, so this tool only reads; each finding says what to do.)")
+    gate = threading.Semaphore(4)
+    def step(title, fn, box):
+        with gate:
+            ME.lines, ME.find, ME.unread = box
+            try: fn()
+            except Exception as e:
+                import traceback; log(f"step {title} failed:\n{traceback.format_exc()}")
+                cant(title.lower(), f"this part couldn't be read here ({type(e).__name__}); the details are in the log")
+    jobs = []
     for i, (title, fn) in enumerate(STEPS, 1):
         if only and not any(o.lower() in title.lower() for o in only): continue
-        say(""); say(f"[{i}/{len(STEPS)}] {title}")
-        try: fn()
-        except Exception as e:
-            import traceback; log(f"step {title} failed:\n{traceback.format_exc()}")
-            cant(title.lower(), f"this part couldn't be read here ({type(e).__name__}); the details are in the log")
+        box = ([], [], []); t = threading.Thread(target=step, args=(title, fn, box), daemon=True); t.start(); jobs.append((i, title, t, box))
+    for i, title, t, (lines, find, unread) in jobs:
+        say(""); say(f"[{i}/{len(STEPS)}] {title}"); t.join(3)
+        if t.is_alive(): say("  Still reading; this can take a minute or two ..."); t.join()
+        for l in lines: say(l)
+        FIND.extend(find); UNREAD.extend(unread)
     say("")
     nb = sum(1 for f in FIND if f[0] == "bad"); nw = sum(1 for f in FIND if f[0] == "warn")
-    if not FIND: say("Verdict: nothing points at failing hardware" + (" in what could be read." if UNREAD else "."))
-    else:
-        say(f"Verdict: {nb} problem(s), {nw} thing(s) worth knowing:")
-        for lvl, what, todo in FIND: say(f"  - {'PROBLEM' if lvl == 'bad' else 'note'}: {what[0].upper() + what[1:]}")
-    if UNREAD: say(f"Not checked: {', '.join(UNREAD)}." + ("" if is_admin() else " Run it from the Unbrick app as administrator to read more."))
     f = save_log()
-    if f: say(f"Details saved to {f}")
+    if f: say(f"Details: {f}")
+    if UNREAD: say(f"Not checked: {', '.join(UNREAD)}." + ("" if is_admin() else " Run it from the Unbrick app as administrator to read more."))
+    order = sorted(FIND, key=lambda x: (0 if DANGER.search(x[1]) else 1 if x[0] == "bad" else 2))       # what can burn or lose files comes first
+    if len(order) > 1:
+        say(f"Found: {nb} problem(s), {nw} thing(s) worth knowing, most important first:")
+        for lvl, what, todo in order: say(f"  - {what[0].upper() + what[1:]}")
+    if order: say(f"Result: {order[0][1].rstrip('.')}. Next: {order[0][2].rstrip('.')}.")
+    else: say("Result: nothing points at failing hardware" + (" in what could be read. Next: nothing to do unless the trouble comes back." if UNREAD else ". Next: nothing to do."))
     return 3 if nb else 1 if nw else 0
 
 if __name__ == "__main__":

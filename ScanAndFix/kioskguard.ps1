@@ -195,7 +195,7 @@ while ($true) {
     $now = Get-Date
 
     if (($now - $lastSlow).TotalSeconds -ge 60) {   # once a minute: re-read settings, heartbeat
-      $lastSlow = $now; $n = LoadCfg; if ($n) { $Cfg = $n }; Heartbeat
+      $lastSlow = $now; $n = LoadCfg; if ($n) { $Cfg = $n; $Exe = AppExe; $ProcName = [IO.Path]::GetFileNameWithoutExtension($Exe) }; Heartbeat
     }
     if (($now - $lastHealth).TotalMinutes -ge 10) { $lastHealth = $now; HealthCheck }
 

@@ -21,7 +21,8 @@ What it repairs (the type is read from the file's contents, not its name):
   cannot be repaired: the data is no longer in it (Deep Recovery may find an earlier copy).
 
 Every result is written next to the original as "<name> (repaired).<ext>". The original is only read.
-Lines starting "BROKENFILES:" are for the Scan & Fix app; everything else is for people.
+Each finding is one line: "HH:MM:SS FIXED <file>: ..." or "HH:MM:SS WARNING <file>: ...", and the last line sums up.
+With UNBRICK_MARKERS=1 there are also "BROKENFILES: ..." lines and one "BROKENFILES-SUMMARY ..." line for scripts.
 """
 import json, os, re, stat, sys, time
 
@@ -29,9 +30,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from bf_common import Outcome, Plain, NeedsTool, STICK, cloud_only, human, pct, plain_error, debug_trace  # noqa: E402
+from bf_common import Outcome, Plain, NeedsTool, Fine, STICK, cloud_only, give_back, home, pct, plain_error, debug_trace  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 KIND_NAMES = {
     "docx": "Word document", "xlsx": "Excel spreadsheet", "pptx": "PowerPoint presentation",
     "odf": "OpenDocument file", "epub": "e-book (EPUB)", "zip": "ZIP archive", "7z": "7-Zip archive",
@@ -52,8 +53,11 @@ DEFAULT_EXT = {"docx": ".docx", "xlsx": ".xlsx", "pptx": ".pptx", "odf": ".odt",
                "7z": ".7z", "rar": ".rar", "pdf": ".pdf", "jpeg": ".jpg", "png": ".png", "mp4": ".mp4",
                "mp3": ".mp3", "wav": ".wav", "sqlite": ".sqlite", "text": ".txt"}
 REPAIRED = re.compile(r" \(repaired(?: \d+)?\)(?:\.[^.]*)?$|\(repaired(?: \d+)?\)$")
-DEEP = ("Deep Recovery (ScanAndFix/deeprecover.py, or 'Find lost files' in the app) can look for an earlier copy: "
-        "Time Machine / shadow copies, the Trash, autosaves and the disk's free space.")
+DEEP = "Deep Recovery can look for an earlier copy, and so can your backups."
+# apps that keep their own files in a folder dressed up as one file: nothing may be added inside
+BUNDLE = re.compile(r"\.(?:photoslibrary|photolibrary|migratedphotolibrary|aplibrary|imovielibrary|fcpbundle|musiclibrary|tvlibrary|"
+                    r"logicx|band|app|bundle|framework|lrdata|lrlibrary|pages|numbers|key|rtfd|xcodeproj)$", re.I)
+BY_HAND = (".bin", ".dat", ".tmp", ".chk", ".rec", ".file")      # names that rescue tools and disk checks give to finds
 
 
 # ---------------------------------------------------------------- what is it?
@@ -82,17 +86,20 @@ def _mp3_frame_ok(h, i):
     return ver != 1 and layer != 0 and br not in (0, 15) and sr != 3
 
 
+TEXT_BYTES = bytes(c for c in range(256) if 9 <= c <= 13 or c >= 32 and c != 127)
+
+
 def looks_text(head):
     if head[:2] in (b"\xff\xfe", b"\xfe\xff") or head[:3] == b"\xef\xbb\xbf":
         return True
     sample = head.replace(b"\x00", b"")
     if len(sample) < 1:
         return False
-    if len(head) > 64 and head.count(b"\x00") > len(head) * 0.3 and not (
-            head[1::2].count(b"\x00") > len(head) * 0.4 or head[0::2].count(b"\x00") > len(head) * 0.4):
-        return False          # binary with lots of zeros, not UTF-16 text
-    bad = sum(1 for c in sample if c < 9 or 13 < c < 32 or c == 127)
-    return bad <= len(sample) * 0.02
+    zeros = len(head) - len(sample)
+    if len(head) > 64 and zeros > len(head) * 0.3 and b"\x00" * 64 not in head and not (zeros < len(head) * 0.6 and (
+            head[1::2].count(b"\x00") > len(head) * 0.4 or head[0::2].count(b"\x00") > len(head) * 0.4)):
+        return False          # binary with lots of zeros: not UTF-16 text, and not text with a gap left by a crash
+    return len(sample.translate(None, TEXT_BYTES)) <= len(sample) * 0.02
 
 
 def detect(path):
@@ -140,10 +147,11 @@ def detect(path):
         return "mp3", ""
     # damaged start: look for tell-tale structures further in
     zero_start = len(h) - len(h.lstrip(b"\x00"))
-    body = h[:1 << 20]
+    nameless = zero_start >= 512 and (not ext or ext in BY_HAND)
+    body = h if hint or nameless else b""          # (nothing to go on otherwise, so no need to search)
     clues = []
     if b"PK\x03\x04" in body: clues.append(hint if hint in ("docx", "xlsx", "pptx", "odf", "epub", "zip") else "zip")
-    if re.search(rb"\d+ \d+ obj", body) and b"endobj" in body: clues.append("pdf")
+    if b"endobj" in body and re.search(rb"\d+ \d+ obj", body): clues.append("pdf")
     if b"\xff\xdb\x00" in body and b"\xff\xda\x00" in body: clues.append("jpeg")
     if b"IDAT" in body or b"IHDR" in body: clues.append("png")
     if b"mdat" in body[:4096] or b"ftyp" in body[:4096] or b"moov" in body[:4096]: clues.append("mp4")
@@ -151,10 +159,16 @@ def detect(path):
     if b"SQLite format 3" in body[:4096]: clues.append("sqlite")
     if hint in clues:
         return hint, "damaged start"
-    if clues and zero_start:
+    if clues and nameless:
         return clues[0], "damaged start"
+    if hint != "text" and h.startswith((b"{\\rtf", b"version https://git-lfs")):
+        return "unknown", ""          # an RTF document with another name; a programmer's placeholder for a big file
     if looks_text(h[:65536]):
-        return "text", ""
+        if hint == "text" or not ext and b"\x00" not in h:
+            return "text", ""
+        if hint and hint != "sqlite" and b"\x00" not in h:
+            return "text", "only text"
+        return "unknown", ""          # program code, settings and other people's formats: nothing to put right in them
     if hint in ("jpeg", "wav", "mp4", "sqlite", "pdf", "png", "mp3") and zero_start:
         return hint, "damaged start"
     if hint == "mp3" and _mp3_chain(h, anywhere=True):
@@ -175,6 +189,7 @@ def _mp3_chain(h, anywhere=False):
 
 # ---------------------------------------------------------------- where results go
 
+MARKERS = os.environ.get("UNBRICK_MARKERS") == "1"      # one line per file for scripts
 UNDO_LOG = os.path.join(STICK, "Reports", "brokenfiles-undo.jsonl")
 NAME_MAX = 255            # bytes in one file name on every file system the stick meets
 
@@ -234,6 +249,9 @@ class Run(object):
         self.on_stick = 0
         self._earlier = None
         self.brief = False; self.shown = {}      # a folder check lists the first few of each kind, then counts
+        self.cloud = self.again = 0              # not checked: only in the cloud / repaired by an earlier run
+        self.timeup = False
+        self.blocked = []                        # folders this computer wouldn't let us look inside
         self.counts = {"checked": 0, "fine": 0, "repaired": 0, "partial": 0, "failed": 0, "hopeless": 0,
                        "skipped": 0, "damaged": 0}
 
@@ -242,7 +260,7 @@ class Run(object):
         stem, ext = os.path.splitext(os.path.basename(original))
         if not ext or len(ext) > 6:
             stem, ext = os.path.basename(original), ""
-        if not self.out_dir and not os.access(folder, os.W_OK):
+        if not self.out_dir and (not os.access(folder, os.W_OK) or any(BUNDLE.search(x) for x in folder.split(os.sep))):
             folder = os.path.join(STICK, "Recovered", "Repaired")
             self.on_stick += 1
         made = []
@@ -305,15 +323,17 @@ def say(msg=""):
         print(msg, flush=True)
     except UnicodeEncodeError:
         print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+    except BrokenPipeError:
+        os._exit(1)           # the window that was listening is gone
 
 
 def short(path):
     """Paths in messages with the home folder shown as ~ (keeps user names out of reports). Line breaks, tabs
     and other control characters in a name are shown as \\n, \\t ... so every message stays on one line."""
-    home = os.path.expanduser("~")
+    mine = home()
     p = os.path.abspath(path)
-    if home and home != "/" and p.startswith(home + os.sep):
-        p = "~" + p[len(home):]
+    if mine and mine != "/" and p.startswith(mine + os.sep):
+        p = "~" + p[len(mine):]
     else:
         p = re.sub(r"^(/Users/|/home/|[A-Za-z]:\\Users\\)[^/\\]+", r"\1~", p)
     p = re.sub(r"[\x00-\x1f\x7f]", lambda m: {"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(m.group(), "\\x%02x" % ord(m.group())), p)
@@ -327,7 +347,7 @@ HANDLERS = {  # kind -> (module, check function, repair function)
     "docx": ("bf_zip", "check", "repair"), "xlsx": ("bf_zip", "check", "repair"), "pptx": ("bf_zip", "check", "repair"),
     "odf": ("bf_zip", "check", "repair"), "epub": ("bf_zip", "check", "repair"), "zip": ("bf_zip", "check", "repair"),
     "pdf": ("bf_pdf", "check", "repair"), "jpeg": ("bf_image", "check_jpeg", "repair_jpeg"),
-    "png": ("bf_image", "check_png", "repair_png"), "mp4": ("bf_video", "check", "repair"),
+    "png": ("bf_image", "check_png", "repair_png"), "mp4": ("bf_video", "check_file", "repair"),
     "mp3": ("bf_audio", "check_mp3", "repair_mp3"), "wav": ("bf_audio", "check_wav", "repair_wav"),
     "7z": ("bf_archive", "check", "repair"), "rar": ("bf_archive", "check", "repair"),
     "sqlite": ("bf_sqlite", "check", "repair"), "text": ("bf_text", "check", "repair"),
@@ -345,13 +365,14 @@ def repairer(kind):
 
 
 class _TimeUp(NeedsTool):
-    pass
+    def __init__(self, *a):
+        NeedsTool.__init__(self, *(a or ("it took too long, so it was left alone",)))
 
 
 class _Limit(object):
-    """Mac and Linux: stop working on a file that takes far longer than its size explains (a trap or odd damage)."""
+    """Stop working on a file that takes far longer than its size explains (a trap or odd damage)."""
     def __init__(self, seconds):
-        self.s = seconds; self.on = False
+        self.s = seconds; self.on = False; self.timer = None
 
     def __enter__(self):
         try:
@@ -359,15 +380,21 @@ class _Limit(object):
             def up(signum, frame):
                 raise _TimeUp("it took too long, so it was left alone")
             self.old = signal.signal(signal.SIGALRM, up); signal.setitimer(signal.ITIMER_REAL, self.s, 20); self.on = True
-        except (ImportError, AttributeError, ValueError):
-            pass
+        except (ImportError, AttributeError, ValueError):      # Windows has no alarm: a second thread watches the clock
+            import ctypes, threading
+            me = threading.get_ident(); raise_ = lambda what: ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(me), what)
+            self.clear = lambda: raise_(None)
+            self.timer = threading.Timer(self.s, lambda: raise_(ctypes.py_object(_TimeUp))); self.timer.daemon = True; self.timer.start()
 
     def __exit__(self, *a):
+        if self.timer:
+            self.timer.cancel(); self.clear()
         if self.on:
             import signal
             signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, self.old)
 
 
+ZIPS = ("docx", "xlsx", "pptx", "odf", "epub", "zip")
 SCAN_SKIP_KINDS = ("text", "sqlite")      # the automatic scan leaves these to a person: odd encodings are often on purpose
 SCAN_MAX_BYTES = 2 << 30                   # and doesn't read through huge files (videos are checked by structure only)
 
@@ -378,8 +405,8 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
     name = short(path)
     try:
         if cloud_only(path):
-            run.counts["skipped"] += 1
-            o = Outcome("skipped", "Not checked: it is only in the cloud (checking it would download it).")
+            run.counts["skipped"] += 1; run.cloud += 1
+            o = Outcome("skipped", "Not checked: it is only in the cloud. Open it once so it downloads, then check again.")
             if not quiet_fine:
                 report(run, path, "unknown", o)
             return o
@@ -390,7 +417,7 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
                     run.counts["skipped"] += 1
                     return Outcome("skipped", "")
         kind, note = detect(path)
-        if auto and (kind in SCAN_SKIP_KINDS or (kind != "mp4" and os.path.getsize(path) > SCAN_MAX_BYTES)):
+        if auto and (kind in SCAN_SKIP_KINDS and note != "only text" or (kind != "mp4" and os.path.getsize(path) > SCAN_MAX_BYTES)):
             run.counts["skipped"] += 1
             return Outcome("skipped", "")
     except Exception as e:
@@ -398,55 +425,69 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
         o = Outcome("failed", "Could not read it: " + plain_error(e) + ".")
         report(run, path, "unknown", o)
         return o
-    if kind == "empty" and auto and EXT_HINT.get(os.path.splitext(path)[1].lower(), "text") == "text":
+    if kind == "empty" and quiet_fine and EXT_HINT.get(os.path.splitext(path)[1].lower(), "text") == "text":
         run.counts["skipped"] += 1          # programs leave empty marker files everywhere on purpose
         return Outcome("skipped", "")
     if kind in ("empty", "zeros"):
-        what = "is 0 bytes long" if kind == "empty" else "contains only zeros"
-        o = Outcome("hopeless", "This file %s: the name survived but the contents are gone, so there is nothing "
-                                "left to repair. %s" % (what, DEEP))
+        o = Outcome("hopeless", "It is %s: the name survived but the contents are gone, so there is nothing left to "
+                                "repair." % ("empty (0 bytes)" if kind == "empty" else "full of zeros"))
         report(run, path, kind, o)
         return o
     if kind == "unknown":
         run.counts["skipped"] += 1
-        o = Outcome("skipped", "Not a type of file this tool can check.")
+        o = Outcome("skipped", "This tool can't check this kind of file.")
         if not quiet_fine:
             report(run, path, kind, o)
         return o
+    if note == "only text":
+        with open(path, "rb") as f:
+            web = re.search(rb"<!doctype html|<html", f.read(1024), re.I)
+        o = Outcome("damaged" if check_only else "failed", "%sit isn't a %s inside but %s. Copy or download it again." % (
+            "Damaged: " if check_only else "Could not repair it: ", KIND_NAMES[EXT_HINT[os.path.splitext(path)[1].lower()]],
+            "a web page, which is what a failed download leaves" if web else "only text"))
+        report(run, path, kind, o)
+        return o
     try:
+        remark = ""
+        if size > 1 << 30 and kind != "mp4" and not run.as_json:
+            say("Checking %s, which is big, so this takes a while..." % name)
         try:
             with _Limit(120 + size / 5e6):
-                problems = [] if note else (checker(kind)(path) or [])
-        except NeedsTool as e:
+                problems = checker(kind)(path) or [] if not note or (note == "damaged start" and kind in ZIPS) else ["?"]
+        except Fine as e:
+            problems = []; remark = " " + str(e)
+        except Plain as e:            # it can't be looked at here: that says nothing about the file
             run.counts["skipped"] += 1
             o = Outcome("skipped", "Not checked: %s." % e)
             if not quiet_fine:
                 report(run, path, kind, o)
             return o
-        if note:
+        if note and problems:         # (a zip with something in front of it still opens)
             problems = ["the start of the file is damaged" if note == "damaged start" else note]
         if not problems and not force:
-            o = Outcome("fine", "Looks fine: nothing to repair.")
+            hint = EXT_HINT.get(os.path.splitext(path)[1].lower())
+            if hint and hint != kind and not (hint in ZIPS and kind in ZIPS):
+                remark = " But it is really a %s, so its name should end in %s." % (KIND_NAMES[kind], DEFAULT_EXT[kind])
+            o = Outcome("fine", "No damage found." + remark)
             if not quiet_fine:
                 report(run, path, kind, o)
             else:
                 run.counts["fine"] += 1
             return o
+        earlier = None if force else run.earlier_copy(path)
+        if earlier:
+            # running twice must not pile up copies (on a read-only disk they would fill the stick)
+            run.counts["skipped"] += 1; run.again += 1
+            o = Outcome("skipped", "Already repaired by an earlier run: %s." % short(earlier))
+            if not quiet_fine:
+                report(run, path, kind, o)
+            return o
         if check_only:
             o = Outcome("damaged", "Damaged: " + "; ".join(problems) + ".")
             report(run, path, kind, o)
             return o
-        earlier = None if force else run.earlier_copy(path)
-        if earlier:
-            # running twice must not pile up copies (on a read-only disk they would fill the stick)
-            run.counts["skipped"] += 1
-            o = Outcome("skipped", "Already repaired by an earlier run: %s (run with --force to repair it again)."
-                        % short(earlier))
-            if not quiet_fine:
-                report(run, path, kind, o)
-            return o
-        if not quiet_fine:
-            say("Repairing %s (%s): %s..." % (name, KIND_NAMES.get(kind, kind), "; ".join(problems) or "checking"))
+        if not run.as_json and (not quiet_fine or size > 20 << 20):
+            say("Working on %s: %s..." % (name, "; ".join(problems) or "checking"))
         fn = repairer(kind)
         before = len(run.planned)
         try:
@@ -457,7 +498,10 @@ def fix_one(run, path, check_only=False, force=False, quiet_fine=False, auto=Fal
             _tidy_own(run.planned[before:])
     except Exception as e:
         debug_trace()
-        o = Outcome("failed", "Could not repair it: " + plain_error(e) + ". The original was not changed.")
+        o = Outcome("failed", "Could not repair it: " + plain_error(e) + ".")
+    for p in o.outputs:
+        if os.path.exists(p):
+            give_back(p, path)
     run.log_created(path, [p for p in o.outputs if os.path.exists(p)])
     report(run, path, kind, o)
     return o
@@ -470,14 +514,14 @@ def _prove(kind, o):
     try:
         with _Limit(600):
             left = checker(kind)(o.outputs[0])
-    except NeedsTool:
+    except (NeedsTool, Fine):
         return
     except Exception:
         left = ["it could not be read back"]
     if left:
         o.status = "partial"
         o.message += " The new copy still isn't perfect, so check that it opens."
-        o.notes.append("checking the new copy: " + "; ".join(left))
+        o.notes.append("still wrong with it: " + "; ".join(left))
 
 
 def _tidy_own(paths):
@@ -495,7 +539,7 @@ def _tidy_own(paths):
 def _extra(kind, run, note):
     if kind in ("mp4", "jpeg", "wav"):
         return {"ref": run.ref, "note": note}
-    if kind in ("docx", "xlsx", "pptx", "odf", "epub", "zip"):
+    if kind in ZIPS:
         return {"kind_hint": kind}
     if kind in ("png", "pdf", "sqlite", "mp3"):
         return {"note": note}
@@ -512,21 +556,24 @@ def report(run, path, kind, o):
                                    "outputs": [short(p) for p in o.outputs]})
         say(json.dumps(d))
         return
-    label = {"repaired": "REPAIRED", "partial": "PARTLY REPAIRED", "failed": "NOT REPAIRED", "hopeless": "CAN'T BE REPAIRED",
-             "fine": "OK", "skipped": "SKIPPED", "damaged": "DAMAGED"}.get(st, st.upper())
-    if run.brief and st in ("damaged", "failed", "hopeless"):
+    if run.brief:
         run.shown[st] = run.shown.get(st, 0) + 1
-        if run.shown[st] > 10:
+        if run.shown[st] > (30 if o.outputs else 10):
             return
-    say("%s: %s" % (label, short(path)))
-    say("  " + o.message)
+    if MARKERS and st not in ("fine", "skipped"):
+        say("BROKENFILES: %s %s %s %s" % (st, kind, pct(o.saved) if o.saved is not None else "-", short(path)))
+    m = o.message; name = short(path)
+    if st == "damaged": text = "%s is damaged: %s" % (name, m[len("Damaged: "):])
+    elif st == "failed": text = "%s could not be repaired: %s" % (name, m.replace("Could not repair it: ", "").replace("Could not read it: ", ""))
+    else: text = "%s: %s" % (name, m)
+    if o.outputs:
+        near = os.path.dirname(os.path.abspath(path))
+        made = ["\"%s\"" % (os.path.basename(short(p)) if os.path.dirname(p) == near else short(p)) for p in o.outputs]
+        text += " Saved as " + " and ".join(made[:2]) + (" and %d more" % (len(made) - 2) if len(made) > 2 else "") + "."
+    word = {"repaired": "FIXED ", "fine": "", "skipped": ""}.get(st, "WARNING ")
+    say((time.strftime("%H:%M:%S ") if word else "") + word + text)
     for n in o.notes:
         say("  - " + n)
-    for p in o.outputs:
-        say("  saved as: " + short(p))
-    # one machine-readable line per file for the app (no personal data beyond the file's own path)
-    if st not in ("fine", "skipped"):
-        say("BROKENFILES: %s %s %s %s" % (st, kind, pct(o.saved) if o.saved is not None else "-", short(path)))
 
 
 # ---------------------------------------------------------------- folders and the automatic scan
@@ -535,15 +582,26 @@ SKIP_DIRS = {".git", "node_modules", "Library", "AppData", ".Trash", "$RECYCLE.B
              ".cache", "__pycache__", "Quarantine", ".svn", "Applications", "Program Files", "Windows"}
 
 
-def walk(folder, deadline=None, limit=None):
-    n = 0
-    for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not REPAIRED.search(d)]
+def _signpost(p):
+    """Windows' old folder names ("Application Data", "My Documents") only point at other folders, often in a circle."""
+    try:
+        return getattr(os.lstat(p), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    except OSError:
+        return True
+
+
+def walk(folder, deadline=None, run=None):
+    def refused(e):          # os.walk steps over these without a word (on a Mac: Documents, Desktop... until allowed)
+        if run and isinstance(e, PermissionError) and e.filename not in run.blocked:
+            run.blocked.append(e.filename)
+    for root, dirs, files in os.walk(folder, onerror=refused):
+        here = set(files); here.update(dirs)
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".") and not REPAIRED.search(d) and not _signpost(os.path.join(root, d))]
         for f in sorted(files):
             if deadline and time.time() > deadline:
                 return
-            if f.startswith(".") or REPAIRED.search(os.path.splitext(f)[0]) or f.endswith(".part"):
-                continue
+            if f.startswith(".") or REPAIRED.search(os.path.splitext(f)[0]) or f.endswith(".part") or f.upper().startswith("NTUSER."):
+                continue          # (NTUSER.DAT: the person's Windows settings, always in use)
             p = os.path.join(root, f)
             try:
                 st = os.lstat(p)
@@ -551,19 +609,17 @@ def walk(folder, deadline=None, limit=None):
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            stem = os.path.splitext(p)[0]
+            stem, ext = os.path.splitext(f)
             # already repaired before: don't do it again
-            if any(os.path.exists(stem + " (repaired)" + e) for e in ("", os.path.splitext(p)[1], ".txt")):
+            if any(stem + " (repaired)" + e in here for e in ("", ext, ".txt")):
+                if run:
+                    run.again += 1; run.counts["checked"] += 1; run.counts["skipped"] += 1
                 continue
             yield p
-            n += 1
-            if limit and n >= limit:
-                return
 
 
 def default_places():
-    home = os.path.expanduser("~")
-    homes = [home]
+    homes = [home()]
     # run as root/administrator from the stick: look in every user's folders
     for base in ("/Users", "/home", os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "Users")):
         if os.path.isdir(base):
@@ -591,22 +647,30 @@ def _cache_key(p):
         st = os.stat(p)
     except OSError:
         return None
-    return hashlib.sha256(("%s|%d|%d" % (os.path.abspath(p), st.st_size, int(st.st_mtime))).encode("utf-8", "replace")).hexdigest()[:24]
+    return hashlib.sha256(("%s|%d|%d" % (VERSION + os.path.abspath(p), st.st_size, int(st.st_mtime))).encode("utf-8", "replace")).hexdigest()[:24]
 
 
 def scan(run, places, seconds, check_only=False):
     deadline = time.time() + seconds; run.brief = not run.as_json
-    say("Looking for damaged files in %d place%s (up to %d s)..." % (len(places), "" if len(places) == 1 else "s", seconds))
+    if not run.as_json:
+        say("Looking for damaged documents, photos, videos and music, for up to %s..." % (
+            "%d minutes" % round(seconds / 60.0) if seconds >= 90 else "%d seconds" % seconds))
     cache_path = os.path.join(STICK, "Reports", "brokenfiles-seen.json")
     try:
         with open(cache_path, encoding="utf-8") as f:
             seen = json.load(f)
-        if not isinstance(seen, dict):
+        # a failing disk spoils files without changing their date, so "it was fine" is only believed for two weeks
+        if check_only or not isinstance(seen, dict) or not 0 <= time.time() - seen.get("since", 0) < 14 * 86400:
             seen = {}
     except (OSError, ValueError):
         seen = {}
-    for place in places:
-        for p in walk(place, deadline):
+    seen.setdefault("since", int(time.time()))
+    for i, place in enumerate(places, 1):
+        if time.time() > deadline:
+            break
+        if not run.as_json:
+            say("[%d/%d] Looking in %s" % (i, len(places), short(place)))
+        for p in walk(place, deadline, run):
             k = _cache_key(p)
             if k and k in seen:
                 run.counts["checked"] += 1
@@ -614,19 +678,20 @@ def scan(run, places, seconds, check_only=False):
                 if c in run.counts: run.counts[c] += 1
                 continue
             o = fix_one(run, p, check_only=check_only, quiet_fine=True, auto=True)
-            if k and o.status in ("fine", "skipped", "failed", "hopeless") and not check_only:
+            if k and o.status in ("fine", "hopeless"):      # (the rest may go better next time)
                 seen[k] = o.status
+    run.timeup = time.time() > deadline
+    if check_only:
+        return
     try:
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         if len(seen) > 500000:
-            seen = dict(list(seen.items())[-250000:])
+            seen = dict(list(seen.items())[-250000:], since=seen["since"])
         with open(cache_path + ".part", "w", encoding="utf-8") as f:
             json.dump(seen, f)
         os.replace(cache_path + ".part", cache_path)
     except OSError:
         pass
-    if time.time() > deadline:
-        say("Stopped looking after %d seconds; run it on a single folder to check everything there." % seconds)
 
 
 # ---------------------------------------------------------------- undo / restore
@@ -652,7 +717,13 @@ def undo(which):
         return 0
     if not rows:
         say("Nothing to undo."); return 0
-    runs = sorted(set(str(r.get("run")) for r in rows))
+    # the last run that left something behind (a run in which every repair failed has nothing to take away)
+    there = lambda p: any(os.path.lexists(x) for x in (p, p + ".part", p + ".qpdf"))
+    elsewhere = lambda p: not os.path.isdir(os.path.dirname(p))          # made on another computer with this stick
+    runs = sorted(set(str(r.get("run")) for r in rows if there(r["created"]))) or \
+        sorted(set(str(r.get("run")) for r in rows if not elsewhere(r["created"])))
+    if not runs:
+        say("Nothing to undo on this computer: the repaired copies were made on another one."); return 0
     pick = rows if which == "all" else [r for r in rows if str(r.get("run")) == runs[-1]]
     q = os.path.join(STICK, "Quarantine", "brokenfiles-undo-" + time.strftime("%Y%m%d-%H%M%S"))
     n = 0
@@ -670,7 +741,7 @@ def undo(which):
     for p in paths:
         # the file itself, and what an interrupted run may have left half-written next to it
         found = [x for x in (p, p + ".part", p + ".qpdf") if os.path.lexists(x)]
-        if not found and p in confirmed:
+        if not found and p in confirmed and not elsewhere(p):
             missing += 1
         for x in found:
             try:
@@ -679,18 +750,23 @@ def undo(which):
             except (OSError, ValueError) as e:
                 failed.append(x)
                 say("Could not move %s: %s." % (short(x), plain_error(e)))
-    keep = [r for r in rows if r not in pick or r["created"] in failed]
+    # names that were planned but never came to anything are dropped, so an empty list means nothing is left to undo
+    keep = [r for r in rows if r["created"] in failed or (r not in pick and there(r["created"])) or elsewhere(r["created"])]
     try:
-        with open(UNDO_LOG + ".new", "w", encoding="ascii") as f:
-            for r in keep:
-                f.write(json.dumps(r) + "\n")
-        os.replace(UNDO_LOG + ".new", UNDO_LOG)
+        if not keep:
+            os.remove(UNDO_LOG)
+        else:
+            with open(UNDO_LOG + ".new", "w", encoding="ascii") as f:
+                for r in keep:
+                    f.write(json.dumps(r) + "\n")
+            os.replace(UNDO_LOG + ".new", UNDO_LOG)
     except OSError:
         say("Note: the undo list could not be updated (is the stick full?); running --undo again is harmless.")
     if moved:
-        say("Undone: moved %d repaired cop%s to %s (nothing was deleted; the originals were never changed)."
-            % (moved, "y" if moved == 1 else "ies", short(q)))
-        say("To put them back: python3 \"%s\" --restore \"%s\"" % (os.path.join(HERE, "fixfile.py"), q))
+        say("Undone: moved %d repaired cop%s to the stick, in Quarantine/%s. Nothing was deleted, and your originals were "
+            "never changed." % (moved, "y" if moved == 1 else "ies", os.path.basename(q)))
+        if sys.stdout.isatty():
+            say("To put them back: python3 \"%s\" --restore \"%s\"" % (os.path.join(HERE, "fixfile.py"), q))
     if missing:
         say("%d repaired cop%s had already been moved or removed by someone." % (missing, "y" if missing == 1 else "ies"))
     if not moved and not missing and not failed:
@@ -750,27 +826,50 @@ def restore(folder):
 
 # ---------------------------------------------------------------- command line
 
-def summary(run):
+def files(n):
+    return "%s file%s" % (format(n, ","), "" if n == 1 else "s")
+
+
+def summary(run, check_only=False, stopped=False):
+    """Everything is one last line: what was found and the best next step."""
+    if run.as_json:
+        return
     c = run.counts
-    for st, label in (("damaged", "damaged"), ("failed", "not repaired"), ("hopeless", "empty")):
-        if run.shown.get(st, 0) > 10:
-            say("... and %d more %s (check a smaller folder to see them all)" % (run.shown[st] - 10, label))
-    say("")
-    parts = ["checked %d" % c["checked"]]
-    for k, label in (("damaged", "damaged (nothing changed: check only)"), ("repaired", "repaired completely"),
-                     ("partial", "partly repaired"), ("failed", "could not be repaired"),
-                     ("hopeless", "empty (nothing left to repair)"), ("fine", "fine")):
-        if c[k]:
-            parts.append("%d %s" % (c[k], label))
-    say("Summary: " + ", ".join(parts) + ".")
-    if c["repaired"] or c["partial"]:
-        if run.on_stick:
-            say("Repaired copies sit next to the originals as \"... (repaired)\"; where the original's folder was "
-                "read-only they are on the stick in %s. The originals were not changed." % short(os.path.join(STICK, "Recovered", "Repaired")))
-        else:
-            say("Repaired copies sit next to the originals as \"... (repaired)\". The originals were not changed.")
-        say("To take the repaired copies away again: python3 \"%s\" --undo" % os.path.join(HERE, "fixfile.py"))
-    say(_marker(c))
+    for st, label in (("damaged", "damaged"), ("failed", "that could not be repaired"), ("hopeless", "empty"),
+                      ("repaired", "repaired"), ("partial", "partly repaired")):
+        most = 30 if st in ("repaired", "partial") else 10
+        if run.shown.get(st, 0) > most:
+            say("... and %s more %s" % (format(run.shown[st] - most, ","), label))
+    if run.blocked:
+        say("%sWARNING this computer didn't let Unbrick look inside %s%s, so what is in there was not checked.%s" % (
+            time.strftime("%H:%M:%S "), ", ".join(short(p) for p in run.blocked[:3]),
+            " and %d more folders" % (len(run.blocked) - 3) if len(run.blocked) > 3 else "",
+            " Allow it in System Settings > Privacy & Security > Files and Folders." if sys.platform == "darwin" else ""))
+    if MARKERS:
+        say(_marker(c))
+    looked = c["checked"] - c["skipped"]; bits = []
+    others = c["skipped"] - run.cloud - run.again
+    if stopped: bits.append("Stopped early.")
+    elif run.timeup: bits.append("Time ran out before everything was checked%s." % ("" if check_only else "; run it again to carry on from here"))
+    if c["damaged"]:
+        bits.append("%s checked, %s damaged. Press Fix to save repaired copies; your originals stay as they are." % (
+            files(looked), format(c["damaged"], ",")))
+    elif c["repaired"] or c["partial"]:
+        made = " and ".join(x for x in (c["repaired"] and "%d full" % c["repaired"], c["partial"] and "%d partial" % c["partial"]) if x)
+        bits.append("Saved %s cop%s with \"(repaired)\" in the name%s; your originals are untouched. Undo takes the copies away again." % (
+            made, "y" if c["repaired"] + c["partial"] == 1 else "ies",
+            ", some of them on the stick in Recovered/Repaired" if run.on_stick else ""))
+    elif not c["failed"] and not c["hopeless"]:
+        bits.append("%s checked, no damage found." % files(looked) if looked else "Nothing here that this tool can check.")
+    lost = c["failed"] + c["hopeless"]
+    if lost:
+        what = "%s could not be repaired%s" % (files(lost), " (%d of them empty)" % c["hopeless"] if c["hopeless"] and c["failed"] else
+                                           " because %s empty" % ("it is" if lost == 1 else "they are") if c["hopeless"] else "")
+        bits.append("%s. %s" % (what, DEEP))
+    if run.again: bits.append("%s already repaired by an earlier run: look for \"(repaired)\" in the name." % files(run.again))
+    if run.cloud: bits.append("%s only in the cloud, so not checked." % files(run.cloud))
+    if others and looked: bits.append("%s of other kinds were left alone." % format(others, ","))
+    say(" ".join(bits))
 
 
 def _marker(c):
@@ -824,34 +923,47 @@ def main(argv):
         except OSError as e:
             say("Can't use that output folder: %s." % plain_error(e)); return 2
     run = Run(opts["out"], opts["json"], opts["ref"])
-    if opts["scan"]:
-        places = targets or default_places()
-        if not places:
-            say("No document, picture or video folders found to look in."); return 0
-        scan(run, places, opts["seconds"], opts["check"])
-        summary(run)
-        return 0
-    if not targets:
-        say(__doc__.strip()); return 2
-    for t in targets:
-        if os.path.isdir(t):
-            home = os.path.realpath(t) == os.path.realpath(os.path.expanduser("~"))   # everything: like the automatic scan
-            run.brief = not run.as_json
-            files = list(walk(t))
-            say("Checking %d file%s in %s..." % (len(files), "" if len(files) == 1 else "s", short(t)))
-            for p in files:
-                fix_one(run, p, opts["check"], opts["force"], quiet_fine=run.brief, auto=home)
-        elif os.path.isfile(t):
-            fix_one(run, t, opts["check"], opts["force"])
-        elif os.path.exists(t):
-            say("%s is not a normal file (a device or special file); nothing done." % short(t))
-        else:
-            say("Can't find %s." % short(t))
+    try:
+        if opts["scan"]:
+            places = targets or default_places()
+            if not places:
+                say("No document, picture or video folders found to look in."); return 0
+            scan(run, places, opts["seconds"], opts["check"])
+            summary(run, opts["check"])
+            return 0
+        if not targets:
+            say(__doc__.strip()); return 2
+        for t in targets:
+            if os.path.isdir(t):
+                folder(run, t, opts)
+            elif os.path.isfile(t):
+                fix_one(run, t, opts["check"], opts["force"])
+            elif os.path.exists(t):
+                say("%s is not a normal file (a device or special file); nothing done." % short(t))
+            else:
+                say("Can't find %s." % short(t))
+    except KeyboardInterrupt:
+        if run.counts["checked"]:
+            summary(run, opts["check"], stopped=True); return 130
+        raise
     if len(targets) > 1 or any(os.path.isdir(t) for t in targets):
-        summary(run)
-    else:
+        summary(run, opts["check"])
+    elif MARKERS:
         say(_marker(run.counts))
     return 1 if run.counts["failed"] else 0
+
+
+def folder(run, t, opts):
+    everything = os.path.realpath(t) == os.path.realpath(home())      # like the automatic scan
+    run.brief = not run.as_json; last = time.time()
+    if run.brief:
+        say("Looking through %s..." % short(t))
+    todo = list(walk(t, run=run)); step = 0
+    for i, p in enumerate(todo):
+        if run.brief and i * 20 // len(todo) > step and time.time() - last > 4:
+            step = i * 20 // len(todo); last = time.time(); bad = sum(run.counts[k] for k in ("damaged", "repaired", "partial", "failed"))
+            say("[%d/20] %s of %s checked, %s damaged so far" % (step, format(i, ","), files(len(todo)), format(bad, ",")))
+        fix_one(run, p, opts["check"], opts["force"], quiet_fine=run.brief, auto=everything)
 
 
 def _stop_on_signal(signum, frame):

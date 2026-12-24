@@ -576,9 +576,19 @@ def cmd_restore():
         say("The guard is still running. Stop it first (Ctrl+C in its window); it puts USB back to normal itself.", "error"); sys.exit(1)
     undo_strict()
 
+def verdict_line(shown, bad, unknown):
+    """The last line of the list: what was found and what to do."""
+    if bad: say("WARNING: %s behaves like a fake keyboard. Unplug it now unless you built or bought it as one." % " and ".join("'%s'" % b for b in bad), "warning")
+    elif unknown: say("Nothing here is a known trick. Unbrick doesn't know who made %s: fine if that is your keyboard, but unplug it if it looks like a memory stick."
+                      % " and ".join("'%s'" % u for u in unknown), "result")
+    elif shown: say("OK Nothing plugged in looks like a fake keyboard.", "result")
+
+def flag_text(why):
+    return "" if not why else " - from a maker Unbrick doesn't know" if why == UNKNOWN_MAKER else " - SUSPICIOUS: it " + why
+
 def cmd_list_linux():
     devs = usb_devices()
-    shown = 0
+    shown, bad, unknown = 0, [], []
     for d in devs.values():
         if not any(i["cls"] == CLASS_HID for i in d["intfs"]): continue
         kinds = []
@@ -587,7 +597,8 @@ def cmd_list_linux():
         if any(i["cls"] in NET_CLASSES for i in d["intfs"]): kinds.append("network")
         off = [i for i in d["intfs"] if i["cls"] == CLASS_HID and i["authorized"] == "0"]
         maker = KNOWN_VENDORS.get(d["vid"]) or MAKER_VENDORS.get(d["vid"]) or "unknown maker"
-        flag = " - SUSPICIOUS: " + judge(d)[0] if judge(d)[0] and not d["fixed"] else ""
+        why = judge(d)[0]; flag = flag_text(why)
+        if why: (unknown if why == UNKNOWN_MAKER else bad).append(d["product"])
         say("USB: '%s' (%04x:%04x, %s): %s%s%s" % (d["product"], d["vid"], d["pid"], maker, " + ".join(kinds) or "input device",
             ", switched off" if off else "", flag), "device", device=d["product"], usb="%04x:%04x" % (d["vid"], d["pid"]),
             kinds=kinds, off=bool(off))
@@ -601,6 +612,7 @@ def cmd_list_linux():
         say("Blocked #%d: '%s' %s (since %s). To switch it back on: %s allow %d" % (b["id"], b["device"], b["reason"], b["when"], SELF, b["id"]),
             "blocked-entry", id=b["id"], device=b["device"])
     if guard_running(): say("The guard is running.", "info")
+    verdict_line(shown, bad, unknown)
     if hasattr(os, "geteuid") and os.geteuid() != 0 and os.path.isdir(STATE) and not os.access(STATE, os.R_OK):
         say("Run with sudo to also see which devices the guard has blocked.", "info")
 
@@ -636,7 +648,7 @@ def mac_judge(d):
     if CLASS_STORAGE in d["classes"]: return "is a storage stick that also says it is a keyboard or other input device"
     if d["keyboard"] and d["classes"] & NET_CLASSES: return "is a network adapter that also says it is a keyboard"
     if d["keyboard"] and d["vid"] in MAKER_VENDORS: return "is a programmable board (%s) acting as a keyboard" % MAKER_VENDORS[d["vid"]]
-    if d["keyboard"] and d["vid"] not in KNOWN_VENDORS: return "is a keyboard from an unknown maker"
+    if d["keyboard"] and d["vid"] not in KNOWN_VENDORS: return UNKNOWN_MAKER
     return None
 
 MAC_ADVICE = ("Unplug it unless you know it. If a 'Keyboard Setup Assistant' window opened, close it "
@@ -646,15 +658,17 @@ def cmd_list_mac():
     devs = mac_usb()
     if devs is None:
         say("Couldn't read the list of USB devices on this Mac. Restart the Mac and try again.", "error"); sys.exit(1)
-    shown = 0
+    shown, bad, unknown = 0, [], []
     for d in devs.values():
         if CLASS_HID not in d["classes"]: continue
         why = mac_judge(d); maker = KNOWN_VENDORS.get(d["vid"]) or MAKER_VENDORS.get(d["vid"]) or "unknown maker"
         kinds = (["keyboard"] if d["keyboard"] else ["input device"]) + (["storage"] if CLASS_STORAGE in d["classes"] else [])
         say("USB: '%s' (%04x:%04x, %s): %s%s" % (d["product"], d["vid"], d["pid"], maker, " + ".join(kinds),
-            (" - SUSPICIOUS: it " + why) if why else ""), "device", device=d["product"], usb="%04x:%04x" % (d["vid"], d["pid"]), kinds=kinds)
+            flag_text(why)), "device", device=d["product"], usb="%04x:%04x" % (d["vid"], d["pid"]), kinds=kinds)
         shown += 1
+        if why: (unknown if why == UNKNOWN_MAKER else bad).append(d["product"])
     if not shown: say("No USB keyboards or other input devices are plugged in.", "info")
+    verdict_line(shown, bad, unknown)
 
 def cmd_watch_mac(seconds):
     base = mac_usb()

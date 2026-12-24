@@ -1,6 +1,6 @@
 # No Wi-Fi or internet on Windows
 
-keywords: no wifi wi-fi internet not working no internet connection can't connect wireless network missing dns limited connectivity ethernet slow internet keeps dropping disconnecting phone hotspot
+keywords: no wifi wi-fi internet not working no internet connection can't connect wireless network missing dns limited connectivity websites pages won't load buffering ethernet slow internet keeps dropping disconnecting phone hotspot
 os: Windows
 tool: network, netdrivers
 
@@ -26,4 +26,3 @@ tool: network, netdrivers
 
 ## When to stop and get a pro
 - The adapter is missing from Device Manager even after a driver install: hardware fault.
-- Always back up important files before bigger fixes.

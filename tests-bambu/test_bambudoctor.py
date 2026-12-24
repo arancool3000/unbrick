@@ -167,7 +167,9 @@ check(B.wiki_url("0300_0100_0001_0007", "a1mini").startswith("https://wiki.bambu
 # --- card + firmware (computer side)
 card = tempfile.mkdtemp(); os.makedirs(os.path.join(card, "timelapse")); open(os.path.join(card, "timelapse", "v.mp4"), "wb").write(b"x" * 10000)
 check(B.looks_like_bambu_card(card), "printer card recognised by its timelapse folder")
-check(B.check_card(card) == 0, "card check runs")
+real_fs, B.fs_type = B.fs_type, lambda p: "exfat"       # this computer's temp folder isn't a memory card
+check(B.check_card(card) == 0, "a good exFAT card passes")
+B.fs_type = lambda p: "ntfs"; check(B.check_card(card) == 1, "a card the printer can't read is reported"); B.fs_type = real_fs
 dl = tempfile.mkdtemp(); fw = os.path.join(dl, "X1C_offline_firmware_01.08.02.00.zip")
 with zipfile.ZipFile(fw, "w") as z: z.writestr("x1c-v01.08.02.00.bin", b"FIRMWARE"); z.writestr("../evil.bin", b"no")
 B.lay_out_firmware(fw, card)

@@ -1,68 +1,70 @@
 #!/usr/bin/env python3
-"""Unbrick display doctor: blurry or tiny picture, external monitor not detected, odd colours. Mac and Windows.
+"""Unbrick display doctor: blurry or tiny picture, external monitor not detected, odd colours. Mac, Windows (Linux: basic).
   1 screens     every screen the computer sees, its resolution and whether it runs at its native resolution
   2 external    is an external monitor detected; steps when it is not
-  3 colour      Night Shift / Night light, colour filters, inverted colours
+  3 colour      colour filters, inverted colours, and where Night Shift / Night light is
 Read-only: display settings are personal, so this tool only explains and gives exact steps.
 """
 import re
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 from doctorkit import *
-
-UNCHECKED = []
-def unchecked(s): UNCHECKED.append(s); say(f"  Couldn't check: {s}")   # never counts as "all good"
-def finish():
-    if UNCHECKED and not PROBLEMS: say(""); say("Summary: some checks couldn't run, so this isn't an all-clear.")
-    else: summary()
 
 def mac():
     say("[1/3] Screens")
-    how("we read System Information's Graphics/Displays page (system_profiler SPDisplaysDataType).")
-    sp = run(["system_profiler", "SPDisplaysDataType"], 40)
-    if not sp.strip(): unchecked("macOS didn't list its screens")
-    parts = re.split(r"(?m)^ {8}(\S.*):$", sp)[1:]; screens = list(zip(parts[::2], parts[1::2]))
-    for n, blk in screens:   # each screen's own lines only
-        res = re.search(r"Resolution:\s*(.*)", blk); ui = re.search(r"UI Looks like:\s*(.*)", blk)
-        say(f"  {n}: {res.group(1).strip() if res else '?'}" + (f", looks like {ui.group(1).strip()}" if ui else ""))
-        if res and ui and "Retina" not in res.group(1):
-            r = re.findall(r"\d+", res.group(1)); u = re.findall(r"\d+", ui.group(1))
-            if r and u and int(u[0]) and int(r[0]) % int(u[0]):   # exactly 2 pixels per point is sharp
-                problem(f"{n} is not at its sharpest setting (scaled)", "System Settings > Displays: choose the resolution marked Default for a sharp picture.")
-    say("[2/3] External monitor")
-    ext = [n for n, b in screens if not re.search(r"built-in|color lcd|^imac", n, re.I) and not re.search(r"Display Type: Built-?in|Connection Type: Internal", b, re.I)]
-    if ext: ok(f"external screen(s) detected: {', '.join(ext)}")
-    elif sp.strip():
-        say("  No external screen detected. If one is plugged in: check the monitor's input (HDMI1/2/DP), try another cable")
-        say("  or adapter, open System Settings > Displays and hold Option to show Detect Displays, and note many M1/M2")
-        say("  MacBook Air/Pro models only support ONE external screen.")
+    how("we ask macOS for its list of screens.")
+    page = mac_page("SPDisplaysDataType")
+    if page is None: unchecked("macOS didn't list its screens")
+    screens = [d for g in page or [] for d in g.get("spdisplays_ndrvs") or []]
+    nums = lambda s: [int(x) for x in re.findall(r"\d+", str(s or ""))[:2]]
+    for d in screens:
+        n = d.get("_name", "screen"); real = nums(d.get("_spdisplays_pixels")); ui = nums(d.get("_spdisplays_resolution"))
+        say(f"  {n}: " + (f"{real[0]} x {real[1]} dots" if len(real) == 2 else "size not given") + (f", shown as {ui[0]} x {ui[1]}" if len(ui) == 2 and ui != real else ""))
+        if len(real) == 2 and len(ui) == 2 and ui[0] and "retina" not in (str(d.get("spdisplays_pixelresolution")) + str(d.get("spdisplays_display_type"))).lower() and real[0] % ui[0]:   # exactly 2 dots per point is sharp
+            problem(f"{n} is not at its sharpest setting", "open System Settings > Displays and choose the size marked Default.")
+    say("[2/3] Second screen")
+    ext = [d.get("_name", "screen") for d in screens if d.get("spdisplays_connection_type") != "spdisplays_internal" and not re.search("built-?in", str(d.get("spdisplays_display_type")), re.I) and not re.search(r"built-in|color lcd|^imac", str(d.get("_name")), re.I)]
+    if ext: ok(f"found: {', '.join(ext)}")
+    elif page is not None:
+        say("  No second screen seen. If one is plugged in: pick the right input on the screen (HDMI 1, HDMI 2, DP), try another")
+        say("  cable or adapter, then open System Settings > Displays and hold Option to see Detect Displays.")
+        say("  Many MacBook Air and Pro models with a plain M1 or M2 chip can only use one extra screen.")
     say("[3/3] Colour")
-    ns = run(["defaults", "read", "com.apple.universalaccess", "invertColors"]).strip()
-    if ns == "1": problem("colours are inverted (Accessibility)", "System Settings > Accessibility > Display: turn off Invert colours (Cmd+Option+F5 opens shortcuts).")
-    gs = run(["defaults", "read", "com.apple.universalaccess", "grayscale"]).strip()
-    if gs == "1": problem("the screen is set to greyscale", "System Settings > Accessibility > Display > Colour Filters: turn off.")
-    say("  A yellow/orange tint in the evening is Night Shift: System Settings > Displays > Night Shift.")
-    if ns != "1" and gs != "1": say("  No inverted or grey colours found.")
+    d = run(["defaults", "read", "com.apple.universalaccess"]); on = lambda *k: re.search(rf'^\s*"?({"|".join(k)})"?\s*=\s*1;', d, re.M)
+    if not d.strip(): unchecked("macOS didn't say whether the colours are inverted or grey")
+    if on("whiteOnBlack", "invertColors", "classicInvertColor"): problem("the colours are inverted", "open System Settings > Accessibility > Display and switch off Invert colours.")
+    if on("grayscale"): problem("the screen is set to grey", "open System Settings > Accessibility > Display and switch off Colour filters.")
+    say("  A yellow or orange tint in the evening is Night Shift: System Settings > Displays > Night Shift.")
 
+FILTERS = {0: "grey", 1: "inverted colours", 2: "grey and inverted"}   # the others are for colour blindness
 def win():
     say("[1/3] Screens")
-    how("we ask Windows for the video adapters and connected monitors (Win32_VideoController, WmiMonitorID).")
+    how("we ask Windows for its graphics chips and screens.")
     cards = ps_json("Get-CimInstance Win32_VideoController | Select-Object Name,Status,CurrentHorizontalResolution,CurrentVerticalResolution")
     if not cards: unchecked("Windows didn't list its graphics")
     for v in cards:
-        res = f"{v.get('CurrentHorizontalResolution')}x{v.get('CurrentVerticalResolution')}" if v.get("CurrentHorizontalResolution") else "no screen on this one"; say(f"  {v.get('Name')}: {res} ({v.get('Status')})")
-        if "Basic Display" in str(v.get("Name")): problem("Windows is using the Microsoft Basic Display driver", "install the real graphics driver (Missing drivers tool or Windows Update); resolution and second screens will then work.")
+        say(f"  {v.get('Name')}: " + (f"{v.get('CurrentHorizontalResolution')} x {v.get('CurrentVerticalResolution')}" if v.get("CurrentHorizontalResolution") else "no screen on this one"))
+        if "Basic Display" in str(v.get("Name")): problem("Windows is using a stand-in for the real graphics driver", "install the real one with Missing drivers or Windows Update. Sharp pictures and second screens then work.")
+        elif v.get("Status") not in ("OK", None): problem(f"{v.get('Name')} isn't working properly", "install its driver again with Missing drivers or Windows Update.")
     mons = ps_json("Get-CimInstance -Namespace root\\wmi WmiMonitorBasicDisplayParams | Select-Object InstanceName,Active")
-    say("[2/3] Monitors connected: " + str(len(mons)))
-    if len(mons) < 2: say("  If a second screen is plugged in: press Win+P and pick Extend, Settings > System > Display > Detect, check the monitor input and cable.")
-    say("[3/3] Colour: a warm tint is Night light (Settings > System > Display); grey or odd colours: Settings > Accessibility > Colour filters (Win+Ctrl+C toggles).")
-    say("  Blurry text: Settings > System > Display: set Display resolution to the one marked (Recommended).")
+    say("[2/3] Second screen")
+    if mons: say(f"  {things(len(mons)).replace('thing', 'screen')} connected")
+    else: say("  Windows didn't say how many screens are connected.")
+    if len(mons) < 2: say("  If a second screen is plugged in: press Win+P and pick Extend, then check the screen's input and its cable.")
+    say("[3/3] Colour and sharpness")
+    f = (ps_json("Get-ItemProperty 'HKCU:\\Software\\Microsoft\\ColorFiltering' -ErrorAction SilentlyContinue | Select-Object Active,FilterType") or [{}])[0]
+    if f.get("Active") == 1: problem(f"a colour filter is on ({FILTERS.get(f.get('FilterType') or 0, 'for colour blindness')})", "if you didn't choose it, press Win+Ctrl+C, or switch it off in Settings > Accessibility > Colour filters.")
+    say("  A warm tint in the evening is Night light: Settings > System > Display.")
+    say("  Blurry text: Settings > System > Display, and pick the resolution marked Recommended.")
+
+def lin():
+    say("[1/1] Screens")
+    x = [l for l in run(["xrandr", "--query"]).splitlines() if " connected" in l]
+    for l in x[:10]:
+        m = re.match(r"(\S+) connected (?:primary )?(\d+)x(\d+)", l); say("  " + (f"{m.group(1)}: {m.group(2)} x {m.group(3)}" if m else f"{l.split()[0]}: plugged in but switched off"))
+    if not x: unchecked("the screens can't be listed here")
+    else: say("  Blurry or tiny: open Settings > Displays and pick the biggest resolution offered.")
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")   # a device name Windows can't print must not stop the tool
-    header("display doctor")
-    if OS == "Darwin": mac()
-    elif OS == "Windows": win()
-    else:
-        x = [l for l in run(["xrandr", "--query"]).splitlines() if " connected" in l]
-        for l in x[:10]: say("  " + l)
-        if not x: unchecked("the screens can't be listed here (xrandr didn't answer)")
-    finish()
+    say("Unbrick display doctor (check only, nothing is changed)")
+    {"Darwin": mac, "Windows": win}.get(OS, lin)(); finish()

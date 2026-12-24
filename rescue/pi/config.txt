@@ -1,0 +1,24 @@
+# Unbrick: lets a Raspberry Pi 4, 400, 5, 500 or 500+ start from this card or stick. PCs and Macs ignore this file.
+# Everything it names is in the folder unbrick/live-pi (os_prefix); only start4.elf and fixup4.dat (Pi 4 and 400) are here.
+
+[all]
+os_prefix=unbrick/live-pi/
+arm_64bit=1
+kernel=kernel8.img
+initramfs initramfs8 followkernel
+cmdline=cmdline.txt
+
+# the screen (HDMI), as Raspberry Pi OS sets it up
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+disable_fw_kms_setup=1
+disable_overscan=1
+
+# without this, a Pi 5 or 500 on a 3 amp charger refuses to start from a USB stick
+usb_max_current_enable=1
+
+[pi5]
+# the built-in SSD of a Pi 500+ (and an SSD board on a Pi 5) stays switched off unless this is here
+dtparam=pciex1
+
+[all]

@@ -1,6 +1,6 @@
 # Access denied or permission errors
 
-keywords: access denied permission denied can't open folder you need permission locked file read only
+keywords: access denied permission denied can't open folder you need permission locked file read only can't delete file in use
 os: Both
 tool: fileopen, explain
 
@@ -10,6 +10,7 @@ tool: fileopen, explain
 
 ## Quick checks
 - Are you signed in as the account that owns the files?
+- 'File in use', or it won't delete? Close the program using it, or restart and try again.
 
 ## Fixes (safest first)
 1. Only change permissions on your own files, never on the Windows, Program Files or System folders.
@@ -24,4 +25,3 @@ tool: fileopen, explain
 
 ## When to stop and get a pro
 - Files renamed with odd extensions and a ransom note: ransomware; disconnect and get help.
-- Always back up important files before bigger fixes.

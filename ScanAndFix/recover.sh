@@ -18,29 +18,42 @@ if [ -n "$SD" ] && [ -n "$DD" ] && printf '%s\n' "$SD" | grep -q -x -F "$DD"; th
 OUT="$STICK/Recovered/$(date +%F_%H%M)"; mkdir -p "$OUT" && cd "$OUT" || { echo "Can't write to the stick (full or read-only?), so nothing was recovered."; exit 1; }   # photorec keeps its log here
 OPTS="options,paranoid,fileopt,everything,disable"; for t in ${TYPES:-everything}; do OPTS="$OPTS,$t,enable"; done
 [ -z "$TYPES" ] && OPTS="options,paranoid,fileopt,everything,enable"
-echo "Recovering... this can take a long time on big drives."
+count() { find "$OUT" -type f ! -name photorec.log ! -name report.xml ! -name photorec.se2 2>/dev/null | wc -l | tr -d ' '; }
+echo "Reading the whole drive. This can take hours on a big one. You can leave it running."
+( while kill -0 $$ && sleep 60 </dev/null >/dev/null 2>&1; do echo "  still reading: $(count) files so far"; done ) 2>/dev/null & TICK=$!
+trap 'pkill -P $TICK 2>/dev/null; kill $TICK 2>/dev/null' EXIT
 $( [ "$(id -u)" = 0 ] || echo sudo ) photorec /log /d "$OUT/f" /cmd "$DEV" "$OPTS,search" >/dev/null 2>&1
-RC=$?; N=$(find "$OUT" -type f ! -name photorec.log ! -name report.xml ! -name photorec.se2 | wc -l | tr -d ' ')
+RC=$?; pkill -P $TICK 2>/dev/null; kill $TICK 2>/dev/null; wait $TICK 2>/dev/null; N=$(count)
+FREE=$(df -Pk "$OUT" | awk 'NR==2{print $4}')
 [ "$N" = 0 ] && { echo "No files were recovered$([ $RC != 0 ] && echo " (PhotoRec stopped with an error: is $DEV the right drive, and do you have administrator rights?)")."; exit 1; }
 echo "Recovered $N files into $OUT"
+[ "${FREE:-999999}" -lt 51200 ] && echo "WARNING the stick is full, so there is probably more to find. Move these files to another drive, then run this again."
 [ -z "$Q" ] && exit 0
+echo "Looking through them for: $Q"
 # fuzzy ranking: each query word scores by closeness (typos allowed) to words in the file's name and text
 python3 - "$OUT" "$Q" <<'PY'
 import os, sys, re, difflib
 root, q = sys.argv[1], sys.argv[2].lower()
 want = [w for w in re.split(r'[\W_]+', q) if len(w) > 1]
+PLAIN = re.compile(r'\.(jpe?g|png|gif|tiff?|heic|webp|cr2|nef|arw|dng|mp4|m4v|mov|avi|mkv|wmv|zip|gz|7z|rar|docx|xlsx|pptx|od[tsp]|exe|dll|iso)$', re.I)
 def words(path):
     w = set(re.split(r'[\W_]+', os.path.basename(path).lower()))
+    if PLAIN.search(path): return [x for x in w if len(x) > 1]      # nothing readable inside: only the name can match
     try:
         with open(path, 'rb') as f: data = f.read(200000)
         w |= set(re.split(r'[\W_]+', data.decode('utf-8', 'ignore').lower())[:20000])
     except OSError: pass
     return [x for x in w if len(x) > 1]
+def best(a, have):      # how close the nearest word is (0 when nothing is); words that can't come near are skipped, which is what makes this quick
+    if a in have: return 1.0
+    la, sa = len(a), set(a)
+    b = difflib.get_close_matches(a, [x for x in have if 2 * min(la, len(x)) >= 0.6 * (la + len(x)) and 2 * len(sa.intersection(x)) >= len(sa)], n=1, cutoff=0.6)
+    return difflib.SequenceMatcher(None, a, b[0]).ratio() if b else 0
 hits = []
 for d, _, fs in os.walk(root):
     for f in fs:
         p = os.path.join(d, f); have = words(p)
-        s = sum(max((difflib.SequenceMatcher(None, a, b).ratio() for b in have), default=0) for a in want) / max(len(want), 1)
+        s = sum(best(a, have) for a in want) / max(len(want), 1)
         if s > 0.6: hits.append((s, p))
 hits.sort(reverse=True)
 print(f"\nBest matches for '{q}' (100% = exact):")

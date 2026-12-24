@@ -7,8 +7,8 @@
 #   learn.sh recall <report>                     print past cases that match this report
 #   learn.sh record <report> <ai-log> <fixed:yes|no|partly>
 #
-# Cases are anonymised: user names, home folders, computer names, IP and MAC addresses
-# and long ID strings are stripped before saving. Stored in <stick>/Learned/cases.jsonl.
+# Cases are anonymised: user names, home folders, computer names, IP and MAC addresses,
+# long ID strings, passwords and recovery keys are stripped before saving. Stored in <stick>/Learned/cases.jsonl.
 STICK="$(cd "$(dirname "$0")/.." && pwd)"; DB="$STICK/Learned/cases.jsonl"; mkdir -p "$STICK/Learned"
 
 # With python3 the same job is done by learnhw.py, which also tags each case with the kind of computer
@@ -26,6 +26,8 @@ problems() { grep -i -E "error|fail|warn|found|corrupt|throttl|crash|stopped|not
   | grep -v -i -E "no problems|nothing found|found no" | sort -u | head -40; }
 anon() { sed -E -e "s#/(Users|home)/[^/ ]+#/\1/USER#g" -e "s#C:\\\\Users\\\\[^\\\\ ]+#C:\\\\Users\\\\USER#g" \
   -e "s/$(hostname -s 2>/dev/null || echo NOHOST)/HOST/g" -e "s/$(id -un 2>/dev/null || echo NOUSER)/USER/g" \
+  -e 's/[0-9]{6}([ -]?[0-9]{6}){7}/SECRET/g' -e 's/([A-Z0-9]{4}-){5}[A-Z0-9]{4}/SECRET/g' \
+  -e 's/([Pp]ass(word|phrase|wd)?|PSK|psk)([ =:]+)[^ ,]+/\1\3SECRET/g' \
   -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/IP/g' -e 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/MAC/g' -e 's/[0-9a-fA-F]{24,}/ID/g'; }
 # short fingerprint words for matching: drop numbers, paths and dates
 keys() { problems "$1" | anon | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.-' '\n' | grep -E '^[a-z][a-z0-9_.-]{3,}$' \
@@ -54,7 +56,7 @@ record)
   jq -c -n --arg os "$(uname -s) $(uname -m)" --arg d "$(date +%F)" --arg f "$4" \
     --argjson p "$P" --argjson c "$C" --argjson k "$K" \
     '{date:$d, os:$os, problems:$p, commands:$c, fixed:$f, keys:$k}' >> "$DB"
-  echo "Saved to the stick's memory ($(wc -l < "$DB" | tr -d ' ') repairs learned so far)."
+  echo "Saved to the stick's memory. Repairs learned so far: $(wc -l < "$DB" | tr -d ' ')."
   ;;
 *) echo "usage: learn.sh recall <report> | record <report> <ai-log> <yes|no|partly>"; exit 1;;
 esac

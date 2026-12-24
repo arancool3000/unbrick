@@ -29,16 +29,21 @@ function Test-Check($c) {   # $true / $false / $null (can't tell here)
     'driver_present' { return (Test-Path (MapPath "C:\Windows\System32\drivers\$($c.name)")) }
     'kb_installed' { return [bool](Get-ChildItem (MapPath "C:\Windows\servicing\Packages\*$($c.kb)*.mum") -ErrorAction SilentlyContinue) }
     'bugcheck' { $have = BugChecks; foreach ($x in $c.codes) { if ($have -contains [uint32]$x) { return $true } }; return $false }
+    { $_ -in 'windows_build','service_present' } { return $null }   # only a running Windows can say
     default { return $false } } }   # phones, routers, Mac and Linux are checked by outbreak.py, not here
 if ($Undo) {
   if (-not (Get-Content $state -ErrorAction SilentlyContinue | Where-Object { ($_ -split '\|')[0] -eq $Undo })) { Say "Nothing to undo for $Undo on $Windows."; return }
-  foreach ($l in (Get-Content $state -ErrorAction SilentlyContinue)) { $p = $l -split '\|'
-    if ($p[0] -eq $Undo -and (Test-Path $p[2]) -and -not (Test-Path $p[1])) { Rename-Item $p[2] (Split-Path -Leaf $p[1]); if (Test-Path $p[1]) { Say "UNDONE put back $($p[1])" } else { Say "!! could not put back $($p[1])" } } }
+  $left = @()
+  foreach ($l in (Get-Content $state)) { $p = $l -split '\|'; if ($p[0] -ne $Undo) { $left += $l; continue }
+    $from, $to = $p[1..2] | ForEach-Object { if ($_ -match '^[A-Za-z]:\\') { MapPath $_ } else { $_ } }   # the drive's letter can be different this time
+    if ((Test-Path $to) -and -not (Test-Path $from)) { Rename-Item $to (Split-Path -Leaf $from); if (Test-Path $from) { Say "UNDONE put back $from"; continue } }
+    $left += $l; Say "!! could not put back $from (moved, or already there)" }
+  Set-Content $state $left
   return }
 $recipes = Get-ChildItem (Join-Path $here 'outbreaks\*.json') | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json }
 if (-not $recipes) { Say '!! The outbreak list is missing from the stick, so nothing was checked.'; return }
 Say "Checking Windows on $Windows against $(@($recipes).Count) known outbreaks..."
-$hits = @($recipes | Where-Object { (Test-Check $_.detect) -eq $true })
+$hits = @(); foreach ($r in $recipes) { $t = Test-Check $r.detect; if ($t -eq $true) { $hits += $r } elseif ($null -eq $t) { Say "!! Couldn't check from here for: $($r.title)" } }
 if (-not $hits) { Say 'OK No known outbreak matches this PC.'; return }
 foreach ($r in $hits) {
   Write-Host ''; Say "!! This PC matches: $($r.title)"; Say $r.summary

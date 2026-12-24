@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PC won't start? Fix it with your phone and a USB stick | Unbrick</title>
-<meta name="description" content="Free repair stick for a computer that won't start. Download it on your phone, copy it to any USB stick, plug it into the broken PC and start from it. Works for Windows PCs, laptops and Intel Macs.">
+<meta name="description" content="Free repair stick for a computer that won't start. Download it on your phone, copy it to a USB stick, plug it into the broken computer and start from it. For Windows and Linux PCs and laptops.">
 <link rel="canonical" href="https://arancool3000.github.io/unbrick/">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151617" media="(prefers-color-scheme: dark)">
@@ -107,13 +107,14 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
 <main>
 <div class="hero">
   <h1>Computer won't start? Fix it with your phone and a USB stick.</h1>
-  <p class="lead">Download Unbrick on your phone, copy it onto any USB stick, and start the broken computer from it. It checks the disk, repairs what it safely can and tells you what to do next. Free, and still a work in progress.</p>
+  <p class="lead">Download Unbrick on your phone, copy it onto a USB stick, and start the broken computer from it. It checks the disk, repairs what it safely can and tells you what to do next. Free, and still a work in progress.</p>
   <a class="dl" id="dl" href="https://github.com/arancool3000/unbrick/releases/latest/download/Unbrick-USB.zip" data-asset="Unbrick-USB.zip">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
     Download for your phone
   </a>
   <p class="meta" id="dlmeta" aria-live="polite">Unbrick-USB.zip &middot; free &middot; open source</p>
   <p class="need"><strong>You need:</strong> a USB stick of 16 to 32&nbsp;GB, and a way to plug it into your phone (<a href="#connect">which adapter?</a>). Use Wi-Fi: it's a big download. If the stick was used for something else that starts computers (a Windows installer, another rescue tool), <a href="#format">erase it</a> first.</p>
+  <p class="meta"><a href="#still">Does the computer still start? There's an easier way.</a></p>
 </div>
 
 <section id="steps" aria-labelledby="steps-h">
@@ -144,10 +145,11 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
         <li>Touch and hold one item, then tap <strong>Select all</strong> (the list icon at the top).</li>
         <li>Tap <strong>&#8942;</strong> &gt; <strong>Copy to</strong>, choose the USB drive, then <strong>Copy here</strong>.</li></ol>
         <p>Samsung: My Files works the same way: <strong>All</strong>, then <strong>Copy</strong>, open USB storage, <strong>Copy here</strong>.</p></div></details>
-      <p class="check"><strong>Check:</strong> open the stick. You should see folders called <strong>EFI</strong>, <strong>unbrick</strong> and <strong>ScanAndFix</strong> at the top.<br>
-      Only see one folder called Unbrick-USB? Open it, select everything inside, and <strong>move it all</strong> to the top of the stick. EFI, unbrick and ScanAndFix must sit next to each other.<br>
-      See <strong>Unbrick-USB.zip</strong> on the stick instead? That file is still zipped: go back to step 2 and copy what's inside the folder.<br>
-      See a folder called <strong>EFI 2</strong>, or was asked to replace or skip files? The stick already had an EFI folder: <a href="#format">erase the stick</a> and copy again.</p></div>
+      <p class="check"><strong>Check:</strong> open the stick. You should see folders called <strong>EFI</strong>, <strong>unbrick</strong> and <strong>ScanAndFix</strong> at the top, next to each other.</p>
+      <details><summary>It looks different</summary><div><ul>
+        <li><strong>One folder called Unbrick-USB:</strong> open it, select everything inside, and move it all to the top of the stick.</li>
+        <li><strong>Unbrick-USB.zip:</strong> that file is still zipped. Go back to step 2 and copy what's inside the folder.</li>
+        <li><strong>EFI 2, or it asked to replace or skip files:</strong> the stick already had an EFI folder. <a href="#format">Erase the stick</a> and copy again.</li></ul></div></details></div>
     </li>
     <li class="step">
       <svg viewBox="0 0 120 120" aria-hidden="true"><rect class="ill" x="14" y="22" width="78" height="52" rx="5"/><path class="ill" d="M6 84h94l-6-10H12z"/><path d="M44 36v14a9 9 0 0 0 18 0v-6" class="ill acc" stroke-width="4"/><path class="accf" d="M62 32l7 10H55z"/><rect class="ill acc" x="98" y="70" width="16" height="22" rx="3"/><path class="ill acc" d="M100 70v-6h12v6"/></svg>
@@ -190,12 +192,12 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
     <p><strong>Important:</strong> if Windows starts while Secure Boot is off, it may ask for a <strong>BitLocker recovery key</strong>. Switching Secure Boot back on usually stops that.</p></div></details>
 </section>
 
-<section aria-labelledby="still-h">
+<section id="still" aria-labelledby="still-h">
   <div class="still">
     <h2 id="still-h">PC still starts?</h2>
     <p>Then you don't need to start from the stick. Plug it in and open Unbrick:</p>
     <ul><li><strong>Windows:</strong> open <strong>Unbrick.exe</strong> on the stick.</li>
-    <li><strong>Mac:</strong> open <strong>Unbrick-Mac.zip</strong>, then the Unbrick app. The first time, right-click it &gt; Open (macOS 15 or later: System Settings &gt; Privacy &amp; Security &gt; Open Anyway).</li>
+    <li><strong>Mac:</strong> open <strong>Unbrick-Mac.zip</strong> (M1 chip or later) or <strong>Unbrick-mac-intel.zip</strong> (Intel), then the Unbrick app. Apple menu &gt; About This Mac says which yours is. The first time, right-click the app &gt; Open (macOS 15 or later: System Settings &gt; Privacy &amp; Security &gt; Open Anyway).</li>
     <li><strong>Linux:</strong> ScanAndFix &gt; Start Here (Linux and Pi).sh</li></ul>
     <p style="margin:0">This works whatever format the stick is.</p>
   </div>
@@ -236,7 +238,7 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
   <details name="faq"><summary>How much space does my phone need?</summary><div><p id="space">About twice the download: the zip and the unzipped folder. You can delete both from your phone once the stick is made.</p></div></details>
   <details name="faq"><summary>What does it fix?</summary><div><p>In a computer that still runs: disk errors, damaged Windows system files, viruses, slow start-up, internet and printer trouble, and more. It can't repair broken hardware, and it won't fix every problem.</p><p>In a computer that won't start: disk errors, and start-up files for Windows and Linux. Many Windows faults need Windows' own recovery screen.</p><p>The virus scanner needs its virus definitions first: on a computer with internet, open Unbrick and press Settings &gt; Check the stick &gt; Update.</p></div></details>
   <details name="faq"><summary>Has it been tested?</summary><div><p>Partly. The repairs have been used on real Macs and tested on Linux in virtual machines. Starting a dead PC has been tested in an emulator (a pretend PC), and the Windows version has had less testing on real PCs. If your files matter, copy them off before repairing.</p></div></details>
-  <details name="faq"><summary>Is it safe? Does it send my files anywhere?</summary><div><p>Unbrick is free and open source. Your files stay on your computer, and reports stay on the stick. Your files aren't uploaded unless you choose to send something. It does use the internet to check for updates and test your connection: the app lists everything under Settings &gt; Privacy and trust.</p></div></details>
+  <details name="faq"><summary>Is it safe? Does it send my files anywhere?</summary><div><p>Unbrick is free and open source. Your files stay on your computer, and reports stay on the stick. Your files aren't uploaded unless you choose to send something. One exception, on Windows: switching Guardian on lets Microsoft Defender send Microsoft samples of suspicious files. Unbrick does use the internet to check for updates and test your connection: the app lists everything under Settings &gt; Privacy and trust.</p></div></details>
   <details name="faq"><summary>I have a working computer. Is there a bigger version?</summary><div><p>Yes: the full edition adds a Windows rescue desktop (Hiren's BootCD PE) and room for a Windows install image, and needs a computer to build. See <a href="https://github.com/arancool3000/unbrick#build-your-own-stick-full-edition">Build your own stick</a>.</p></div></details>
 </section>
 </main>
@@ -259,7 +261,7 @@ footer{padding:28px 0 40px;color:var(--mute);font-size:14px;border-top:1px solid
   var a = document.getElementById("dl"), meta = document.getElementById("dlmeta");
   var want = a.getAttribute("data-asset");
   var pending = false, done = null;
-  function size(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1048576)) + " MB"; }
+  function size(n) { return n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1e6)) + " MB"; }
   function finish() { pending = false; if (done) { var f = done; done = null; f(); } }
   if (!window.fetch) return;
   a.addEventListener("click", function (e) {

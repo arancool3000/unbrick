@@ -24,4 +24,3 @@ tool: peripherals, meetingroom
 
 ## When to stop and get a pro
 - Device missing from Device Manager / System Information.
-- Always back up important files before bigger fixes.

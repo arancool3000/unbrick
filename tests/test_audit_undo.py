@@ -156,7 +156,8 @@ class Mac(Base):
     def setUp(self):
         super().setUp(); self.root = self.p("root"); self.env = dict(os.environ, UNDO_ROOT=self.root, UNBRICK_STICK=self.stick, PATH=self.p("bin") + ":" + os.environ["PATH"])
         self.write("bin/date", '#!/bin/sh\nu=; [ "$1" = -u ] && { u=-u; shift; }; case "$1" in -r) t=$2; shift 2; exec /bin/date $u -d "@$t" "$@";; -j) echo 0;; *) exec /bin/date "$@";; esac\n', 0o755)
-        self.write("bin/stat", '#!/bin/sh\ncase "$2" in %B|%m|%c) exec /usr/bin/stat -c %Y "$3";; *) exec /usr/bin/stat -c %u "$3";; esac\n', 0o755)
+        # a Mac's stat: -f FORMAT FILE..., where %t is a tab and %B, %m and %c are times
+        self.write("bin/stat", '#!/bin/bash\nf=$2; shift 2; f=${f//%t/$(printf "\\t")}; f=${f//%[Bmc]/%Y}; exec /usr/bin/stat -c "${f//%N/%n}" "$@"\n', 0o755)
         self.items = [self.write("root/Library/LaunchDaemons/%s.plist" % n, n, 0o644, time.time() - 5400) for n in ("a", "b c")]
 
     def run_(self, *a):

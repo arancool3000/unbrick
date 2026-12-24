@@ -213,9 +213,12 @@ class MemCatch(Tmp):
         download, sink = self.victim(busy % "film.part"), self.victim(busy.replace("sys.argv[1]+'/%s'", "'/dev/null'"))
         with mock.patch.object(mc, "procs", lambda: [download, sink]): self.assertEqual(mc.culprits(), [])
         lock = self.victim(busy % "film.mp4.locked")
-        many = self.victim("import sys,os,time\ni=0;os.write(1,b'.')\nwhile 1:\n i+=1;f=open(sys.argv[1]+'/p%d'%(i%50),'wb');f.write(b'x'*50000);f.flush();time.sleep(.004);f.close()")
+        many = self.victim("import sys,os,time\ni=0;os.write(1,b'.')\nwhile 1:\n i+=1;f=open(sys.argv[1]+'/p%d'%(i%50),'wb');f.write(os.urandom(50000));f.flush();time.sleep(.004);f.close()")
         with mock.patch.object(mc, "procs", lambda: [download, many]): self.assertEqual(mc.culprits(), [many])
         with mock.patch.object(mc, "procs", lambda: [download, lock]): self.assertEqual(mc.culprits(), [lock])
+        with mock.patch.object(mc, "listen", lambda: None):        # a system that can't say who wrote a file
+            for bad in (many, lock):
+                with mock.patch.object(mc, "procs", lambda: [download, bad]): self.assertEqual(mc.culprits(), [bad])
 
     def test_keys_kept_and_found(self):
         mc = load("memcatch", ["x", self.t, self.t])

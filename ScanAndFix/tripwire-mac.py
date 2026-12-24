@@ -14,7 +14,7 @@ those, so when one is changed or locked it:
 Reference files that simply disappear (moved to the Bin) are only reported: that's usually a person tidying up.
 Never deletes anything. Standard library only. Every line is plain English; nothing raw reaches the person.
 """
-import os, sys, time, signal, hashlib, subprocess, platform, shutil, ctypes, ctypes.util
+import os, sys, time, signal, hashlib, subprocess, platform, shutil, threading, ctypes, ctypes.util
 
 POLL = 5            # seconds between checks
 RESCAN = 300        # look for newly placed reference files this often
@@ -111,8 +111,8 @@ def locked_sibling(path, want):
     d, base = os.path.split(path)
     try:
         names = [e for e in os.listdir(d) if e != base and e.startswith(base)]
-    except OSError:
-        return False
+    except OSError:                        # a folder macOS keeps private: ask for the usual names one by one
+        return any(os.path.lexists(path + e) for e in (".locked", ".encrypted", ".enc", ".crypt", ".crypted", ".lock"))
     for e in names:
         try:
             if sha(os.path.join(d, e)) != want:
@@ -122,6 +122,11 @@ def locked_sibling(path, want):
         except OSError:
             return True
     return False
+
+
+def size_and_date(path):
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns
 
 
 # ---------------------------------------------------------------- who is writing
@@ -161,6 +166,23 @@ def written(pid):
     return None
 
 
+def ended_children(pid):
+    """A counter that rises whenever a program this one started has ended (None if unknown)."""
+    if LIBPROC is not None:
+        ru = RUsage()
+        try:
+            if LIBPROC.proc_pid_rusage(int(pid), 2, ctypes.byref(ru)) == 0:
+                return ru.child_user_time + ru.child_system_time
+        except Exception:
+            pass
+        return None
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[8])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def exe_path(pid):
     if LIBPROC is not None:
         buf = ctypes.create_string_buffer(4096)
@@ -178,22 +200,23 @@ def exe_path(pid):
 
 
 def processes():
-    """pid -> (name, executable path) from ps."""
-    code, out = run(["ps", "-Ao", "pid=,comm="], timeout=20)
+    """pid -> (name, executable path, parent's pid) from ps."""
+    code, out = run(["ps", "-Ao", "pid=,ppid=,comm="], timeout=20)
     procs = {}
     for line in out.splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) == 2 and parts[0].isdigit():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             pid = int(parts[0])
             if pid > 1 and pid not in ME:
-                procs[pid] = (os.path.basename(parts[1]), parts[1])
+                procs[pid] = (os.path.basename(parts[2]), parts[2], int(parts[1]))
     return procs
 
 
-def open_in_homes(roots):
-    """pid -> [writes, other] for files open (or working folders) inside the users' own folders, not their Library."""
+def open_in_homes(roots, parents=None):
+    """pid -> {path: open for writing?} for files open (or working folders) inside the users' own folders, not their Library.
+    parents, if given, is filled with pid -> parent's pid."""
     hits = {}
-    code, out = run(["lsof", "-nP", "-w", "-F", "pan"], timeout=20)
+    code, out = run(["lsof", "-nP", "-w", "-R", "-F", "pRan"], timeout=20)
     pid = None; mode = ""
     for line in out.splitlines():
         if not line:
@@ -201,70 +224,101 @@ def open_in_homes(roots):
         k, v = line[0], line[1:]
         if k == "p":
             pid = int(v) if v.isdigit() else None
+        elif k == "R" and parents is not None and v.isdigit():
+            parents[pid] = int(v)
         elif k == "a":
             mode = v
         elif k == "n" and pid is not None:
             for r in roots:
                 if v.startswith(r + "/") and not v.startswith(r + "/Library/") and "/." not in v[len(r):]:
-                    w = hits.setdefault(pid, [0, 0])
-                    w[0 if mode in ("w", "u") else 1] += 1
+                    h = hits.setdefault(pid, {}); h[v] = h.get(v, False) or mode in ("w", "u")
                     break
             mode = ""
     return hits
+
+
+def one_file_helpers(roots, at_first, found):
+    """Note programs that have only just started and were given a file of the user's to work on (pid -> parent's pid): some
+    ransomware is a script that starts openssl or zip once per file. Each is gone too quickly for lsof to see it."""
+    _, out = run(["ps", "-Ao", "pid=,ppid=,args="], timeout=20)
+    for line in out.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and int(parts[0]) not in at_first and int(parts[1]) not in ME \
+                and any(r + "/" in parts[2] and r + "/Library/" not in parts[2] for r in roots):
+            found[int(parts[0])] = int(parts[1])
 
 
 def system_process(name, path):
     return name in SAFE_NAMES or (path or "").startswith(SYSTEM_DIRS)
 
 
-def find_culprit(roots):
+def find_culprit(roots, again=True):
     """(pid, name, binary path, why) of the program writing most into the users' folders now, or None."""
-    procs = processes()
-    before = {p: written(p) for p in procs}
-    hits = {}
+    at_first = processes(); procs = dict(at_first)
+    before = {p: written(p) for p in procs}; ended = {p: ended_children(p) for p in procs}
+    looks, parents, helpers = [], {}, {}
     t_end = time.time() + SAMPLE
-    while True:                                     # a few lsof snapshots: files are opened and closed fast
-        for p, (w, r) in open_in_homes(roots).items():
-            h = hits.setdefault(p, [0, 0]); h[0] += w; h[1] += r
-        if time.time() >= t_end:
-            break
-        time.sleep(0.3)
-    for p in hits:                                  # started after the list was taken (one per file, say)
-        if p not in procs and p not in ME and p > 1:
-            path = exe_path(p)
-            procs[p] = (os.path.basename(path) or "?", path)
+    while len(looks) < 2 or time.time() < t_end:    # a few looks: files are opened and closed fast
+        until = time.time() + 0.6
+        while looks and time.time() < until:
+            one_file_helpers(roots, at_first, helpers); time.sleep(0.02)
+        looks.append(open_in_homes(roots, parents))
+        for p, v in processes().items(): procs.setdefault(p, v)
+
+    def blamed(p):
+        """A script that starts one short-lived program per file (openssl, zip): it's the script that has to be stopped."""
+        for _ in range(4):
+            parent = parents.get(p) or (procs[p][2] if p in procs else 0)
+            if p in at_first or parent not in procs or system_process(*procs[parent][:2]):
+                break
+            p = parent
+        return p
+
+    parents.update(helpers)
+    hits = {}                                       # pid -> [files opened or closed while looking, files held open to write, files read]
+    for p in {p for look in looks for p in look}:
+        if p in ME or p <= 1:
+            continue
+        if p not in procs:
+            path = exe_path(p); procs[p] = (os.path.basename(path) or "?", path, 0)
+        files = [look.get(p, {}) for look in looks]
+        every = set().union(*files)
+        writes = {f for f in every if any(x.get(f) for x in files)}
+        moving = {f for f in writes if not all(f in x for x in files)}
+        h = hits.setdefault(blamed(p), [0, 0, 0])
+        h[0] += len(moving); h[1] += len(writes) - len(moving); h[2] += len(every) - len(writes)
+    scripts = [blamed(p) for p in helpers]
+    for p in set(scripts) & set(at_first):          # one after the other: seen twice, or once while others came and went
+        if scripts.count(p) >= 2 or (ended_children(p) or 0) > (ended[p] or 0):
+            hits.setdefault(p, [0, 0, 0])[0] += scripts.count(p)
     best = None
-    for p, (name, path) in procs.items():
+    for p, (moving, held, read) in hits.items():
+        name, path = procs[p][:2]
         b0, b1 = before.get(p), written(p)
-        delta = (b1 - b0) if (b0 is not None and b1 is not None) else 0
-        w, r = hits.get(p, (0, 0))
-        # Only a program tied to the users' folders can be blamed: one writing files there, or one with
-        # files (or its working folder) there that is also writing heavily. Busy programs elsewhere (a
-        # backup, a build, a download) are never frozen just for writing a lot.
-        if not (w or (r and delta >= 2_000_000)):
+        delta = (b1 - (b0 or 0)) if b1 is not None and (b0 is not None or p not in at_first) else 0
+        # Only a program tied to the users' folders can be blamed: one going through files there, one writing to a file it
+        # has open there, or one with files (or its working folder) there that is also writing heavily. Busy programs
+        # elsewhere (a backup, a build, a download) are never frozen just for writing a lot, and neither is a program that
+        # only has its document or photo catalogue open and isn't writing anything.
+        if not (moving or (held and delta > 0) or (read and delta >= 2_000_000)):
             continue
         path = exe_path(p) or path
         if system_process(name, path) or system_process(os.path.basename(path), path):
             continue
-        score = delta + 64_000_000 * w + 8_000_000 * r
+        try: os.kill(p, 0); there = True
+        except OSError as e: there = isinstance(e, PermissionError)
+        score = (there, delta + 256_000_000 * moving + 8_000_000 * held)      # freezing one that has ended stops nothing
         if best is None or score > best[0]:
-            best = (score, p, name, path, delta, w, r)
+            best = (score, p, name, path, delta)
     if best is None:
-        return None
-    _, p, name, path, delta, w, r = best
-    why = []
-    if delta:
-        why.append(f"wrote {delta // 1024} KB in {SAMPLE:g} s")
-    if w or r:
-        why.append("had your files open")
-    return p, name, path, " and ".join(why) or "busy in your folders"
+        return find_culprit(roots, False) if again else None        # between two files just now, perhaps: one more look
+    _, p, name, path, delta = best
+    return p, name, path, (f"wrote {delta // 1024} KB in a moment and " if delta >= 1024 else "") + "was working on your files"
 
 
 # ---------------------------------------------------------------- responses
 
-def wifi_off():
-    if not shutil.which("networksetup"):
-        return "Wi-Fi control isn't available on this computer"
+def wifi_devices():
     code, out = run(["networksetup", "-listallhardwareports"], timeout=20)
     devices, port = [], ""
     for line in out.splitlines():
@@ -272,10 +326,28 @@ def wifi_off():
             port = line.split(":", 1)[1].strip()
         elif line.startswith("Device:") and port in ("Wi-Fi", "AirPort"):
             devices.append(line.split(":", 1)[1].strip())
+    return devices
+
+
+WIFI_OFF, WIFI_WAS_OFF = "Wi-Fi switched off", "Wi-Fi was already off"
+
+def wifi_off():
+    if not shutil.which("networksetup"):
+        return "Wi-Fi control isn't available on this computer"
+    devices = wifi_devices()
     if not devices:
         return "no Wi-Fi on this computer"
-    done = [d for d in devices if run(["networksetup", "-setairportpower", d, "off"], timeout=20)[0] == 0]
-    return "Wi-Fi switched off" if done else "Wi-Fi could not be switched off"
+    on = [d for d in devices if not run(["networksetup", "-getairportpower", d], timeout=20)[1].rstrip().endswith("Off")]
+    if not on:
+        return WIFI_WAS_OFF
+    done = [d for d in on if run(["networksetup", "-setairportpower", d, "off"], timeout=20)[0] == 0]
+    return WIFI_OFF if done else "Wi-Fi could not be switched off"
+
+
+def cable_in_use():
+    """Is this Mac on the network some other way (a cable, a phone) once the Wi-Fi is off?"""
+    m = [l.split(":", 1)[1].strip() for l in run(["route", "-n", "get", "default"], timeout=10)[1].splitlines() if l.strip().startswith("interface:")]
+    return bool(m) and m[0].startswith("en") and m[0] not in wifi_devices()
 
 
 def console_user():
@@ -328,8 +400,9 @@ def evidence(pid, name, path, qd):
     _, args = run(["ps", "-o", "args=", "-p", str(pid)], timeout=10)
     info = [f"program: {name}", f"process: {pid}", f"binary path: {path}"]
     try:
-        info.append(f"binary SHA-256: {sha(path)}")
-        info.append(f"look it up: https://www.virustotal.com/gui/file/{sha(path)}")
+        h = sha(path)
+        info.append(f"binary SHA-256: {h}")
+        info.append(f"look it up: https://www.virustotal.com/gui/file/{h}")
     except OSError:
         info.append("binary SHA-256: (could not be read)")
     info.append(f"ps: {line.strip()}")
@@ -400,27 +473,20 @@ def respond(changed):
     else:
         say("WARNING no program is writing into your folders right now (it may have finished)")
     wifi = wifi_off()
-    say(f"FIXED {wifi}" if wifi == "Wi-Fi switched off" else f"WARNING {wifi}")
+    off = wifi in (WIFI_OFF, WIFI_WAS_OFF); cable = off and cable_in_use()
+    say(f"FIXED {wifi}" if wifi == WIFI_OFF else wifi if off else f"WARNING {wifi}")
+    if cable: say("WARNING this Mac is still on the network by cable: unplug the cable now")
     notify("Unbrick: a program was frozen" if frozen else "Unbrick: ransomware warning",
            "A file only ransomware should touch was changed. "
            + (f"'{found[1]}' looked like the cause, so it has been frozen. " if frozen else "The program doing it wasn't found. ")
-           + ("The Wi-Fi has been switched off. " if wifi == "Wi-Fi switched off"
+           + ("The Wi-Fi has been switched off. " if wifi == WIFI_OFF else "")
+           + ("This Mac is still on the network by cable: unplug the cable now. " if cable else "" if off
               else "The network is still on: unplug the cable or switch Wi-Fi off now. ")
            + "Don't pay anyone. Plug in the Unbrick stick and run Scan and Fix."
            + (f" If you trust the program, open Terminal and type: sudo kill -CONT {frozen}" if frozen else ""), dialog=True)
-    scan = []
-    if frozen and qd:
-        try:
-            suspects, copies = evidence(frozen, found[1], found[2], qd)
-            scan = suspects
-            say(f"evidence saved: {os.path.join(qd, 'program.txt')} (binary path, memory map, stack sample, locked copy)")
-        except OSError:
-            say("WARNING the evidence could not be saved (disk full?)")
     if frozen:      # left frozen, not ended: if this was a mistake, no unsaved work is lost
         say(f"'{found[1]}' stays frozen. If it's a program you trust, let it carry on: sudo kill -CONT {frozen}")
-    if scan:
-        virus_scan([s for s in scan if os.path.isfile(s)])   # the program itself (a locked zip can't be scanned)
-    if qd and not os.listdir(qd):
+    if qd and not frozen:
         try: os.rmdir(qd)
         except OSError: pass
         qd = None
@@ -432,7 +498,18 @@ def respond(changed):
     except OSError:
         pass
     say("ALERT to get files back: plug in the Unbrick stick and run Scan and Fix (it can unlock weak ransomware)"
-        + (". Turn the Wi-Fi back on afterwards from the menu bar." if wifi == "Wi-Fi switched off" else "."))
+        + (". Turn the Wi-Fi back on afterwards from the menu bar." if wifi == WIFI_OFF else "."))
+    if qd:          # takes minutes, so it doesn't hold up watching the other reference files
+        threading.Thread(target=look_closer, args=(frozen, found[1], found[2], qd)).start()
+
+
+def look_closer(pid, name, path, qd):
+    try:
+        suspects, copies = evidence(pid, name, path, qd)
+        say(f"evidence saved: {os.path.join(qd, 'program.txt')} (binary path, memory map, stack sample, locked copy)")
+    except OSError:
+        say("WARNING the evidence could not be saved (disk full?)"); return
+    virus_scan([s for s in suspects if os.path.isfile(s)])   # the program itself (a locked zip can't be scanned)
 
 
 # ---------------------------------------------------------------- main loop
@@ -441,38 +518,64 @@ def main():
     if canary is None:
         say("WARNING the tripwire's helper (canary.py) is missing: run the Guardian install again from the stick")
         return 1
-    watched, retired, warned, unreadable = {}, set(), set(), set()
+    watched, private, retired, warned, unreadable = {}, {}, set(), set(), set()   # private: watched by size and date only
     last_scan = 0.0; last_beat = 0.0
 
     def rescan():
         unreadable.clear()
         for p, name, maker in references():
-            if p in watched or p in retired:
+            if p in watched or p in private or p in retired:
                 continue
             want = expected(name, maker)
             try:
                 have = sha(p)
             except FileNotFoundError:
                 continue
-            except OSError:
-                unreadable.add(p); continue
+            except OSError:           # macOS keeps Documents and Desktop from background programs, but usually still tells size and date
+                try: private[p] = size_and_date(p)
+                except FileNotFoundError: pass
+                except OSError: unreadable.add(p)
+                continue
             if want and have == want:
                 watched[p] = want
-            elif p not in warned:
+            elif p in warned:
+                pass
+            elif canary.same(p, maker(name)):     # the same picture, packed differently by another Python
+                watched[p] = have
+            else:
                 warned.add(p)
                 say(f"WARNING a reference file was already changed before watching started: {short(p)} (worth a virus scan)")
         if unreadable and "tcc" not in warned:
             warned.add("tcc")
             say(f"WARNING {len(unreadable)} reference file(s) can't be read: macOS keeps those folders private, so they aren't watched")
 
+    def beat():
+        """What Guardian's status shows. Written at once, so an install doesn't have to wait for it."""
+        try:
+            with open(os.path.join(DEST, "Reports", "tripwire-status.txt"), "w") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} watching {len(watched) + len(private)} reference file(s)"
+                        + (f", {len(private)} of them by size and date only (macOS keeps those folders private)" if private else "")
+                        + (f", {len(unreadable)} unreadable (macOS keeps those folders private)" if unreadable else "") + "\n")
+        except OSError:
+            pass
+
     rescan(); last_scan = time.time()
-    say(f"tripwire on: watching {len(watched)} reference file(s) every {POLL} s")
-    if not watched:
+    say(f"tripwire on: watching {len(watched) + len(private)} reference file(s) every {POLL} s")
+    if not watched and not private and not unreadable:
         say("WARNING no reference files to watch yet: run the Guardian install again from the stick")
+    beat(); last_beat = time.time()
     while True:
         time.sleep(POLL)
         now = time.time()
         changed, missing = [], []
+        for p, was in list(private.items()):
+            try:
+                if size_and_date(p) != was:
+                    changed.append(p)
+            except FileNotFoundError:
+                (changed if locked_sibling(p, expected(os.path.basename(p), None)) else missing).append(p)
+            except OSError:
+                pass
         for p, want in list(watched.items()):
             try:
                 if sha(p) != want:
@@ -486,19 +589,13 @@ def main():
         # Files that just vanish are never a reason to act: people tidy up files they don't recognise. Only a reference
         # file that was rewritten, or replaced by a locked copy beside it, freezes anything.
         for p in changed + missing:
-            watched.pop(p, None); retired.add(p)
+            watched.pop(p, None); private.pop(p, None); retired.add(p)
         if changed:
             respond(changed)
         if now - last_scan > RESCAN:
             rescan(); last_scan = now
         if now - last_beat > 60:
-            last_beat = now
-            try:
-                with open(os.path.join(DEST, "Reports", "tripwire-status.txt"), "w") as f:
-                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} watching {len(watched)} reference file(s)"
-                            + (f", {len(unreadable)} unreadable (macOS keeps those folders private)" if unreadable else "") + "\n")
-            except OSError:
-                pass
+            last_beat = now; beat()
 
 
 if __name__ == "__main__":

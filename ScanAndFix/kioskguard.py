@@ -102,7 +102,9 @@ def status():
         for k in ("app", "args", "message", "kioskUser", "restartTime", "hungSeconds", "maxCrashes", "crashWindowMinutes", "webhook", "heartbeatFile"):
             if cfg.get(k) not in (None, ""): say(f"    {k}: {cfg[k]}")
         say(f"    pop-ups auto-closed: {', '.join(cfg.get('closeTitles', []))}")
-    hb = load(os.path.join(DIR, "heartbeat.json"), None)
+    hb = load((cfg or {}).get("heartbeatFile") or os.path.join(DIR, "heartbeat.json"), None)
+    try: stale = time.time() - time.mktime(time.strptime(hb["time"], "%Y-%m-%dT%H:%M:%S")) > 300        # it reports every minute
+    except (TypeError, KeyError, ValueError): stale = False
     if hb: say(f"  Last heartbeat: {hb.get('time')}  app running: {hb.get('appRunning')}  state: {hb.get('state')}")
     if os.path.exists(os.path.join(DIR, "pause")): say("  PAUSED for maintenance (delete the 'pause' file in the folder below to resume).")
     undo = load(UNDO, [])
@@ -110,11 +112,16 @@ def status():
     if os.path.exists(LOG):
         say("  Recent events:")
         try:
-            with open(LOG, encoding="utf-8", errors="replace") as f: lines = f.readlines()[-15:]
+            with open(LOG, encoding="utf-8", errors="replace") as f: lines = f.readlines()[-8:]
             for l in lines: say("    " + l.rstrip())
         except OSError: pass
-    elif not on: say("  Press Install, with the kiosk app's .exe path or web address, to protect this screen.")
-    say(f"  Folder: {DIR}")
+    say(f"  Folder: {DIR}"); say("")
+    if not on: say("Result: this screen is not protected. Next: type the kiosk app's .exe path or web address and press Install.")
+    elif os.path.exists(os.path.join(DIR, "pause")): say("Result: protection is paused. Next: delete the file called 'pause' in the folder above when you have finished.")
+    elif not hb: say("Result: installed, but it hasn't run yet. Next: sign out and in again as the kiosk's user.")
+    elif hb.get("state") == "outoforder": say("Result: the app keeps crashing, so the screen shows 'Out of order'. Next: fix or reinstall the app, then restart this PC.")
+    elif stale: say(f"Result: installed, but it hasn't reported since {hb.get('time')}. Next: restart this PC and sign in as the kiosk's user.")
+    else: say("Result: this screen is protected and the app is running. Next: nothing to do." if hb.get("appRunning") else "Result: this screen is protected; the app is being restarted now. Next: check again in a minute.")
 
 # ---------- install ----------
 def task_xml_args(ps1):
@@ -210,7 +217,7 @@ Register-ScheduledTask -TaskName '{TASK}' -Action $act -Trigger $logon -Settings
     say(f"  type the kiosk account{' ' + user if user else ''} and its password. It stores the password encrypted (LSA secret); Unbrick never stores it.")
     say("  Maintenance: create an empty file called 'pause' in the folder below and the guardian stops interfering until you delete it.")
     say(f"  Folder: {DIR}")
-    say("  Remove puts every setting back exactly as it was.")
+    say(""); say("Result: installed. Next: sign out and in again as the kiosk's user, and watch the app come up. Remove puts every setting back.")
     return 0
 
 # ---------- uninstall ----------
@@ -238,7 +245,8 @@ def uninstall():
         for n in (UNDO, CFG, os.path.join(DIR, "kioskguard.ps1"), os.path.join(DIR, "stop")):
             try: os.remove(n)
             except OSError: pass
-    say(f"  The log is kept in {DIR} for your records.")
+    say(f"  The log is kept in {DIR} for your records."); say("")
+    say(f"Result: the guardian is off, but {bad} setting(s) could not be put back. Next: press Remove again as administrator." if bad else "Result: removed; every setting is back as it was. Next: restart this PC to finish.")
     return 1 if bad else 0
 
 def main():

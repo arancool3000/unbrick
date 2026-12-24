@@ -29,6 +29,7 @@ MODE = "auto"
 NET = None
 STICK = None
 COUNT = {"fixed": 0, "problem": 0}
+FIRST = []                                                # the first problem found: where to start
 HEALTHY_SECS = int(os.environ.get("UNBRICK_SH_HEALTHY_SECS", "600"))     # a container up this long counts as good
 WAITF = float(os.environ.get("UNBRICK_SH_WAITF", "1"))                   # tests shorten the back-off waits
 DB_DIRS = ("/var/lib/mysql", "/var/lib/mariadb", "/var/lib/postgresql", "/var/lib/pgsql", "/var/lib/mongodb",
@@ -62,6 +63,7 @@ def fixed(area, msg):
 
 def problem(area, msg):
     COUNT["problem"] += 1
+    FIRST.append("%s: %s" % (area, msg))
     out("  PROBLEM: %s: %s" % (area, msg))
 
 
@@ -2058,6 +2060,10 @@ def fix_postgres(c):
         return
     if not unit_wanted(u) and uprops(u, "UnitFileState").get("UnitFileState") == "disabled":
         return
+    # Debian and Ubuntu start every database through postgresql.service: with that switched off, nobody asked for this one
+    if u.startswith("postgresql@") and uprops(u, "ActiveState").get("ActiveState") == "inactive" and uprops("postgresql.service", "UnitFileState").get("UnitFileState") == "disabled":
+        out("  %s: switched off on this computer, so it was left alone" % A)
+        return
     if stopped_cleanly(u):
         problem(A, "it is stopped. It was shut down normally, not by a crash, so it was left alone")
         tip("to start it: sudo systemctl start %s" % u)
@@ -2697,6 +2703,7 @@ def main(argv):
                 tip("a disk that turns read-only by itself is usually failing (on a Raspberry Pi: the SD card). "
                     "Copy your data off it first, then check it with fsck from the Unbrick stick.")
             COUNT["problem"] += 1
+            FIRST.append("the system disk")
             MODE = "scan"
             use_temp_state()
         lk = True
@@ -2714,6 +2721,7 @@ def main(argv):
         if args and args[0] == "--list":
             out("\n".join(sn.list_runs()))
         else:
+            out("Putting back what the last run changed. This can take a few minutes ...")
             out("\n".join(sn.undo(args[0] if args else None)))
         return 0
     if cmd in ("sqlite-swap", "git-rollback", "db-copy") and not args:
@@ -2738,6 +2746,7 @@ def main(argv):
         MODE = "scan"
         NET.dry = True
     log("run", NET.run, "mode", MODE)
+    out("Checking this server: clock, internet names, disk space, websites, certificates, containers, databases, updates and scheduled jobs ...")
     for name, fn in CHECKS:
         if only and name not in only:
             continue
@@ -2750,10 +2759,15 @@ def main(argv):
             log("check failed:", name, traceback.format_exc())
             out("  %s: couldn't be checked this time (details in %s)" % (name, sn.LOG))
     tool = install_tool_copy() if NET.changes > 0 else os.path.abspath(__file__)
-    if COUNT["fixed"] or COUNT["problem"]:
-        out("  Self-hosted check: %d fixed, %d still need attention." % (COUNT["fixed"], COUNT["problem"]))
     if NET.real_changes > 0:
         out("  Every change was backed up. Undo all of this run: sudo python3 %s undo %s" % (tool, NET.run))
+    n = COUNT["problem"]
+    if n:
+        if NET.dry and not why:
+            tip("Fix repairs the ones it can.")
+        out("  Self-hosted check: %d fixed, %d still need%s attention. Start with %s" % (COUNT["fixed"], n, "s" if n == 1 else "", FIRST[0]))
+    else:
+        out("  Self-hosted check: %s" % ("%d fixed. Nothing else to do." % COUNT["fixed"] if COUNT["fixed"] else "everything looks healthy. Nothing to do."))
     return 0
 
 

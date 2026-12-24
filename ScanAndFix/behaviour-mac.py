@@ -3,7 +3,7 @@
   sudo python3 behaviour-mac.py <stick>                 watch (Live protection)
   python3 behaviour-mac.py <stick> --dry-run            watch and report, but never snapshot, freeze or touch the network
        options: --seconds N (stop after N s)  --watch DIR (watch DIR instead of the users' folders, repeatable)
-                --no-clipboard  --state DIR
+                --clipboard (also watch for swapped crypto addresses: more work for the Mac)  --state DIR
   sudo python3 behaviour-mac.py <stick> status          what is frozen, what network was switched off
   sudo python3 behaviour-mac.py <stick> resume <pid>    un-freeze a program
   sudo python3 behaviour-mac.py <stick> allow <pid|path>  trust a program: un-freeze it and never score it again
@@ -16,10 +16,12 @@ Every program gets a score from what it does (points expire after 10 minutes):
   new start-up entry (LaunchAgent/LaunchDaemon) pointing at it                         30
   unsigned program running from Downloads or a temp folder                             20
   script engine (shell, Python, AppleScript...) started by a browser, Mail or Office   40
-  clipboard crypto address swapped for another one                                     25 to every new program + PROTECT
+     (10 if it's a script the browser was set up to use: an add-on's registered helper, or part of the app itself)
+  clipboard crypto address swapped for another one (only with --clipboard)             25 to every new program + PROTECT
   new program using more than 80% CPU for over a minute                                20
   new program connecting out to the internet                                           15
 "New" = first seen by Unbrick (not running when it was first started, and not part of macOS).
+A signed app that is only new, busy and online (a game, a video call) stays below 30 unless something else is seen too.
 
 Escalation, protect first (the same steps as the Linux engine):
   30+  1 PROTECT  : Time Machine local snapshot right now (tmutil localsnapshot), its date recorded
@@ -30,12 +32,12 @@ Apple-approved apps get. Unbrick reacts within seconds instead, so the snapshot 
 macOS's firewall (pf) cannot block one program, so a frozen program's network is cut at step 3 (all network off).
 Nothing is ever deleted and nothing is ever killed automatically. Standard library only.
 """
-import os, sys, time, json, math, re, signal, subprocess, hashlib, ctypes, plistlib, threading, queue, pwd, collections, zlib
+import os, sys, time, json, math, re, signal, subprocess, hashlib, ctypes, plistlib, threading, queue, pwd, collections, zlib, glob, shlex, stat
 
 DRY = "--dry-run" in sys.argv
 ME = os.getpid()
 COMMANDS = ("watch", "status", "resume", "allow", "network-on", "end")
-POINTS = dict(mass=60, mass_more=30, backup=70, persist=30, unsigned=20, script=40, clip=25, cpu=20, net=15)
+POINTS = dict(mass=60, mass_more=30, backup=70, persist=30, unsigned=20, script=40, helper=10, clip=25, cpu=20, net=15)
 LEVEL = dict(protect=30, freeze=60, lockdown=90)
 WINDOW = 600          # points expire after 10 minutes
 MASS_N, MASS_S = 12, 20   # 12 scrambled/renamed files within 20 s = mass rewrite
@@ -49,6 +51,8 @@ def run(cmd, timeout=20, **k):
 HOMES = sorted(os.path.join("/Users", d) for d in (os.listdir("/Users") if os.path.isdir("/Users") else [])
                if not d.startswith(".") and d != "Shared" and os.path.isdir(os.path.join("/Users", d)))
 if os.geteuid() != 0: HOMES = [os.path.expanduser("~")]
+def how(*what):  # a command that works as it stands, wherever the stick is
+    return "sudo " + " ".join(shlex.quote(str(x)) for x in (sys.executable, os.path.realpath(__file__)) + what)
 def tidy(p):  # never print user names: /Users/<name>/x -> ~/x
     return re.sub(r"^/Users/[^/]+", "~", p or "")
 
@@ -100,6 +104,7 @@ def rusage(pid):
 INTERP = re.compile(r"^(python[0-9.]*|bash|sh|zsh|dash|ksh|tcsh|csh|fish|perl[0-9.]*|ruby|node|osascript|php|tclsh|pwsh|lua|deno|bun)$", re.I)
 PARENT_APPS = re.compile(r"/(Safari|Google Chrome|Firefox|Microsoft Edge|Brave Browser|Arc|Opera|Vivaldi|Chromium|Mail|"
                          r"Microsoft Word|Microsoft Excel|Microsoft PowerPoint|Microsoft Outlook|Microsoft OneNote)\.app/")
+MAIL_OFFICE = re.compile(r"^(Mail|Microsoft (Word|Excel|PowerPoint|Outlook|OneNote))$")
 TERMINALS = re.compile(r"/(Terminal|iTerm|iTerm2|Warp|Alacritty|kitty|WezTerm|Ghostty|Visual Studio Code|Code)\.app/|/sshd$")
 SAFE_NAMES = {"kernel_task", "launchd", "WindowServer", "loginwindow", "Finder", "Dock", "SystemUIServer", "mds", "mds_stores",
               "mdworker", "mdworker_shared", "backupd", "backupd-helper", "fseventsd", "cloudd", "bird", "photoanalysisd",
@@ -112,24 +117,53 @@ def clean(t, n=60): return re.sub(r"[^\w .+@-]", "_", t or "?")[:n]   # nothing 
 TEMPISH = re.compile(r"^(/Users/[^/]+/Downloads/|/private/tmp/|/tmp/|/private/var/folders/|/var/folders/|/Users/Shared/)")
 
 class Proc:
-    __slots__ = ("pid", "ppid", "uid", "cpu", "args", "exe", "name", "ident", "seen", "start", "hot_since", "events", "level", "floor", "writes", "kids")
+    __slots__ = ("pid", "ppid", "uid", "cpu", "args", "exe", "name", "ident", "seen", "start", "hot_since", "events", "level", "floor", "writes", "kids", "signed")
     def __init__(s, pid):
-        s.pid = pid; s.seen = time.time(); s.events = []; s.level = 0; s.floor = 0; s.hot_since = None; s.start = None
+        s.pid = pid; s.seen = time.time(); s.events = []; s.level = 0; s.floor = 0; s.hot_since = None; s.start = None; s.signed = False
         s.writes = collections.deque(maxlen=120); s.kids = collections.deque(maxlen=120)
     def score(s, now):
         s.events = [e for e in s.events if now - e[0] < WINDOW]
-        return sum(e[1] for e in s.events)
+        total = sum(e[1] for e in s.events)
+        return min(total, LEVEL["protect"] - 1) if s.signed and all(e[2] in ("net", "cpu") for e in s.events) else total
     def has(s, kind): return any(e[2] == kind for e in s.events)
+
+def script_of(args):
+    """The script a script engine was given; for commands typed straight into it just the option ("-c"), "" if neither.
+    ps shows the words with spaces between them, so a path that has spaces itself is put back together."""
+    rest = args.split()[1:]
+    for i, a in enumerate(rest):
+        if re.match(r"-[A-Za-z]*[ce]$", a): return a
+        if not a.startswith("-"):
+            if a.startswith("/"):
+                for n in range(i + 1, min(len(rest), i + 12) + 1):
+                    if os.path.isfile(" ".join(rest[i:n])): return " ".join(rest[i:n])
+            return a
+    return ""
 
 def identity(exe, args):
     """Who this is: the program, or for script engines the script it runs (so allowing python doesn't allow every script)."""
-    name = os.path.basename(exe)
-    if INTERP.match(name):
-        rest = args.split()[1:]
-        for i, a in enumerate(rest):
-            if a in ("-c", "-e"): return exe + " " + a
-            if not a.startswith("-"): return exe + " " + a
-    return exe
+    script = script_of(args) if INTERP.match(os.path.basename(exe)) else ""
+    return exe + " " + script if script else exe
+
+def admins_only(path):
+    """Can only an administrator change this file (it and every folder above it belong to root)?"""
+    while True:
+        try: st = os.lstat(path)
+        except OSError: return False
+        if st.st_uid != 0 or (st.st_mode & 0o022 and not stat.S_ISLNK(st.st_mode)): return False
+        if path == "/": return True
+        path = os.path.dirname(path)
+
+def addon_helpers():
+    """The helper programs that installed browser add-ons have registered (Chrome, Firefox and their relatives)."""
+    out = set()
+    for base in [os.path.join(h, "Library/Application Support") for h in HOMES] + ["/Library", "/Library/Application Support"]:
+        for deep in ("*", "*/*"):
+            for f in glob.glob(os.path.join(glob.escape(base), deep, "NativeMessagingHosts", "*.json")):
+                try:
+                    with open(f, encoding="utf-8", errors="replace") as j: out.add(os.path.realpath(json.load(j)["path"]))
+                except (OSError, ValueError, KeyError, TypeError): pass
+    return out
 
 def thread_ids(pid):
     """The thread numbers of a process (the number fs_usage prints after the program name)."""
@@ -148,6 +182,13 @@ def ps_table():
     return out
 
 SIGN_CACHE = {}
+def signed_app(path):
+    """Is this program itself signed by Apple or an identified developer, and unchanged? (The app's pictures and other
+    files aren't checked: that takes minutes for a big game.)"""
+    e = run(["codesign", "-dvv", path], timeout=10).stderr
+    return any(x in e for x in ("Authority=Software Signing", "Authority=Apple Mac OS Application Signing", "Authority=Developer ID Application")) \
+        and run(["codesign", "--verify", "--ignore-resources", path], timeout=15).returncode == 0
+
 def sign_class(path):
     """apple / developer / adhoc / unsigned / invalid / other (cached per file version)."""
     try: st = os.stat(path); key = (path, st.st_mtime_ns, st.st_size)
@@ -216,6 +257,7 @@ def entropy(b):
     return -sum(v / n * math.log2(v / n) for v in c.values())
 
 DATALESS = 0x40000000   # SF_DATALESS: the file or folder lives in the cloud; touching its contents downloads it
+def in_cloud(st): return getattr(st, "st_flags", 0) & DATALESS
 
 def broken_inside(ext, b):
     """The file type header is right but what follows it isn't (ransomware that keeps the first bytes so the type
@@ -236,7 +278,7 @@ def broken_inside(ext, b):
 def scrambled(path):
     """Random-looking contents that its name says shouldn't be random (what encryption leaves behind)."""
     try:
-        if os.lstat(path).st_flags & DATALESS: return False
+        if in_cloud(os.lstat(path)): return False
         with open(path, "rb") as f: b = f.read(65536)
     except OSError: return False
     if len(b) < 512: return False
@@ -261,7 +303,7 @@ class FileWatch(threading.Thread):
     """Polls modification times in the users' folders (FSEvents isn't reachable from the standard library)."""
     CAP = 250_000
     def __init__(self, roots, out):
-        super().__init__(daemon=True); self.roots = roots; self.out = out; self.prev = None; self.blocked = set(); self.capped = False
+        super().__init__(daemon=True); self.roots = roots; self.out = out; self.prev = None; self.blocked = set(); self.capped = False; self.heat = []
     def walk(self):
         # Documents first (the roots are in order of importance): if there are too many files to watch them all, a
         # flood of junk files elsewhere can't push the important folders out
@@ -281,19 +323,29 @@ class FileWatch(threading.Thread):
                     try:
                         if e.is_dir(follow_symlinks=False):
                             # a cloud placeholder (iCloud, Google Drive, OneDrive...) would be downloaded just by looking inside
-                            if n not in SKIP_DIRS and not n.endswith(SKIP_SUFFIX) and not e.stat(follow_symlinks=False).st_flags & DATALESS:
+                            if n not in SKIP_DIRS and not n.endswith(SKIP_SUFFIX) and not in_cloud(e.stat(follow_symlinks=False)):
                                 stack.append(e.path)
                         elif e.is_file(follow_symlinks=False):
                             st = e.stat(follow_symlinks=False)
-                            if not st.st_flags & DATALESS: cur[e.path] = (st.st_mtime_ns, st.st_size)
+                            if not in_cloud(st): cur[e.path] = (st.st_mtime_ns, st.st_size)
                     except OSError: pass
         return cur
     def run(self):
         try: self.watch()
         except Exception: self.out.put(("died", "the folder watch"))
+    def glance(self, cur, secs):
+        """The wait between full looks, which with a big photo library is long enough for thousands of files to be lost. So
+        every 5 s it checks a couple of thousand files spread over all the folders: two that changed end the wait."""
+        some = list(cur.items())[::max(1, len(cur) // 2000)]; end = time.time() + secs
+        def touched(p, v):
+            try: return os.lstat(p).st_mtime_ns != v[0]
+            except OSError: return True
+        while True:
+            time.sleep(min(5.0, max(0.0, end - time.time())))
+            if time.time() >= end or sum(1 for p, v in some if touched(p, v)) >= 2: return
     def watch(self):
         while True:
-            t0 = time.time(); cur = self.walk()
+            t0 = time.time(); cur = self.walk(); odd_ones = 0
             if self.prev is None:
                 self.out.put(("baseline", len(cur)))
             else:
@@ -315,13 +367,18 @@ class FileWatch(threading.Thread):
                     odd = ext not in KNOWN_EXT and (os.path.splitext(p)[0] in gone_set or os.path.splitext(p)[0] in gone_media)
                     if (p in renamed and (bad or odd)) or (p not in renamed and p in self.prev and bad): hits.append(p)
                     elif bad: fresh.append(p)       # a brand-new random file: only suspicious if originals vanish
+                odd_ones = len(hits) + (len(gone) if archives else min(len(fresh), len(gone)))
                 if hits or fresh or gone or archives:
                     self.out.put(("files", time.time(), [(p, cur[p][1]) for p in hits], [(p, cur[p][1]) for p in fresh],
                                   gone, archives))
             if len(cur) >= self.CAP and not self.capped:
                 self.capped = True; self.out.put(("capped", len(cur)))
             self.prev = cur
-            time.sleep(max(5.0, (time.time() - t0) * 9))      # at most a tenth of the time: a big photo library takes seconds to list
+            took = time.time() - t0
+            self.heat = [t for t in self.heat if t0 - t < 120] + [t0] * min(odd_ones, 3)
+            # files are being scrambled: look as often as possible, because who does it only shows in step with the files
+            if len(self.heat) >= 3: time.sleep(max(1.0, took * 1.5))
+            else: self.glance(cur, max(5.0, took * 9))      # at most a tenth of the time: a big photo library takes seconds to list
 
 # ---------------------------------------------------------------- clipboard: a crypto address swapped for another
 ADDR = [("bitcoin", re.compile(r"^(bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$")), ("ethereum", re.compile(r"^0x[a-fA-F0-9]{40}$")),
@@ -384,8 +441,9 @@ class Engine:
     def __init__(self, stick, roots, state, clipboard=True):
         self.stick = stick; self.roots = roots; self.st = state; self.q = queue.Queue()
         self.procs = {}; self.fbins = collections.deque(maxlen=200); self.global_events = []; self.global_level = 0
-        self.last_snapshot = 0; self.snap_proc = None; self.locked_down = False; self.network_warned = False
+        self.last_snapshot = 0; self.snap_proc = None; self.locked_down = False
         self.allow = set(state.data["allow"]); self.known = set(state.data["known"]); self.first_run = not self.known
+        self.helpers = set(); self.saving = []; self.alerts = self.scramblers = 0; self.last_alarm = 0; self.blocked = []; self.baseline = False
         self.noted = set(); self.persist_seen = None; self.snaps = None; self.mass_armed = 0; self.slow_armed = 0; self.clipboard = clipboard
         self.hits = {}; self.fresh = {}; self.gone = {}; self.arch = {}; self.pending = None     # path -> (time, size): each file counts once
         self.parents = self.my_ancestors()
@@ -401,7 +459,7 @@ class Engine:
     def refresh(self, now):
         t = ps_table()
         for pid in list(self.procs):
-            if pid not in t: del self.procs[pid]
+            if pid not in t: del self.procs[pid]; self.helpers.discard(pid)
         for pid, (ppid, uid, cpu, args) in t.items():
             p = self.procs.get(pid); ru = rusage(pid)
             if p is not None and ru and p.start is not None and ru[1] != p.start: p = None      # the number was reused
@@ -445,7 +503,9 @@ class Engine:
 
     def add(self, p, kind, pts, why, now):
         if self.skip(p) or (kind != "mass" and p.has(kind)): return
-        p.events.append((now, pts, kind, why)); score = p.score(now)
+        p.events.append((now, pts, kind, why))
+        if p.score(now) >= LEVEL["protect"] and all(e[2] in ("net", "cpu") for e in p.events): p.signed = signed_app(p.exe)
+        score = p.score(now)
         if score < LEVEL["protect"]:       # a new app going online is everyday life: a quiet note, once per program, not a warning
             if (p.ident, kind) not in self.noted: self.noted.add((p.ident, kind)); say(f"noted: '{p.name}' (process {p.pid}) {why} (score {score}; nothing happens below {LEVEL['protect']})")
         else: say(f"WARNING '{p.name}' (process {p.pid}) {why} (+{pts}, score {score})")
@@ -456,10 +516,25 @@ class Engine:
         if self.skip(p): return
         if TEMPISH.match(p.exe) and sign_class(p.exe) in ("unsigned", "adhoc", "invalid"):
             self.add(p, "unsigned", POINTS["unsigned"], "is an unsigned program running from Downloads or a temp folder", now)
-        if INTERP.match(p.name):
-            for _, exe in self.ancestors(p, table):
+        self.helpers.discard(p.pid)
+        if INTERP.match(os.path.basename(p.exe)):
+            for pid, exe in self.ancestors(p, table):
                 m = PARENT_APPS.search(exe or "")
+                if pid in self.helpers or m and self.expected_helper(p, m):       # what a known helper starts belongs to it
+                    self.helpers.add(p.pid)
+                    self.add(p, "script", POINTS["helper"], f"is a helper script that {m.group(1) if m else 'a browser add-on'} uses", now); break
                 if m: self.add(p, "script", POINTS["script"], f"is a script engine started by {m.group(1)}", now); break
+
+    def expected_helper(self, p, m):
+        """Does this script belong to the browser: part of the app itself, registered by an add-on (password managers and
+        download helpers work this way), or a file only an administrator can change? Never for commands typed straight into
+        a script engine or scripts in Downloads and temp folders; for Mail and Office only a part of the app itself counts."""
+        script = p.ident[len(p.exe) + 1:]
+        if not script.startswith("/") or TEMPISH.match(script) or not os.path.isfile(script): return False
+        script = os.path.realpath(script)
+        if TEMPISH.match(script): return False
+        if script.startswith(os.path.realpath(m.string[:m.end() - 1]) + "/"): return True
+        return not MAIL_OFFICE.match(m.group(1)) and (admins_only(script) or script in addon_helpers())
 
     def check_backup_delete(self, p, table, now):
         if p.ppid in self.parents: return
@@ -469,9 +544,9 @@ class Engine:
         if any(TERMINALS.search(e or "") for _, e in chain):
             say("WARNING Time Machine backups are being deleted from a Terminal window: if that wasn't you, start Repair from the stick")
             return
-        for pid, _ in chain[:2]:   # the program that ran the delete command, and the one that started that
-            q = self.procs.get(pid)
-            if q: self.add(q, "backup", POINTS["backup"], "deleted Time Machine backups", now)
+        who = [q for q in (self.procs.get(pid) for pid, _ in chain[:2]) if q]   # the program that ran the delete command, and the one that started that
+        for q in who: self.add(q, "backup", POINTS["backup"], "deleted Time Machine backups", now)
+        if not who: self.global_add(POINTS["backup"], "Time Machine backups were deleted by a program that has already ended", now)
 
     def check_cpu(self, p, now):
         if self.skip(p) or not self.is_new(p): return
@@ -569,6 +644,7 @@ class Engine:
             self.slow_armed = slow + MASS_SLOW; size = slow_size
             what = f"{slow} files in your folders were rewritten into scrambled data or renamed in the last {WINDOW // 60} minutes"
         else: return
+        self.last_alarm = now
         names = sorted({os.path.splitext(p)[1].lower()[:12] or "no extension" for p in list(self.hits)[-50:]})[:3]
         say(f"ALERT {what}" + (f" ({', '.join(names)})" if names else ""))
         self.protect("files are being scrambled", now)          # protect first: the snapshot starts before anything else
@@ -578,6 +654,8 @@ class Engine:
 
     def blame(self, who, now):
         for p in who:
+            # changed files that only come to light now were changed just before it was frozen: not a reason to go further
+            if str(p.pid) in self.st.data["frozen"]: continue
             first = not p.has("mass")
             self.add(p, "mass", POINTS["mass"] if first else POINTS["mass_more"],
                      "is rewriting files in your folders" if first else "is still rewriting files", now)
@@ -671,7 +749,7 @@ class Engine:
         for p in list(self.procs.values()):
             s = p.score(now)
             if s < LEVEL["protect"] or self.skip(p): continue
-            if p.level < 1: p.level = 1; self.protect(f"'{p.name}' (process {p.pid}) is behaving like malware", now)
+            if p.level < 1: p.level = 1; self.protect(f"'{p.name}' (process {p.pid}) did something malware often does", now)
             if s >= max(LEVEL["freeze"], p.floor) and p.level < 2:
                 p.level = 2; self.protect(f"'{p.name}' is about to be frozen", now); self.freeze(p, now)
             if s >= max(LEVEL["lockdown"], p.floor + 30) and p.level < 3:
@@ -679,6 +757,7 @@ class Engine:
 
     def protect(self, why, now):
         """Step 1: a Time Machine local snapshot. Started without waiting, so the freeze isn't delayed."""
+        self.alerts += 1
         if now - self.last_snapshot < 600: return
         self.last_snapshot = now
         if DRY: say(f"DRY-RUN would take a Time Machine snapshot now ({why})"); return
@@ -692,7 +771,7 @@ class Engine:
         m = re.search(r"(\d{4}-\d{2}-\d{2}-\d{6})", out)
         if m:
             self.st.data["snapshots"].append(m.group(1)); self.st.save()
-            say(f"FIXED snapshot {m.group(1)} taken: files can be put back from it (Time Machine > Browse, or 'Repair' on the stick)")
+            say(f"FIXED snapshot {m.group(1)} taken: files can be put back from it with Time Machine")
         else:
             say("WARNING the snapshot didn't work (needs Live protection to run as administrator): copy important files to the stick now")
 
@@ -713,21 +792,23 @@ class Engine:
         self.st.data["frozen"][str(p.pid)] = dict(name=p.name, ident=tidy(p.ident), exe=p.exe, start=p.start, since=now)
         self.st.save()
         say(f"FIXED froze '{p.name}' (process {p.pid}): it can't do anything more. Nothing was deleted. "
-            f"Allow it: behaviour-mac.py allow {p.pid}")
-        self.save_evidence(p)
-        if not self.network_warned:
-            self.network_warned = True
-            say("macOS can't block the network for one program: if it scores higher, all network goes off (step 3)")
+            f"If it's a program you trust, open Terminal and paste: {how('allow', p.pid)}")
         notify(f"Unbrick froze '{p.name}': it was behaving like malware. Nothing was deleted.")
+        self.last_alarm = now; parents = [os.path.basename(e or "?") for _, e in self.ancestors(p, {}, 6)]
+        t = threading.Thread(target=self.save_evidence, args=(p, parents), daemon=True)      # up to a minute: the watch goes on meanwhile
+        self.saving.append(t); t.start()
+        if p.has("mass"):
+            self.scramblers += 1
+            if self.scramblers >= 2: self.lockdown("more than one program is scrambling files")
 
-    def save_evidence(self, p):
+    def save_evidence(self, p, parents):
         d = os.path.join(self.qdir, time.strftime("%Y%m%d-%H%M%S") + f"-{re.sub(r'[^A-Za-z0-9._-]', '_', p.name)}-{p.pid}")
         try: os.makedirs(d, exist_ok=True)
         except OSError: say("WARNING the stick is full or read-only: the frozen program's details were not saved"); return
         script = p.ident[len(p.exe) + 1:] if p.ident != p.exe else ""
         info = dict(name=p.name, pid=p.pid, program=tidy(p.exe), runs=tidy(script), program_sha256=sha256(p.exe),
                     script_sha256=sha256(script) if script and os.path.isfile(script) else "", signature=sign_class(p.exe),
-                    reasons=[e[3] for e in p.events], parents=[os.path.basename(e or "?") for _, e in self.ancestors(p, {}, 6)])
+                    reasons=[e[3] for e in p.events], parents=parents)
         try:
             with open(os.path.join(d, "details.json"), "w") as f: json.dump(info, f, indent=1)
         except OSError: pass
@@ -750,7 +831,7 @@ class Engine:
         off = network_off()
         # keep what an earlier lockdown switched off, or 'network-on' could never bring it back
         self.st.data["network_off"] = [x for x in self.st.data["network_off"] if x not in off] + off; self.st.save()
-        say(f"FIXED network off ({len(off)} connection(s)). Turn it back on: behaviour-mac.py network-on" if off
+        say(f"FIXED network off ({len(off)} connection(s)). Once Repair has run, turn it back on: {how('network-on')}" if off
             else "WARNING could not switch the network off: unplug the cable / turn Wi-Fi off by hand now")
         notify("Unbrick cut the network: something is behaving like ransomware or spyware. Don't restart until you've run Repair.")
 
@@ -767,7 +848,9 @@ class Engine:
         if self.clipboard: ClipWatch(self.q).start()
         say(f"behaviour watch on: {len(self.roots)} folder(s), every program, start-up entries, backups"
             + (", clipboard" if self.clipboard else "") + (" (DRY-RUN: nothing will be changed)" if DRY else ""))
-        say("note: a Mac can't block a write before it happens without Apple's Endpoint Security permission: Unbrick reacts within seconds and snapshots first")
+        say("note: Unbrick reacts within seconds of an attack, not before it, so a few files can be hit. That's why it takes a snapshot of the disk first")
+        for pid, f in list(self.st.data["frozen"].items()):
+            if frozen_ok(self.st, int(pid)): say(f"WARNING '{f['name']}' (process {pid}) is still frozen from last time. If you trust it: {how('allow', pid)}")
         t0 = time.time(); tick = 0
         while not seconds or time.time() - t0 < seconds:
             now = time.time(); tick += 1
@@ -775,26 +858,39 @@ class Engine:
             while True:
                 try: ev = self.q.get_nowait()
                 except queue.Empty: break
-                if ev[0] == "files": self.on_files(ev, now)
+                if ev[0] == "files": self.on_files(ev, now); self.escalate(now)      # freeze first, look at the rest after
                 elif ev[0] == "capped": say(f"WARNING there are too many files to watch them all ({ev[1]}): Documents, Desktop and Pictures are watched first")
-                elif ev[0] == "baseline": say(f"watching {ev[1]} files in your folders")
-                elif ev[0] == "blocked": say(f"WARNING macOS won't let Unbrick see {tidy(ev[1])}: give it Full Disk Access (System Settings > Privacy & Security)")
+                elif ev[0] == "baseline": self.baseline = True; say(f"watching {ev[1]} files in your folders")
+                elif ev[0] == "blocked": self.blocked.append(tidy(ev[1]))
                 elif ev[0] == "died": say(f"WARNING {ev[1]} stopped: start Live protection again")
                 elif ev[0] == "clip":
                     say(f"ALERT a copied {ev[1]} address was swapped for a different one: check the address before you pay anything")
                     self.global_add(LEVEL["protect"], "clipboard rewriting", now)
                     for p in self.procs.values():
                         if self.is_new(p) and not self.skip(p): self.add(p, "clip", POINTS["clip"], "was running when the clipboard was rewritten", now)
+            if self.blocked and self.baseline:      # one line for all of them, not one each
+                say(f"WARNING macOS won't let Unbrick see {', '.join(dict.fromkeys(self.blocked))}, so files there aren't watched. To include them: System Settings > "
+                    "Privacy & Security > Full Disk Access, switch Unbrick on, then start Live protection again"); self.blocked = []
             if tick % 15 == 1: self.check_network(now)
             if tick % 5 == 1: self.check_persistence(now); self.reload(now)
             if tick % 60 == 1: self.check_snapshots(now)
             if tick % 600 == 0:   # programs that behaved for an hour become known
-                self.known |= {p.ident for p in self.procs.values() if now - p.seen > 3600 and not p.events}
+                self.known |= {p.ident for p in self.procs.values() if now - p.seen > 3600 and all(e[2] == "net" for e in p.events)}
                 self.st.data["known"] = sorted(self.known); self.st.save()
             if tick % 2 == 0: self.follow_up(now)
             self.escalate(now); self.snapshot_done()
-            took = time.time() - now; time.sleep(max(1.0 - took, took * 4))      # never more than a fifth of one core, however slow the Mac
-        say("behaviour watch stopped")
+            took = time.time() - now       # about a fifth of one core at most, however slow the Mac; but flat out during an attack
+            attack = self.pending or time.time() - self.last_alarm < 60
+            time.sleep(max(0.0, 1.0 - took) if attack else max(1.0 - took, min(took * 4, 5.0)))
+
+    def goodbye(self):
+        """The last lines: what it comes down to, and the best next step."""
+        for t in self.saving: t.join(20)
+        self.st.load()        # something may have been allowed from Terminal meanwhile
+        left = [(pid, f["name"]) for pid, f in list(self.st.data["frozen"].items()) if frozen_ok(self.st, int(pid))]
+        for pid, name in left: say(f"'{name}' (process {pid}) stays frozen. If you trust it: {how('allow', pid)}")
+        if self.st.data["network_off"]: say(f"the network is still off. To turn it back on: {how('network-on')}")
+        say("Live protection stopped. " + ("Something looked wrong (see the ALERT lines above): run Scan and Fix now." if self.alerts or left else "Nothing harmful was seen."))
 
 # ---------------------------------------------------------------- network and notifications
 def hardware_ports():
@@ -835,11 +931,13 @@ def frozen_ok(st, pid):
 def cmd(argv, st):
     c = argv[0]; arg = argv[1] if len(argv) > 1 else ""
     if c == "status":
-        for pid, f in st.data["frozen"].items():
+        for pid, f in [x for x in list(st.data["frozen"].items()) if frozen_ok(st, x[0])]:
             print(f"frozen: '{f['name']}' (process {pid}) since {time.strftime('%H:%M', time.localtime(f['since']))}")
         if st.data["network_off"]: print(f"network switched off by Unbrick: {', '.join(x['dev'] for x in st.data['network_off'])}")
         if st.data["snapshots"]: print(f"snapshots taken: {', '.join(st.data['snapshots'][-5:])}")
-        if not (st.data["frozen"] or st.data["network_off"]): print("nothing frozen, network untouched")
+        if st.data["frozen"]: print(f"Plug in the stick and run Scan and Fix. If you trust the program: {how('allow', list(st.data['frozen'])[-1])}")
+        if st.data["network_off"]: print(f"To switch the network back on: {how('network-on')}")
+        if not (st.data["frozen"] or st.data["network_off"]): print("Nothing is frozen and the network was left alone.")
         return 0
     if c == "network-on":
         was = st.data["network_off"]
@@ -900,7 +998,13 @@ def main():
     try: seconds = float(opts["--seconds"])
     except ValueError: seconds = 0
     if not DRY: os.nice(10)       # the person's own programs come first
-    Engine(stick, roots, st, clipboard).loop(seconds)
+    def stop(*_): raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)       # the app's Stop button
+    e = Engine(stick, roots, st, clipboard)
+    try: e.loop(seconds)
+    except KeyboardInterrupt: pass
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    e.goodbye()
     return 0
 
 if __name__ == "__main__":

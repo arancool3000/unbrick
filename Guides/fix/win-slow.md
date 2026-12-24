@@ -1,6 +1,6 @@
 # Windows PC is slow
 
-keywords: slow sluggish laggy takes forever freezing hangs high cpu 100% disk usage fan loud crawling
+keywords: slow sluggish laggy speed up make faster clean up low memory out of memory takes forever freezing hangs high cpu 100% disk usage fan loud crawling
 os: Windows
 tool: slowpc, lifesupport
 
@@ -28,4 +28,3 @@ tool: slowpc, lifesupport
 
 ## When to stop and get a pro
 - The disk shows SMART warnings, clicks, or the PC is slow even in Safe Mode: the hardware may be failing.
-- Always back up important files before bigger fixes.

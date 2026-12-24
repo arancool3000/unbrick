@@ -23,6 +23,7 @@ one line per case, the same file and fields learn.sh writes (old cases without h
 Standard library only; exit code 3 means "could not do it" so learn.sh can fall back to its own jq path.
 """
 import functools, json, os, platform, re, socket, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Windows' small Python does not look beside the script
 
 STICK = os.environ.get("UNBRICK_STICK") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OS = platform.system()      # Linux / Darwin / Windows
@@ -55,7 +56,8 @@ def _read(path, n=4096):
 
 
 GENERIC = {"root", "localhost", "pi", "ubuntu", "debian", "admin", "administrator", "user", "guest", "test", "kali",
-           "fedora", "live", "liveuser", "rescue", "sysrescue", "default", "owner", "system", "home", "computer"}
+           "fedora", "live", "liveuser", "rescue", "sysrescue", "default", "owner", "system", "home", "computer",
+           "vm", "server", "desktop", "laptop", "linux", "windows", "mac", "macbook", "pc", "nas"}
 
 
 @functools.lru_cache(maxsize=1)
@@ -67,6 +69,8 @@ def _me():
     if os.environ.get("COMPUTERNAME"): hosts.add(os.environ["COMPUTERNAME"])
     for k in ("USER", "USERNAME", "LOGNAME", "SUDO_USER"):
         if os.environ.get(k): users.add(os.environ[k])
+    home = os.environ.get("UNBRICK_HOME")         # run as administrator, the names above are only "root": this is the person
+    if home: users.add(re.split(r"[\\/]", home.rstrip("\\/"))[-1])
     try:
         import getpass
         users.add(getpass.getuser())
@@ -89,6 +93,21 @@ def anon(s):
     s = re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}", "IP", s)
     s = re.sub(r"[0-9a-fA-F]{24,}", "ID", s)
     return s
+
+
+def private(s, command=False):
+    """For what is kept on the stick: also no passwords, recovery keys, e-mail addresses or Wi-Fi names (redact.py)."""
+    try:
+        import redact
+        s = redact.redact(s, system=False, stick=None)
+    except Exception:
+        s = re.sub(r"\d{6}(?:[\s-]?\d{6}){7}|\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){5}\b", "[SECRET]", s)
+        s = re.sub(r"(?i)(pass(?:word|phrase|wd)?|psk|token)(\s*[=:]\s*)\S+", r"\1\2[SECRET]", s)
+    if command:
+        word = r"(?:\"[^\"]*\"|'[^']*'|\S+)"
+        s = re.sub(r"(?i)\b(pass(?:word|phrase)?\s+|wifi\s+connect\s+)" + word, r"\1[SECRET]", s)
+        s = re.sub(r"(?i)\becho\s.+?(?=\s*\|\s*(?:sudo|su|cryptsetup|passwd|chpasswd)\b)", "echo [SECRET]", s)
+    return anon(s)
 
 
 def problems(text):
@@ -462,6 +481,7 @@ def cmd_recall(report):
     if not cases: return 0
     k, s = keys(text), signature(text)
     if not k and not s: return 0
+    if not rank(cases, k, s, {}, 1): return 0        # nothing alike: don't spend seconds asking what computer this is
     for row in rank(cases, k, s, hardware()):
         print(describe(*row))
     return 0
@@ -473,18 +493,18 @@ def cmd_record(report, ailog, fixed):
     cmds = []
     try:
         with open(ailog, encoding="utf-8", errors="replace") as f:
-            cmds = [anon(l[2:].rstrip("\n")) for l in f if l.startswith("$ ")]
+            cmds = [private(l[2:].rstrip("\n"), True) for l in f if l.startswith("$ ")]
     except OSError:
         pass
     case = {"date": time.strftime("%Y-%m-%d"), "os": "%s %s" % (platform.system(), platform.machine()),
-            "problems": [anon(p) for p in problems(text)], "commands": cmds, "fixed": fixed,
+            "problems": [private(p) for p in problems(text)], "commands": cmds, "fixed": fixed,
             "keys": keys(text), "sig": signature(text), "hw": hardware()}
     line = json.dumps(case, ensure_ascii=False) + "\n"
     os.makedirs(os.path.dirname(db_path()), exist_ok=True)
     with open(db_path(), "a", encoding="utf-8") as f:     # one write of one line: a half case is never saved
         f.write(line)
     try:
-        print("Saved to the stick's memory (%d repairs learned so far)." % len(load_cases(10 ** 9)))
+        print("Saved to the stick's memory. Repairs learned so far: %d." % len(load_cases(10 ** 9)))
     except (OSError, ValueError):
         pass        # saved already; a closed output must not make learn.sh save it a second time
     return 0

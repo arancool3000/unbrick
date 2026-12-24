@@ -26,4 +26,3 @@ tool: paperprinter
 
 ## When to stop and get a pro
 - Hardware error codes on the printer's own screen.
-- Always back up important files before bigger fixes.

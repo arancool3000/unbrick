@@ -12,12 +12,19 @@ $Stick = if ($env:UNBRICK_STICK) { $env:UNBRICK_STICK } else { Split-Path -Paren
 $script:Run = $null; $script:QBase = $null
 
 function Say($t)   { Write-Host $t }
-function Found($t) { Write-Host "FOUND: $t" }
+$script:Hits = @(); $script:Seen = 0
+function Found($t) { $script:Hits += $t; Write-Host "FOUND: $t" }
 function Fixed($t) { Write-Host ("{0} FIXED {1}" -f (Get-Date -Format 'HH:mm:ss'), $t) }
 function Warn($t)  { Write-Host ("{0} WARNING {1}" -f (Get-Date -Format 'HH:mm:ss'), $t) }
 function Note($t)  { Write-Host "  $t" }
 function Tip($t)   { Write-Host "  TIP: $t" }
-function Step($t)  { Write-Host ""; Write-Host "[hardware] $t" }
+function Hint($t)  { if ($Cmd -ne 'scan' -or $script:Hits.Count -gt $script:Seen) { Tip $t } }      # in the full check: only where something was found
+function Step($t)  { $script:Seen = $script:Hits.Count; Write-Host ""; Write-Host "[hardware] $t" }
+function Closing {   # one last line: what was found and the best next step
+  $n = $script:Hits.Count; Say ""
+  if ($n -eq 0) { Say $(if (IsAdmin) { "Result: nothing wrong found with the hardware Unbrick can check." } else { "Result: nothing wrong seen, but this isn't an all-clear: some checks need administrator rights." }) }
+  elseif ($n -eq 1) { Say "Result: 1 thing found. $($script:Hits[0])." }
+  else { Say "Result: $n things found. Start with this one: $($script:Hits[0])." } }
 function Ask($q, [bool]$autoOk) {
   if ($Mode -eq 'scan') { Note "$q -> skipped (scan only)"; return $false }
   if ($Mode -eq 'auto') { if ($autoOk) { Note "$q -> yes (automatic, can be undone)"; return $true }; Note "$q -> skipped (a person has to say yes to this one)"; return $false }
@@ -114,8 +121,8 @@ function Ram-Check {
   if ($whea -gt 0) { Found "the processor reported $whea hardware error(s): often memory, sometimes the CPU, overheating or unstable overclock/XMP settings" }
   $bl = ''; try { $bl = (& bcdedit /enum '{badmemory}' 2>$null | Out-String) } catch {}
   if ($bl -match 'badmemorylist') { Note "bad memory is already fenced off (bcdedit badmemorylist)" }
-  Tip "Test: run 'Windows Memory Diagnostic' (mdsched) or boot this stick and choose MemTest86+ (2 passes)."
-  Tip "MemTest86+ shows the failing addresses; gadgets hw ram-fence 0x<address> ... tells Windows to avoid them until the memory is replaced." }
+  Hint "Test: run 'Windows Memory Diagnostic' (mdsched) or boot this stick and choose MemTest86+ (2 passes)."
+  Hint "MemTest86+ shows the failing addresses; gadgets hw ram-fence 0x<address> ... tells Windows to avoid them until the memory is replaced." }
 
 function Ram-Fence($addrs) {
   if (-not $addrs -or $addrs.Count -eq 0) { Say "  Use: ram-fence 0xADDRESS [0xADDRESS ...]"; return }
@@ -153,9 +160,13 @@ function Disk-Check {
       if ($d.HealthStatus -ne 'Healthy' -or ($rc -and ($rc.ReadErrorsUncorrected -gt 0 -or $rc.Wear -ge 90))) {
         Found "$($d.FriendlyName) is failing: copy it before repairing anything (boot this stick > Rescuezilla or SystemRescue, then: gadgets hw clone)" } }
   } catch { Note "disk health isn't available on this Windows" }
-  $bad = @(Events 'System' @(7, 51, 153) 30 $null | Where-Object { $_.ProviderName -match 'disk|Ntfs|stor' }).Count
-  if ($bad -gt 0) { Found "Windows logged $bad disk read/write error(s) in the last 30 days: copy the disk first, then repair the copy" } else { Note "no disk errors in the event log" }
-  Tip "A failing disk gets worse with every read: copy first (boot this stick > SystemRescue > gadgets hw clone), repair the copy, never the original." }
+  $ev = @(Events 'System' @(7, 51, 153) 30 $null | Where-Object { $_.ProviderName -match 'disk|Ntfs|stor' })
+  $bad = @($ev | Where-Object { $_.Id -eq 7 }).Count; $slow = $ev.Count - $bad
+  if ($bad -gt 0) { Found "Windows logged $bad damaged spot(s) on a disk in the last 30 days: copy the disk first, then repair the copy" }
+  # 51 and 153 are retries: pulling out a USB stick makes a few, so only a pile of them counts
+  elseif ($slow -ge 10) { Found "Windows had to ask a disk again $slow times in the last 30 days: copy your files off, then check the disk's cable" }
+  else { Note "no disk errors to worry about in the event log" }
+  Hint "A failing disk gets worse with every read: copy first (boot this stick > SystemRescue > gadgets hw clone), repair the copy, never the original." }
 
 # ------------------------------------------------------------------ battery and power
 function Battery-Info {
@@ -184,8 +195,8 @@ function Battery-Check {
   Note ("charge {0}%, {1}; holds {2}% of its original capacity{3}" -f $b.pct, $(if ($b.ac) { 'charger connected' } else { 'on battery' }), $(if ($b.health) { $b.health } else { '?' }), $(if ($b.cyc) { " after $($b.cyc) charge cycles" } else { '' }))
   if ($b.health -and $b.health -lt 80) { Found "the battery is worn ($($b.health)% of original): keep long repairs on the charger and plan a replacement" }
   if (-not $b.ac) { Warn "on battery now: connect the charger before long repairs" }
-  Tip "Many laptops can stop charging at 80% to slow wear: look for 'battery care', 'conservation mode' or 'battery health charging' in the maker's app (Lenovo Vantage, MyASUS, Dell Power Manager, HP) or the BIOS."
-  Tip "A swollen battery (case or touchpad pushed up) is dangerous: stop using the laptop on battery and have it replaced." }
+  Hint "Many laptops can stop charging at 80% to slow wear: look for 'battery care', 'conservation mode' or 'battery health charging' in the maker's app (Lenovo Vantage, MyASUS, Dell Power Manager, HP) or the BIOS."
+  Hint "A swollen battery (case or touchpad pushed up) is dangerous: stop using the laptop on battery and have it replaced." }
 
 # ------------------------------------------------------------------ heat
 function Heat($secs) {
@@ -194,17 +205,21 @@ function Heat($secs) {
   $csv = $null; try { New-Item -ItemType Directory -Force -Path (Join-Path $Stick 'Reports') | Out-Null; $csv = Join-Path $Stick ("Reports\heat-{0}.csv" -f (Get-Date -Format 'yyyy-MM-dd_HHmmss')); Set-Content $csv 'time,sensor,celsius' } catch { $csv = $null }
   $max = 0
   for ($i = 0; $i -lt $n; $i++) {
+    if ($i -gt 0) { Start-Sleep -Seconds 1 }
     try { foreach ($z in @(Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop)) {
         $c = [math]::Round($z.CurrentTemperature / 10 - 273.15); if ($c -gt $max -and $c -lt 150) { $max = $c }
         if ($csv) { Add-Content $csv ("{0},{1},{2}" -f (Get-Date -Format 'HH:mm:ss'), ($z.InstanceName -replace '[^A-Za-z0-9_]', ''), $c) } } } catch {}
-    Start-Sleep -Seconds 1 }
+    if ($max -eq 0) { break } }      # no sensor answers here: waiting won't change that
+  if ($csv -and $max -eq 0) { Remove-Item $csv -ErrorAction SilentlyContinue }
   if ($max -gt 0) { Note "hottest reading: $max C" } else { Note "this PC doesn't report temperatures to Windows tools (the maker's app or the BIOS shows them)" }
   if ($max -ge 90) { Found "the PC reaches $max C: it is overheating" } elseif ($max -ge 80) { Warn "the PC runs hot ($max C)" }
-  $thr = @(Events 'System' 37 7 'Microsoft-Windows-Kernel-Processor-Power').Count
-  if ($thr -gt 0) { Found "Windows logged $thr time(s) in the last week that the firmware slowed the processor down (usually heat or a weak charger)" }
+  # one entry per processor core, and healthy laptops write a few on battery: it counts when it happens on most days
+  $thr = @(Events 'System' 37 7 'Microsoft-Windows-Kernel-Processor-Power' | ForEach-Object { $_.TimeCreated.Date } | Select-Object -Unique).Count
+  if ($thr -ge 4) { Found "the PC slowed its processor down on $thr of the last 7 days: usually heat or a charger that is too weak" }
+  elseif ($thr -gt 0) { Note "the PC slowed its processor down on $thr of the last 7 days (normal now and then on battery)" }
   Note "busiest programs (processor time since they started):"
   try { Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 | ForEach-Object { Note ("  {0}" -f $_.ProcessName) } } catch {}
-  if ($max -ge 80 -or $thr -gt 0) {
+  if ($max -ge 80 -or $thr -ge 4) {
     Tip "Close or update a program that stays near 100% in Task Manager. Clean the vents and fan (compressed air, PC off); keep laptops off soft surfaces."
     Tip "Older PCs: dried thermal paste after 5+ years; a repair shop can replace it." } }
 
@@ -217,22 +232,22 @@ function Clock-Check {
     try { $x = [xml]$e.ToXml(); $nt = [datetime]($x.Event.EventData.Data | Where-Object { $_.Name -eq 'NewTime' }).'#text'; $ot = [datetime]($x.Event.EventData.Data | Where-Object { $_.Name -eq 'OldTime' }).'#text'
       if (($nt - $ot).TotalDays -gt 1) { $back++ } } catch {} }
   if ($back -gt 0) { Found "the clock was more than a day behind $back time(s) in 90 days and had to be corrected: the CMOS battery is probably flat" } else { Note "no clock resets found" }
-  Tip "A flat CMOS battery (a coin cell, often CR2032) makes the PC forget the date and BIOS settings at every power cut. It costs a few euros; until then keep the PC plugged in and let Windows set the time from the internet." }
+  Hint "A flat CMOS battery (a coin cell, often CR2032) makes the PC forget the date and BIOS settings at every power cut. It is cheap to replace; until then keep the PC plugged in and let Windows set the time from the internet." }
 
 # ------------------------------------------------------------------ main
 try {
   switch ($Cmd) {
-    'scan'        { Display-Check; Ram-Check; Disk-Check; Battery-Check; Heat 5; Clock-Check }
-    'display'     { Display-Check }
+    'scan'        { Display-Check; Ram-Check; Disk-Check; Battery-Check; Heat 5; Clock-Check; Closing }
+    'display'     { Display-Check; Closing }
     'display-fix' { Display-Fix ($Rest | Select-Object -First 1) }
-    'ram'         { Ram-Check }
+    'ram'         { Ram-Check; Closing }
     'ram-fence'   { Ram-Fence $Rest }
-    'disk'        { Disk-Check }
+    'disk'        { Disk-Check; Closing }
     'clone'       { Say "  Copying a failing disk is done from the stick's rescue system: restart, boot the stick, choose SystemRescue, then run: gadgets hw clone /dev/<disk> <file on another disk>" }
-    'battery'     { Battery-Check }
+    'battery'     { Battery-Check; Closing }
     'power-check' { if (Power-Check $false) { exit 0 } else { exit 1 } }
-    'heat'        { Heat ($Rest | Select-Object -First 1) }
-    'clock'       { Clock-Check }
+    'heat'        { Heat ($Rest | Select-Object -First 1); Closing }
+    'clock'       { Clock-Check; Closing }
     'undo'        { Do-Undo ($Rest | Select-Object -First 1) }
     'runs'        { $b = QBase; if ($b) { Get-ChildItem $b -Directory | Select-Object -Last 20 | ForEach-Object { Note $_.Name } } }
     default       { Say "  Unknown: $Cmd. Use: scan, display, display-fix tdr, ram, ram-fence, disk, battery, power-check, heat, clock, undo" }

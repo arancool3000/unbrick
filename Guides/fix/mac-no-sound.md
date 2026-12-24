@@ -22,4 +22,3 @@ tool: audio
 
 ## When to stop and get a pro
 - No output devices listed at all.
-- Always back up important files before bigger fixes.

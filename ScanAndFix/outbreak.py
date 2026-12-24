@@ -6,7 +6,7 @@ each with an exact, published fix recipe.
     outbreak.py list                      every recipe the stick knows, with sources
     outbreak.py show <id>                 the recipe in plain English
     outbreak.py fix <id|matched> [--confirm FIX]   run the recipe (asks first; records how to undo it)
-    outbreak.py undo <id>                 reverse what fix did
+    outbreak.py undo [<id>]               reverse what fix did (no id: the most recent fix)
     outbreak.py update                    fetch new recipes from the Unbrick server (accepted only if signed)
 
 Options: --root DIR   the Windows drive to work on from outside (boot menu / WinPE / a mounted disk).
@@ -250,23 +250,30 @@ def check(c, ctx):
 def scan(recipes, ctx, quiet=False):
     hits, maybe, unsure = [], [], []
     if not quiet:
-        say("Known outbreaks: is this one of the mass-bricking incidents with a published fix?")
-        say(f"  Windows: {'found at ' + ctx.root + (' (from outside)' if ctx.offline else '') if ctx.root else 'not on this computer'}")
+        say(f"Checking for {len(recipes)} known faults that broke many devices at once, each with a published fix...")
+        if ctx.offline: say(f"  Windows: {'found at ' + ctx.root + ' (from outside)' if ctx.root else 'not found on any drive'}")
     for r in sorted(recipes.values(), key=lambda r: r["date"]):
         res = check(r["detect"], ctx)
         if res is True: hits.append(r)
         elif res is None: (maybe if r.get("ask_if_unknown") else unsure).append(r)
-    for r in hits: say(f"  !! This {'phone' if 'android' in r['platforms'] else 'device' if 'windows' not in r['platforms'] else 'PC'} matches: {r['title']}")
-    for r in hits: say(f"     Fix: outbreak.py fix {r['id']}   (details: outbreak.py show {r['id']})")
-    if not recipes: say("  !! The outbreak list is missing from the stick, so nothing was checked. Prepare the stick again.")
-    elif not hits: say(f"  OK No known outbreak matches ({len(recipes) - len(maybe) - len(unsure)} checked; phones only if one is plugged in and unlocked).")
+    remember(hits)
+    if quiet: return hits
+    for r in hits: say(f"  !! This {'phone' if 'android' in r['platforms'] else 'device' if 'windows' not in r['platforms'] else 'PC'} matches: {r['title']}"); say("     " + r.get("summary", ""))
     for r in unsure: say(f"  !! Couldn't check for: {r['title']}. Run Unbrick as administrator and try again.")
-    for r in maybe: say(f"  ?  Can't check from here: {r['title']}. If you own one: outbreak.py show {r['id']}")
+    if maybe and not hits:
+        say("  Not checked, because Unbrick can't see them from here. If you own one that stopped working, use Fix with its id for the steps:")
+        for r in maybe: say(f"     {r['id']}   {r['title']}")
+    if not recipes: say("  !! The outbreak list is missing from the stick, so nothing was checked. Prepare the stick again.")
+    elif hits: say("  Next: press Fix (" + " or ".join(f"outbreak.py fix {r['id']}" for r in hits) + ")")
+    else: say(f"  OK No known outbreak matches ({len(recipes) - len(maybe) - len(unsure)} checked; phones only if one is plugged in and unlocked).")
+    return hits
+
+def remember(hits):
+    """For the app's main screen."""
     try:
         os.makedirs(HOME, exist_ok=True)
-        json.dump({"when": time.strftime("%F %H:%M"), "matches": [{"id": r["id"], "title": r["title"]} for r in hits]}, open(LAST, "w"))
+        with open(LAST, "w") as f: json.dump({"when": time.strftime("%F %H:%M"), "matches": [{"id": r["id"], "title": r["title"]} for r in hits]}, f)
     except OSError: pass
-    return hits
 
 def show(r):
     say(f"{r['title']}  ({r['date']}; {', '.join(r['platforms'])})")
@@ -287,7 +294,9 @@ def describe(s):
 
 # ---------------------------------------------------------------- fix / undo
 def load_state():
-    try: return json.load(open(STATE))
+    try:
+        with open(STATE) as f: st = json.load(f)
+        return st if isinstance(st, dict) else {}
     except (OSError, ValueError): return {}
 def save_state(s):
     os.makedirs(HOME, exist_ok=True); tmp = STATE + ".tmp"
@@ -367,13 +376,14 @@ def do_step(s, ctx, done):
 
 def fix(recipes, rid, ctx, confirm):
     if rid == "matched":
-        hits = scan(recipes, ctx)
-        if not hits: return
+        hits = scan(recipes, ctx, quiet=True)
+        if not hits: scan(recipes, ctx); return
         for r in hits: fix(recipes, r["id"], ctx, confirm)
         return
     r = recipes.get(rid)
     if not r: raise Nope(f"No recipe called {rid}. See: outbreak.py list")
-    show(r)
+    if confirm == "FIX": say(r["title"])      # already said yes: no need for the whole recipe again
+    else: show(r)
     if any(s["action"] != "guide" for s in r["fix"]):
         if check(r["detect"], ctx) is False: say("  Note: this computer doesn't look affected; the steps will probably find nothing to do.")
         if confirm != "FIX":
@@ -389,12 +399,15 @@ def fix(recipes, rid, ctx, confirm):
     finally:
         if done:
             st.setdefault(rid, []).append({"when": time.strftime("%F %T"), "root": ctx.root, "offline": ctx.offline, "done": done}); save_state(st)
-            say(f"  Undo with: outbreak.py undo {rid}")
+            say(f"  Undo puts it back (outbreak.py undo {rid})")
+            scan(recipes, Ctx(ctx.root, ctx.offline), quiet=True)      # the app's main screen shows what the last scan found
     for n in r.get("after", []): say("  Next: " + n)
 
 def undo(recipes, rid, ctx):
-    st = load_state(); runs = st.get(rid) or []
-    if not runs: raise Nope(f"Nothing to undo for {rid}.")
+    st = load_state()
+    if rid in ("", "matched"): rid = max((k for k in st if st[k]), key=lambda k: st[k][-1].get("when", ""), default="")   # the most recent fix
+    runs = st.get(rid) or []
+    if not runs: raise Nope("Nothing to undo: no outbreak fix has changed anything on this computer." if not rid else f"Nothing to undo for {rid}.")
     last = runs.pop(); left = []
     for d in reversed(last["done"]):
         a = d["action"]
@@ -419,7 +432,7 @@ def undo(recipes, rid, ctx):
         if s["action"] == "guide":
             for i, line in enumerate(s.get("steps", []), 1): say(f"     {i}. {line}")
     if left: runs.append(dict(last, done=left[::-1])); say(f"  What is left can be tried again: outbreak.py undo {rid}")
-    st[rid] = runs; save_state(st)
+    st[rid] = runs; save_state(st); scan(recipes, Ctx(last["root"], last["offline"]), quiet=True)
 
 # ---------------------------------------------------------------- update
 def update(server):

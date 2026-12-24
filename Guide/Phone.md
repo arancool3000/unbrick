@@ -4,29 +4,54 @@ For when the computer won't start and the phone is all you have. No other comput
 download one zip, unzip it, copy the files onto a USB stick, plug the stick into the broken computer and start from it.
 
 The same stick also works inside a computer that still starts: plug it in and open **Unbrick.exe** (Windows),
-**Unbrick-Mac.zip** then the app it unpacks (Mac), or `ScanAndFix/Start Here (Linux and Pi).sh` (Linux).
-
-The website (`docs/index.html`) is the short version of this page, for people who arrive from a search.
+**Unbrick-Mac.zip** (Mac with Apple silicon) or **Unbrick-mac-intel.zip** (Intel Mac) and then the app it unpacks, or
+`ScanAndFix/Start Here (Linux and Pi).sh` (Linux).
 
 ## What you need
 
-- A USB stick, **16 or 32 GB** is easiest (see [the format](#4-is-the-stick-fat32)). Anything on it stays, unless you
-  have to erase it. **Exception:** if the stick was used for something that starts computers (a Windows installer,
-  another rescue tool), it already has an EFI folder, and the computer would start that instead. Erase it first.
+- A USB stick of **16 or 32 GB**.
 - A way to plug the stick into the phone (see [connectors](#connectors)).
-- About twice the download size free on the phone (the zip, plus the unzipped folder), and Wi-Fi.
+- Wi-Fi, and about 3 GB free on the phone: the download is about 1.3 GB, and unzipping needs that much again.
 
-## The four steps
+## The steps
 
-### 1. Download
+### 1. Is the stick right?
 
-Tap **Download for your phone** on the website. It downloads `Unbrick-USB.zip` from the latest GitHub release.
+A computer can only **start** from a FAT32 (or FAT16) stick: PC firmware can't read exFAT or NTFS. Inside a computer
+that already runs, any format works.
+
+| Stick | Usually comes as | What to do |
+|---|---|---|
+| 16 or 32 GB | FAT32 | Nothing |
+| 64 GB or more | exFAT | Erase it as FAT32 on an iPhone, or use a smaller stick |
+| Used on a Windows PC before | sometimes NTFS | Phones can't open NTFS: erase it |
+
+**Used before to start a computer** (a Windows installer, another rescue tool)? Erase it too, or the computer starts that
+instead of Unbrick. Otherwise your own files on the stick can stay.
+
+**Erasing deletes everything on the stick.** Do it now, before you copy anything.
+
+**iPhone (iOS 18 or later):** Files > **Browse** > touch and hold the stick > **Erase** > Format **MS-DOS (FAT)** >
+**Erase**. (ExFAT and APFS, the other choices, won't start a computer.) This works for big sticks too.
+
+**Android:** Settings > Storage > choose the USB drive > **⋮** > **Format**. (Samsung: Settings > Battery and device
+care > Storage > ⋮ > Advanced > USB storage > Format.) Android picks the format itself: **FAT32 up to 32 GB, exFAT
+for anything bigger**, with no choice. So on Android, use a stick of 32 GB or less.
+
+Neither phone shows the current format clearly. If the stick is 32 GB or smaller and new, it's FAT32. If you're not
+sure, erasing settles it. Once the stick is in a running computer, Unbrick's "Can this stick start a computer?" check
+(`python3 ScanAndFix/stickcheck.py check`) tells you the format and whether the EFI folder is in the right place.
+
+### 2. Download
+
+On the phone, open **github.com/arancool3000/unbrick/releases/latest** and tap **Unbrick-USB.zip** (under Assets).
+Only download it from there: a copy from anywhere else could be something else.
 
 - **iPhone (Safari):** tap Download when asked. The file goes to the Files app > Downloads (in iCloud Drive or On My
   iPhone, depending on Settings > Apps > Safari > Downloads). Safari doesn't unzip it by itself.
 - **Android (Chrome):** the file goes to the Download folder. Chrome may offer "Open"; ignore it.
 
-### 2. Unzip
+### 3. Unzip
 
 Open the **Files** app (iPhone), **Files by Google** or **My Files** (Samsung), go to Downloads and tap
 `Unbrick-USB.zip`.
@@ -36,9 +61,9 @@ Open the **Files** app (iPhone), **Files by Google** or **My Files** (Samsung), 
   file" unticked until the stick is made.
 - **Samsung My Files:** tap the zip, then **Extract**.
 
-You end up with a folder called **Unbrick-USB**. (Why the zip is built this way: [Zip layout](#zip-layout).)
+You end up with a folder called **Unbrick-USB**.
 
-### 3. Copy to the stick
+### 4. Copy to the stick
 
 Plug the stick into the phone. Open the **Unbrick-USB** folder, **select everything inside it**, and copy it to the
 top of the stick.
@@ -61,38 +86,14 @@ If you copied the whole Unbrick-USB folder instead, open it on the stick, select
 to the top of the stick. Moving only EFI isn't enough.
 
 **Other things you might see:**
-- `Unbrick-USB.zip` on the stick: that's the zipped file. Go back to step 2, then copy what's inside the folder.
+- `Unbrick-USB.zip` on the stick: that's the zipped file. Go back to step 3, then copy what's inside the folder.
 - A folder called **EFI 2** (iPhone), or the phone asks to **Replace** or **Skip** files (Android): the stick already
-  had an EFI folder. Erase the stick (step 4) and copy again. Unbrick's check spots this too.
+  had an EFI folder. Erase the stick (step 1) and copy again. Unbrick's check spots this too.
 - Two folders, **Unbrick-USB** and **Unbrick-USB 2**: you downloaded twice. Delete both and the zips, and start again
-  from step 1, so you don't copy a half-finished one.
+  from step 2, so you don't copy a half-finished one.
 
 Wait for the copy to finish before unplugging (iPhone: the progress circle in the corner disappears; Android: the
 notification goes away). There's no "eject" on a phone; finishing the copy is enough.
-
-### 4. Is the stick FAT32?
-
-A computer can only **start** from a FAT32 (or FAT16) stick: PC firmware can't read exFAT or NTFS. Inside a computer
-that already runs, any format works.
-
-| Stick | Usually comes as | What to do |
-|---|---|---|
-| 16 or 32 GB | FAT32 | Nothing |
-| 64 GB or more | exFAT | Erase it as FAT32 on an iPhone, or use a smaller stick |
-| Used on a Windows PC before | sometimes NTFS | Phones can't open NTFS: erase it |
-
-**Erasing deletes everything on the stick.** Do it before step 3.
-
-**iPhone (iOS 18 or later):** Files > **Browse** > touch and hold the stick > **Erase** > Format **MS-DOS (FAT)** >
-**Erase**. (ExFAT and APFS, the other choices, won't start a computer.) This works for big sticks too.
-
-**Android:** Settings > Storage > choose the USB drive > **⋮** > **Format**. (Samsung: Settings > Battery and device
-care > Storage > ⋮ > Advanced > USB storage > Format.) Android picks the format itself: **FAT32 up to 32 GB, exFAT
-for anything bigger**, with no choice. So on Android, use a stick of 32 GB or less.
-
-Neither phone shows the current format clearly. If the stick is 32 GB or smaller and new, it's FAT32. If you're not
-sure, erasing settles it. Once the stick is in a running computer, Unbrick's "Can this stick start a computer?" check
-(`python3 ScanAndFix/stickcheck.py check`) tells you the format and whether the EFI folder is in the right place.
 
 ### 5. Start the broken computer from the stick
 
@@ -145,6 +146,37 @@ Honest notes:
 - Some phones only turn on USB storage when the screen is unlocked. On Android, if the stick doesn't appear, pull down
   the notifications and tap the USB notification, or check Settings > Connected devices > USB.
 
+## Limits
+
+- The phone behaviour above comes from Apple's and Google's help pages and guides, and the zip is tested with
+  extractors that behave the same way (`tests-phoneflow.sh`), but not yet on a real iPhone and Android phone.
+- Android can't make a stick over 32 GB FAT32. iPhones can, from iOS 18.
+- Lightning iPhones need Apple's powered adapter, and some sticks draw too much power even then.
+- **Starting a computer** has been tested in an emulator with Secure Boot on (`rescue/test-boot.sh`), not on a range of
+  real PCs. Very old PCs (before about 2012) can't start from it; they need the full edition.
+- **Secure Boot.** The start-up files are Debian's, signed by Microsoft with both the 2011 and the 2023 certificate. Some
+  PCs (Secured-core) don't trust third-party loaders at all; for those the Secure Boot steps above are the only way.
+- Windows on ARM laptops (Snapdragon) need `BOOTAA64.EFI`, which isn't included; they use the stick only while running.
+- Phones can't check that the download is genuine, so only take it from the GitHub page above. On a computer, **Settings >
+  Check the stick** checks every file.
+
+---
+
+# For developers
+
+Nothing below is needed to make a stick.
+
+## Commands
+
+```bash
+python3 .github/scripts/usbzip.py prepare Unbrick-USB          # pack Mac apps, write UNBRICK-USB.txt, check FAT32 rules
+python3 ScanAndFix/selfcheck.py manifest --stick Unbrick-USB   # fingerprints, after prepare
+python3 .github/scripts/usbzip.py zip Unbrick-USB Unbrick-USB.zip
+python3 .github/scripts/usbzip.py check Unbrick-USB.zip --need-boot
+bash tests-phoneflow.sh                                        # unzips it the way phones do, onto a real FAT32 disk
+python3 ScanAndFix/stickcheck.py check                         # on a stick: can it start a computer?
+```
+
 ## Zip layout
 
 `Unbrick-USB.zip` holds exactly one folder, `Unbrick-USB/`, and inside it the stick as it should look:
@@ -155,7 +187,7 @@ Unbrick-USB/
   unbrick/                 the rescue system it starts (also at the TOP); unbrick-stick.txt is how it finds the stick
   UNBRICK-USB.txt          says what the stick is; the checks find the files by it
   Unbrick.exe              the app for Windows
-  Unbrick-Mac.zip          the app for Macs, still zipped (see below); Unbrick-mac-intel.zip for older Intel Macs
+  Unbrick-Mac.zip          the app for Macs with Apple silicon, still zipped (see below); Unbrick-mac-intel.zip for Intel Macs
   ScanAndFix/  Tools/  Guide/  Guides/  brand/  Reports/  Quarantine/  Learned/
   README.md  LICENSE  VERSION  MANIFEST.sha256
 ```
@@ -198,35 +230,3 @@ Other packaging rules (enforced by `.github/scripts/usbzip.py`):
 - **`EFI/BOOT/BOOTX64.EFI` is the zip's very last file**, and `UNBRICK-USB.txt` records its fingerprint. A
   half-finished download that a phone unzips anyway then has no start-up file (the "EFI at the top" check fails, so
   people try again), and Unbrick's check can tell its own EFI folder from one left on the stick by something else.
-
-## Size
-
-The download is about 1.3 GB (December 2026): the start-up system is about 900 MB unpacked, the rest is mostly the virus
-scanners. The website reads the real size from the release, so it's never out of date. Virus definitions may not be
-included: press **Settings > Check the stick > Update** on a computer with internet. A phone needs roughly twice the
-download free; both copies can be deleted once the stick is made.
-
-## Limits
-
-- The phone behaviour above comes from Apple's and Google's help pages and guides, and the zip is tested with
-  extractors that behave the same way (`tests-phoneflow.sh`), but not yet on a real iPhone and Android phone.
-- Android can't make a stick over 32 GB FAT32. iPhones can, from iOS 18.
-- Lightning iPhones need Apple's powered adapter, and some sticks draw too much power even then.
-- **Starting a computer** has been tested in an emulator with Secure Boot on (`rescue/test-boot.sh`), not on a range of
-  real PCs. Very old PCs (before about 2012) can't start from it; they need the full edition.
-- **Secure Boot.** The start-up files are Debian's, signed by Microsoft with both the 2011 and the 2023 certificate. Some
-  PCs (Secured-core) don't trust third-party loaders at all; for those the Secure Boot steps above are the only way.
-- Windows on ARM laptops (Snapdragon) need `BOOTAA64.EFI`, which isn't included; they use the stick only while running.
-- Phones can't check that the download is genuine. Only link to the GitHub release (the website does); a copy of the
-  site elsewhere could hand out something else.
-
-## For developers
-
-```bash
-python3 .github/scripts/usbzip.py prepare Unbrick-USB          # pack Mac apps, write UNBRICK-USB.txt, check FAT32 rules
-python3 ScanAndFix/selfcheck.py manifest --stick Unbrick-USB   # fingerprints, after prepare
-python3 .github/scripts/usbzip.py zip Unbrick-USB Unbrick-USB.zip
-python3 .github/scripts/usbzip.py check Unbrick-USB.zip --need-boot
-bash tests-phoneflow.sh                                        # unzips it the way phones do, onto a real FAT32 disk
-python3 ScanAndFix/stickcheck.py check                         # on a stick: can it start a computer?
-```

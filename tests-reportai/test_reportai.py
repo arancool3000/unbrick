@@ -365,7 +365,7 @@ class LearnHW(unittest.TestCase):
             f.write("$ pnputil /enum-drivers\nsome output\n$ C:\\Users\\Alice\\tool.exe /fix\n")
         sh = os.path.join(self.stick, "ScanAndFix", "learn.sh")
         r = subprocess.run(["bash", sh, "record", self.report, ailog, "yes"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.assertIn(b"1 repairs learned", r.stdout)
+        self.assertIn(b"Repairs learned so far: 1", r.stdout)
         case = json.loads(open(os.path.join(self.stick, "Learned", "cases.jsonl")).read().splitlines()[0])
         self.assertIn("stop:0x116", case["sig"])
         self.assertIn("hw", case)

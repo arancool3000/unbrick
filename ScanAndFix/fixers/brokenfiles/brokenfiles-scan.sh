@@ -4,6 +4,7 @@
 # scan: only report damaged files.  auto: also write repaired copies next to them (originals never change).
 # Prints plain-English lines, "BROKENFILES: ..." lines per damaged file and one "BROKENFILES-SUMMARY ..." line.
 # Bash 3.2 compatible.
+export UNBRICK_MARKERS=1
 MODE=${1:-auto}
 SECS=${2:-300}
 HERE=$(cd "$(dirname "$0")" && pwd)

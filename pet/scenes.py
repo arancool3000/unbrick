@@ -248,18 +248,14 @@ class Popup:
         sh = NSShadow.alloc().init(); sh.setShadowBlurRadius_(14); sh.setShadowOffset_((0, -6)); sh.setShadowColor_(NSColor.blackColor().colorWithAlphaComponent_(.45)); sh.set()
         rgb(250, 250, 245).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(0, 0, self.w, self.h), 6, 6).fill()
         NSShadow.alloc().init().set()
-        flash = (self.t // 8) % 2 == 0
-        (rgb(214, 30, 30) if flash else rgb(240, 170, 0)).set()
+        rgb(110, 118, 128).set()                       # calm and clearly labelled: nobody may take this for a real warning
         NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(0, self.h - 30, self.w, 30), 6, 6).fill()
         NSRectFill(NSMakeRect(0, self.h - 30, self.w, 10))
-        text("⚠  SECURITY ALERT !!!", 10, self.h - 23, 13, NSColor.whiteColor(), bold=True, shadow=False)
+        text("Stash's cartoon: a fake pop-up", 10, self.h - 23, 13, NSColor.whiteColor(), bold=True, shadow=False)
         text("✕", self.w - 22, self.h - 23, 13, NSColor.whiteColor(), bold=True, shadow=False)
-        text(self.msg, 14, self.h - 66, 14, rgb(30, 30, 30), bold=True, shadow=False)
-        text("(a fake pop-up the virus showed you)", 14, self.h - 88, 11, rgb(120, 120, 120), shadow=False)
-        rgb(30, 160, 60).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(14, 14, 120, 30), 5, 5).fill()
-        text("CLEAN NOW", 34, 21, 13, NSColor.whiteColor(), bold=True, shadow=False)
-        rgb(200, 200, 200).set(); NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(146, 14, 90, 30), 5, 5).fill()
-        text("Call support", 154, 21, 12, rgb(40, 40, 40), shadow=False)
+        text("“" + self.msg + "”", 14, self.h - 66, 13, rgb(120, 120, 120), shadow=False)
+        text("Not real. Nothing is wrong with this Mac.", 14, self.h - 88, 12, rgb(30, 30, 30), bold=True, shadow=False)
+        text("Real warnings never ask you to phone anyone.", 14, 21, 11, rgb(120, 120, 120), shadow=False)
         if self.burst:                        # impact burst: short rays from the contact point
             hx, hy = self.hitp; k = 1 - self.burst / 9
             NSColor.colorWithSRGBRed_green_blue_alpha_(1, 0.95, 0.6, 1 - k).set()

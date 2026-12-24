@@ -24,5 +24,4 @@ tool: network, apps
 - More tools > Everyday fixes
 
 ## When to stop and get a pro
-- Account locked or hacked: secure it on the provider's official site.
-- Always back up important files before bigger fixes.
+- Account locked or hacked: see the 'Hacked, scammed or a virus' guide.

@@ -211,6 +211,8 @@ def scan_batch(paths):
     hits = [l[:-6].rsplit(": ", 1) for l in r.stdout.splitlines() if l.endswith(" FOUND") and ": " in l]
     if r.returncode not in (0, 1) and not hits and re.search(r"database|cvd|initiali[sz]e", r.stderr, re.I):
         warn_once("the virus scanner can't start (its virus list is missing or damaged), so new files are not virus-checked. Run Prepare with the internet on")
+    elif r.returncode < 0 or (r.returncode == 1 and not hits):
+        warn_once("the virus scanner stopped before it was done (often too little memory), so some new files were not virus-checked. Run Scan & Fix to check everything")
     for path, sig in hits:
         if path in paths: quarantine(path, sig)
 
@@ -346,10 +348,11 @@ def kernel():
             say(f"WARNING {dev} is failing, so it was not repaired (repairing can finish it off): copy your files off it now"); continue
         if mp and run(["umount", dev], timeout=60).returncode != 0:
             say(f"WARNING disk errors on {dev}, but it's in use: close what's using it and run Scan & Fix"); continue
-        r = run(["e2fsck", "-f", "-y", dev], timeout=3600)
+        r = run(["e2fsck", "-f", "-p", dev], timeout=3600)      # only repairs that can't lose anything: nobody is watching, and the disk goes straight back into use
         if mp and run(["mount", mp], timeout=60).returncode != 0 and run(["mount", dev, mp], timeout=60).returncode != 0:   # by folder first: keeps its fstab options
             say(f"WARNING {dev} could not be opened again at {mp}: restart the computer")
-        say(f"FIXED disk errors on {dev}: repaired" if r.returncode <= 2 else f"WARNING {dev} could not be fully repaired")
+        say(f"FIXED disk errors on {dev}: repaired" if r.returncode in (0, 1, 2) and r.stdout + r.stderr else
+            f"WARNING {dev} needs a bigger repair that can lose files, so it was left as it is. Copy your files off it, then start the computer from the Unbrick stick to repair it")
 
 
 def guarded(fn, what):
@@ -368,7 +371,8 @@ def main():
     if not shutil.which("inotifywait"):
         say("installing the file-watching tool (inotify-tools)")
         run(["apt-get", "install", "-y", "-qq", "inotify-tools"], env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
-    if not shutil.which("inotifywait"): say("WARNING live watching needs inotify-tools (no internet to install it)"); return 1
+    if not shutil.which("inotifywait"): say("WARNING live watching needs the program inotify-tools, and it couldn't be installed. Connect to the internet and start again" if shutil.which("apt-get") else
+                                            "WARNING live watching needs the program inotify-tools. Install it with this computer's software app, then start again"); return 1
     try:   # big systems have more folders than the default limit allows; raise it until the next restart only
         lim = int(open("/proc/sys/fs/inotify/max_user_watches").read())
         if lim < 524288:
@@ -377,7 +381,7 @@ def main():
     load_sums()
     if not SUMS: say("WARNING no package fingerprints on this system: system files are not watched")
     say(f"watching {len(SUMS)} system files, {len(HOMES)} home folder(s), services and the disk log")
-    for fn, what in ((lambda: watch(WATCH_SYS, check_sysfile, "system files"), "system files"),
+    for fn, what in ((lambda: watch(WATCH_SYS if SUMS else [], check_sysfile, "system files"), "system files"),
                      (lambda: watch(HOMES, check_userfile, "home folders"), "home folders"),
                      (scanner, "new files for viruses"), (services, "services"), (kernel, "the disk log")):
         threading.Thread(target=guarded(fn, what), daemon=True).start()

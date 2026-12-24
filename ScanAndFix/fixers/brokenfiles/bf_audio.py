@@ -9,7 +9,7 @@ the same folder (--ref) or the common CD format is assumed (and said so).
 """
 import os, struct
 
-from bf_common import Outcome, Plain, Data, copy_range, duration, pct, write_atomic
+from bf_common import REST, Outcome, Plain, Fine, Data, copy_range, duration, pct, write_atomic
 
 BR = {
     (3, 3): [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
@@ -123,8 +123,6 @@ def analyse_mp3(h):
                 skipped.append((i, end))
             break
         skipped.append((i, j)); i = j
-    if cut:
-        problems.append("the last bit of audio was cut off")
     if skipped:
         problems.append("%d damaged stretch%s inside the audio" % (len(skipped), "" if len(skipped) == 1 else "es"))
     # VBR header
@@ -136,8 +134,11 @@ def analyse_mp3(h):
         if k >= 0:
             flags = struct.unpack(">I", h[k + 4:k + 8])[0]
             fr = struct.unpack(">I", h[k + 8:k + 12])[0] if flags & 1 else None
-            xing = (k, flags, fr)
-            if fr is not None and abs(fr - (len(frames) - 1)) > 1:
+            xing = (k, flags, fr); have = len(frames) - 1
+            if fr is not None and fr > have + 1 and not skipped:
+                problems.append("the end of it is missing (%s of %s is there)" % (
+                    duration(have * frames[0][2] / float(frames[0][3])), duration(fr * frames[0][2] / float(frames[0][3]))))
+            elif fr is not None and abs(fr - have) > 1:
                 problems.append("the length stored in the file is wrong (%s instead of %s)" % (
                     duration(fr * frames[0][2] / float(frames[0][3])),
                     duration((len(frames) - 1) * frames[0][2] / float(frames[0][3]))))
@@ -150,6 +151,9 @@ def analyse_mp3(h):
 def check_mp3(path):
     with Data(path) as d:
         a, problems = analyse_mp3(d.mm)
+    if a and a["cut"] and not problems and not a["tail_tag"] and not (a["xing"] and a["xing"][2]):
+        # a last frame that is only partly there is a fortieth of a second, and common in healthy files
+        raise Fine("If the sound stops too early, the rest is not in this file: copy or download it again.")
     return problems
 
 
@@ -212,14 +216,15 @@ def repair_mp3(path, name_for, note=None):
     if a["skipped"]:
         notes.append("skipped %d damaged stretch%s (you may hear a small jump there)" % (
             len(a["skipped"]), "" if len(a["skipped"]) == 1 else "es"))
-    if xing and xing[0] != "VBRI" and xing[2] and abs(xing[2] - len(audio_frames)) > 1:
-        notes.append("corrected the length stored in the file")
     frac = min(1.0, len(audio_frames) / float(expected)) if expected else 1.0
-    status = "repaired" if frac >= 0.999 and not a["skipped"] else "partial"
-    msg = "Saved %s of sound" % duration(secs)
-    if expected and frac < 0.999:
-        msg += " (%s of the recording)" % pct(frac)
-    return Outcome(status, msg + ".", frac, [out], notes)
+    lost = (expected - len(audio_frames)) * spf / float(sr) if expected else 0
+    if lost <= 0.1 and not a["skipped"]:
+        return Outcome("repaired", "All %s of the sound plays again." % duration(secs), 1.0, [out], notes)
+    if a["skipped"]:
+        msg = "Saved %s of sound%s." % (duration(secs), " (%s of it)" % pct(frac) if frac < 1 else "")
+    else:
+        msg = "Saved the first %s of %s. %s" % (duration(secs), duration(expected * spf / float(sr)), REST)
+    return Outcome("partial", msg, frac, [out], notes)
 
 
 # ================================================================ WAV
@@ -295,7 +300,7 @@ def analyse_wav(h, size):
         problems.append("the sound format description is missing")
     if riff:
         rs = struct.unpack("<I", h[4:8])[0]
-        if rs + 8 > size + 1 or rs == 0:
+        if (rs + 8 > size + 1 or rs == 0) and not (data and 0 < size - data[0] < data[1] - 1):    # (said below)
             problems.append("the size stored in the header is wrong (the recording probably stopped suddenly)")
     if data is None:
         problems.append("the sound data's header is missing")
@@ -304,7 +309,7 @@ def analyse_wav(h, size):
         if data[1] == 0 and avail > 0:
             problems.append("the header says there is no sound, but there is")
         elif data[1] > avail + 1:
-            problems.append("the file is shorter than its header says (it was cut off)")
+            problems.append("the end of the recording is missing")
     if f:
         tag, ch, rate, brate, align, bits = f
         if tag == 1 and (align != _align(ch, bits, align) or brate != rate * align):
@@ -331,8 +336,8 @@ def repair_wav(path, name_for, ref=None, note=None):
                 notes.append("the sound format was taken from another recording in the same folder")
             else:
                 fmt_body = struct.pack("<HHIIHH", 1, 2, 44100, 44100 * 4, 4, 16)
-                notes.append("the sound format was lost, so CD quality (44.1 kHz, 16-bit stereo) was assumed; if it "
-                             "sounds wrong, run again with --ref and a good recording from the same device")
+                notes.append("the sound format was lost, so CD quality was assumed; if it sounds wrong, copy a good "
+                             "recording from the same device into the same folder and try again")
         tag, ch, rate, brate, align, bits = _fmt_ok(fmt_body)
         if tag == 1 or tag == 0xFFFE:
             align = _align(ch, bits, align); brate = rate * align
@@ -372,11 +377,10 @@ def repair_wav(path, name_for, ref=None, note=None):
     frac = None
     if claimed > avail + 1 and claimed != 0xFFFFFFFF:
         frac = n / float(claimed)
-    msg = "Rewrote the header: %s of sound" % duration(secs)
-    if frac is not None and frac < 0.999:
-        msg += " saved (%s of what the header promised; the rest was never in the file)" % pct(frac)
+    if frac is not None and brate and (claimed - n) / float(brate) > 0.1:
+        msg = "Saved the first %s of %s. %s" % (duration(secs), duration(claimed / float(brate)), REST[:-1])
         st = "partial"
     else:
-        msg += ", all of it playable"
+        msg = "All %s of the sound plays again" % duration(secs)
         st = "repaired"; frac = 1.0
     return Outcome(st, msg + ".", frac, [out], notes)
