@@ -15,7 +15,7 @@ IGNORE = re.compile("|".join((
     r"\.photoslibrary/(database|private|resources|scopes|external)",      # Photos' own bookkeeping; the photos themselves are still watched
     r"/etc/(krb5\.keytab|aliases\.db|ntp_opendirectory\.conf|asl\.log)", r"\.(bash|zsh|python|node_repl)_history", r"\.lesshst$|\.viminfo$|\.zcompdump|\.zsh_sessions",
     r"(Dhcp|Lease|LastUsed|LastWrite|LastKnownGood)", r"\\(T1|T2|AddressType|IsServerNapAware)$",
-    r"Services\\(bam|W32Time\\SecureTimeLimits|WinDefend|wuauserv|UsoSvc|TrustedInstaller|MpKsl\w*|edgeupdate\w*|MicrosoftEdgeElevation\w*)\b",
+    r"Services\\(bam|W32Time\\SecureTimeLimits|WinDefend|wuauserv|UsoSvc|TrustedInstaller|MpKsl\w*|edgeupdate\w*|MicrosoftEdgeElevation\w*|mana(_bus)?)\b",      # mana: the network card of Microsoft's own servers, where this runs
     r"Windows Defender\\(Signature|Scan|Diagnostics|Miscellaneous|Reporting)", r"Internet Settings\\(5\.0|Connections|Cache|ZoneMap)",
     r"ConsentStore\\[^\\]+\\[^\\]+_[0-9a-z]{13}\\",      # a Store app that Windows updated in the background; the switches for the PC, the person and desktop programs still count
     r"\\ntuser\.(dat|ini|pol)", r"PushNotifications\\Backup\\",      # Windows' own notes about each app's messages
